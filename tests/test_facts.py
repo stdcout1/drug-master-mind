@@ -172,6 +172,38 @@ def test_a_stale_fact_payload_is_rebuilt_without_re_extraction(config, embedder,
     assert all(p["locator"] for p in payloads), "every fact must carry a locator again"
 
 
+def test_refreshing_payloads_does_not_extract_sources_that_have_none(config, embedder, workspace):
+    """The trap: only a slice of the corpus has facts, and extraction costs a day.
+
+    A payload refresh must heal what is already extracted and leave the rest
+    alone. Asking for a refresh must never become an implicit request to extract
+    the whole corpus.
+    """
+    from dmm.ingestion import indexer as indexer_module
+
+    enable_facts(config)
+    write_transcript(workspace / "transcripts", "v1", "Metformin talk", [COMPOUND_SENTENCE])
+    ingest(config, embedder, llm=fact_llm())
+
+    # A second transcript arrives, and facts are switched off for this run.
+    write_transcript(workspace / "transcripts", "v2", "Second talk", [COMPOUND_SENTENCE])
+    config.data["facts"]["enabled"] = False
+
+    manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
+    manifest["fact_payload_version"] = indexer_module.FACT_PAYLOAD_VERSION - 1
+    config.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    llm = fact_llm()
+    stats = ingest(config, embedder, llm=llm)
+    assert llm.call_count == 0, "a refresh must not extract"
+    assert stats.facts_refreshed == 3, "the already-extracted source must still be healed"
+
+    manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
+    assert not manifest["sources"]["v2"].get("facts_indexed"), (
+        "the unextracted source must stay unextracted"
+    )
+
+
 def test_a_current_fact_payload_is_not_rewritten(config, embedder, workspace):
     enable_facts(config)
     write_transcript(workspace / "transcripts", "v1", "Metformin talk", [COMPOUND_SENTENCE])

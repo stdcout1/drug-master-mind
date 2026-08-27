@@ -160,6 +160,32 @@ def _provenance(chunk: Chunk) -> dict[str, Any]:
     return record
 
 
+def facts_from_cached(chunk: Chunk, cached: list[dict[str, Any]]) -> list[Fact]:
+    """Build Fact records from cached statements plus the chunk's live provenance.
+
+    Provenance is rebuilt from the chunk on every call rather than stored in the
+    cache, so a change to what a chunk carries can be applied to already-extracted
+    facts without paying for extraction again.
+    """
+    provenance = _provenance(chunk)
+    facts: list[Fact] = []
+    for item in cached:
+        statement = item["fact"]
+        facts.append(
+            Fact(
+                fact_id=fact_identifier(chunk.chunk_id, statement),
+                chunk_id=chunk.chunk_id,
+                source_id=chunk.source_id,
+                statement=statement,
+                entities=item.get("entities", []),
+                category=item.get("category", "other"),
+                qualifier=item.get("qualifier", ""),
+                provenance=provenance,
+            )
+        )
+    return facts
+
+
 class FactCache:
     """Per-video JSON cache keyed by chunk ID, model, and prompt version.
 
@@ -292,23 +318,7 @@ class FactExtractor:
         else:
             self.cache_hit_count += 1
 
-        provenance = _provenance(chunk)
-        facts: list[Fact] = []
-        for item in cached:
-            statement = item["fact"]
-            facts.append(
-                Fact(
-                    fact_id=fact_identifier(chunk.chunk_id, statement),
-                    chunk_id=chunk.chunk_id,
-                    source_id=chunk.source_id,
-                    statement=statement,
-                    entities=item.get("entities", []),
-                    category=item.get("category", "other"),
-                    qualifier=item.get("qualifier", ""),
-                    provenance=provenance,
-                )
-            )
-        return facts
+        return facts_from_cached(chunk, cached)
 
     def extract_many(self, chunks: Sequence[Chunk]) -> list[Fact]:
         facts: list[Fact] = []

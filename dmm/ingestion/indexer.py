@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from dmm.ingestion.chunker import Chunk, chunk_document, embedding_text
-from dmm.ingestion.fact_extractor import Fact, FactCache, FactExtractor
+from dmm.ingestion.fact_extractor import Fact, FactCache, FactExtractor, facts_from_cached
 from dmm.ingestion.source import SourceDocument, SourceLoader
 from dmm.ingestion.catalog_loader import CatalogLoader
 from dmm.ingestion.transcript_loader import TranscriptLoader
@@ -277,25 +277,27 @@ class Indexer:
                     record["indexed_at"] = datetime.now(UTC).isoformat()
                     self.stats.sources_indexed += 1
 
-                if extractor is not None:
-                    if facts_current:
-                        cached_facts = self._cached_facts(extractor, chunks)
-                        all_facts.extend(cached_facts)
-                        self.stats.facts_total += len(cached_facts)
-                        if fact_payload_stale and cached_facts:
-                            self._index_facts(document.source_id, cached_facts, replace=True)
-                            self.stats.facts_refreshed += len(cached_facts)
-                    else:
-                        facts = extractor.extract_many(chunks)
-                        fact_cache.flush()
-                        all_facts.extend(facts)
-                        self.stats.facts_total += len(facts)
-                        self._index_facts(document.source_id, facts, replace=previous is not None)
-                        record["facts_indexed"] = True
-                        record["fact_count"] = len(facts)
-                        self.log(
-                            f"[facts] {document.source_id}: {len(facts)} facts from {len(chunks)} chunks"
-                        )
+                if facts_current:
+                    # Rebuilding a payload is bookkeeping, not extraction, so it
+                    # runs whether or not this invocation asked for facts. It
+                    # costs no model calls and heals provenance in place.
+                    cached_facts = self._cached_facts(fact_cache, chunks)
+                    all_facts.extend(cached_facts)
+                    self.stats.facts_total += len(cached_facts)
+                    if fact_payload_stale and cached_facts:
+                        self._index_facts(document.source_id, cached_facts, replace=True)
+                        self.stats.facts_refreshed += len(cached_facts)
+                elif extractor is not None:
+                    facts = extractor.extract_many(chunks)
+                    fact_cache.flush()
+                    all_facts.extend(facts)
+                    self.stats.facts_total += len(facts)
+                    self._index_facts(document.source_id, facts, replace=previous is not None)
+                    record["facts_indexed"] = True
+                    record["fact_count"] = len(facts)
+                    self.log(
+                        f"[facts] {document.source_id}: {len(facts)} facts from {len(chunks)} chunks"
+                    )
 
                 sources[document.source_id] = record
                 if self.stats.sources_seen % 25 == 0:
@@ -328,9 +330,7 @@ class Indexer:
                 "settings": settings,
                 "fact_settings": fact_settings if extractor is not None else manifest.get("fact_settings"),
                 "fact_payload_version": (
-                    FACT_PAYLOAD_VERSION
-                    if extractor is not None
-                    else manifest.get("fact_payload_version")
+                    FACT_PAYLOAD_VERSION if limit is None else manifest.get("fact_payload_version")
                 ),
                 "embedding_dimensions": self.embedder.dimensions,
                 "sources": sources,
@@ -341,11 +341,13 @@ class Indexer:
         return self.stats
 
     # -- helpers ----------------------------------------------------------
-    def _cached_facts(self, extractor: FactExtractor, chunks: list[Chunk]) -> list[Fact]:
+    def _cached_facts(self, cache: FactCache, chunks: list[Chunk]) -> list[Fact]:
+        """Rebuild facts from the cache alone. Never calls a model."""
         facts: list[Fact] = []
         for chunk in chunks:
-            if extractor.cache.get(chunk.source_id, chunk.chunk_id) is not None:
-                facts.extend(extractor.extract(chunk))
+            cached = cache.get(chunk.source_id, chunk.chunk_id)
+            if cached is not None:
+                facts.extend(facts_from_cached(chunk, cached))
         return facts
 
     def _index_chunks(self, source_id: str, chunks: list[Chunk], *, replace: bool) -> None:
