@@ -1,0 +1,120 @@
+# Local RAG pipeline configuration.
+#
+# Every value here has a code-level default in dmm/config.py, so this file may
+# be partial. Nothing in this pipeline requires a hosted API key: generation and
+# embedding run through a local Ollama server and the vector store is an
+# embedded Qdrant database on disk.
+
+corpus:
+  transcripts_dir: transcripts
+  # Domain/audience context. Never indexed as drug evidence.
+  ped_context: PED.md
+
+chunking:
+  # Characters, not tokens. Chunks are built from whole transcript segments so
+  # a timestamp range always resolves back to real speech.
+  chunk_size: 1400
+  chunk_overlap: 400
+  min_chunk_chars: 120
+  # Neighbouring text stored alongside each chunk for provenance display.
+  context_chars: 500
+
+llm:
+  provider: ollama
+  host: http://localhost:11434
+  request_timeout: 900
+  context_window: 32768
+  keep_alive: 30m
+  attempts: 3
+
+embedding:
+  provider: ollama
+  model: nomic-embed-text
+  # Leave null to probe the model once and cache the answer.
+  dimensions: null
+  batch_size: 24
+  # Some embedding models expect asymmetric prefixes (e.g. bge/e5 families).
+  document_prefix: ""
+  query_prefix: ""
+  cache: true
+
+storage:
+  root: storage
+  qdrant:
+    mode: local # local (embedded, on-disk) | server
+    path: storage/qdrant
+    url: http://localhost:6333
+    chunk_collection: transcript_chunks
+    fact_collection: atomic_facts
+
+facts:
+  # Atomic fact extraction. Reports work with or without facts; when facts are
+  # present they are retrieved alongside chunks and carry chunk provenance.
+  enabled: true
+  model: qwen3.5:4b
+  max_facts_per_chunk: 16
+  num_predict: 2048
+  # Bump when the extraction prompt changes so cached facts are recomputed.
+  prompt_version: 1
+
+retrieval:
+  planner_query_count: 18
+  dense_top_k: 12
+  lexical_top_k: 12
+  fact_dense_top_k: 10
+  fact_lexical_top_k: 10
+  entity_top_k: 8
+  # Reciprocal-rank-fusion constant. Lower favours top-ranked hits more.
+  fusion_k: 60
+  final_rerank_k: 45
+  max_coverage_iterations: 2
+  max_queries_per_section: 70
+  # Extra fusion weight for a chunk whose text names the drug or an alias.
+  entity_boost: 0.35
+  # Down-weight (not exclude) evidence an earlier section already used, so later
+  # sections reach past the handful of passages that outrank everything for any
+  # query about the compound. 0 disables.
+  reused_evidence_penalty: 0.5
+  channel_weights:
+    chunk_dense: 1.0
+    chunk_lexical: 1.0
+    fact_dense: 0.9
+    fact_lexical: 0.9
+    entity: 0.5
+  rerank:
+    mode: rrf # rrf | llm
+    model: qwen3.5:4b
+    batch_size: 10
+
+generation:
+  planner_model: qwen3.5:9b
+  coverage_model: qwen3.5:9b
+  organizer_model: qwen3.5:9b
+  writer_model: qwen3.5:9b
+  planner_temperature: 0.3
+  coverage_temperature: 0.3
+  organizer_temperature: 0.2
+  writer_temperature: 0.4
+  planner_num_predict: 1200
+  coverage_num_predict: 1000
+  organizer_num_predict: 2000
+  writer_num_predict: 2600
+  # Evidence items handed to the organizer and writer for one section.
+  organizer_evidence_limit: 45
+  writer_evidence_limit: 40
+  # Characters of each evidence item shown to the writer.
+  evidence_excerpt_chars: 900
+
+report:
+  sections_file: config/report_sections.yaml
+  # Kept separate from `drafts/` so this route never overwrites a draft produced
+  # by the earlier one; the two can be compared side by side in review.
+  output_dir: drafts/rag
+  dossier_dir: drafts/rag/source-dossiers
+  # Public copy does not name videos or speakers; provenance lives in the
+  # dossier and the debug artifacts.
+  inline_evidence_ids: false
+
+debug:
+  save_intermediate_results: true
+  dir: debug

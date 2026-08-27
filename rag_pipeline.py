@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Local RAG pipeline: index the transcript corpus, generate drug reports.
+
+    python rag_pipeline.py ingest transcripts/
+    python rag_pipeline.py report metformin
+
+Everything runs locally. Generation and embedding go through Ollama, the vector
+store is an embedded Qdrant database under ``storage/``, and lexical search is a
+local BM25 index. No hosted API key is required at any point.
+
+This is a separate entry point from ``pipeline.py``, which remains the download
+and transcription program and is not modified by this route.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, Sequence
+
+from dmm.config import load_config
+from dmm.debug import DebugWriter, slugify
+from dmm.generation.report_builder import ReportBuilder
+from dmm.ingestion.indexer import Indexer, load_indexes, load_manifest
+from dmm.models.embeddings import Embedder
+from dmm.models.ollama_client import LocalLLM
+from dmm.retrieval.hybrid_retriever import HybridRetriever
+from dmm.retrieval.store import chunk_store, fact_store, open_client
+
+
+def _parse_override(item: str) -> tuple[str, Any]:
+    if "=" not in item:
+        raise argparse.ArgumentTypeError(f"--set expects key=value, got {item!r}")
+    key, raw = item.split("=", 1)
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        value = raw
+    return key.strip(), value
+
+
+def _nest(pairs: Sequence[tuple[str, Any]]) -> dict[str, Any]:
+    overrides: dict[str, Any] = {}
+    for dotted, value in pairs:
+        node = overrides
+        parts = dotted.split(".")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        node[parts[-1]] = value
+    return overrides
+
+
+def build_config(args: argparse.Namespace):
+    overrides = _nest([_parse_override(item) for item in (args.set or [])])
+    return load_config(Path(args.config) if args.config else None, overrides)
+
+
+def resolve_aliases(config, drug: str, slug: str, explicit: Sequence[str]) -> list[str]:
+    """Aliases come from the CLI plus the existing catalog-context records."""
+    aliases: list[str] = [item.strip() for item in explicit if item.strip()]
+    catalog = config.root / "drafts" / "catalog-context" / f"{slug}.json"
+    if catalog.is_file():
+        try:
+            record = json.loads(catalog.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            record = {}
+        for value in record.get("aliases") or []:
+            if isinstance(value, str) and value.strip():
+                aliases.append(value.strip())
+        name = record.get("name")
+        if isinstance(name, str) and name.strip():
+            aliases.append(name.strip())
+    seen = {drug.lower()}
+    unique: list[str] = []
+    for alias in aliases:
+        if alias.lower() not in seen:
+            seen.add(alias.lower())
+            unique.append(alias)
+    return unique
+
+
+# -- commands -------------------------------------------------------------
+def command_ingest(args: argparse.Namespace) -> int:
+    config = build_config(args)
+    directory = Path(args.transcripts) if args.transcripts else None
+    indexer = Indexer(config)
+    try:
+        stats = indexer.ingest(
+            directory,
+            extract_facts=None if args.facts is None else args.facts,
+            force=args.force,
+            limit=args.limit,
+        )
+    finally:
+        indexer.close()
+    print(json.dumps(stats.as_dict(), indent=2))
+    print(
+        f"[done] {stats.transcripts_indexed} indexed, {stats.transcripts_unchanged} unchanged, "
+        f"{stats.chunks_total} chunks, {stats.facts_total} facts"
+    )
+    return 0
+
+
+def preflight(config, llm: LocalLLM) -> None:
+    """Warn about models that are configured but not installed in Ollama.
+
+    A typo in a model name otherwise surfaces as a confusing failure partway
+    through the first section, after retrieval has already run.
+    """
+    installed = llm.available_models()
+    if not installed:
+        return
+    wanted = {
+        role: str(config.get(f"generation.{role}_model"))
+        for role in ("planner", "coverage", "organizer", "writer")
+    }
+    wanted["embedding"] = str(config.get("embedding.model"))
+    bare = {name.split(":")[0] for name in installed}
+    for role, name in wanted.items():
+        if name not in installed and name.split(":")[0] not in bare:
+            print(
+                f"[warn] {role} model {name!r} is not installed in Ollama "
+                f"(have: {', '.join(sorted(installed))})",
+                file=sys.stderr,
+            )
+
+
+def command_report(args: argparse.Namespace) -> int:
+    config = build_config(args)
+    slug = args.slug or slugify(args.drug)
+    aliases = resolve_aliases(config, args.drug, slug, args.alias or [])
+
+    chunk_index, fact_index = load_indexes(config)
+    if chunk_index is None:
+        print(
+            "[error] no lexical index found. Run `python rag_pipeline.py ingest` first.",
+            file=sys.stderr,
+        )
+        return 1
+
+    llm = LocalLLM.from_config(config)
+    preflight(config, llm)
+    embedder = Embedder.from_config(config)
+    client = open_client(config)
+    try:
+        chunks = chunk_store(client, config)
+        if chunks.count() == 0:
+            print("[error] the chunk collection is empty. Run ingest first.", file=sys.stderr)
+            return 1
+        facts = fact_store(client, config)
+        retriever = HybridRetriever(
+            embedder=embedder,
+            chunk_store=chunks,
+            fact_store=facts if facts.exists() else None,
+            chunk_index=chunk_index,
+            fact_index=fact_index,
+            config=config,
+        )
+        debug = DebugWriter(
+            config.resolve("debug.dir", "debug"),
+            enabled=bool(config.get("debug.save_intermediate_results", True)) and not args.no_debug,
+        )
+        builder = ReportBuilder(
+            config, retriever=retriever, llm=llm, embedder=embedder, debug=debug
+        )
+        if args.sections:
+            wanted = {item.strip() for item in args.sections.split(",") if item.strip()}
+            available = {section.id for section in config.sections()}
+            unknown = wanted - available
+            if unknown:
+                print(f"[error] unknown section ids: {sorted(unknown)}", file=sys.stderr)
+                return 1
+            original = config.sections
+            config.sections = lambda: [s for s in original() if s.id in wanted]  # type: ignore[method-assign]
+
+        print(f"[report] {args.drug} (aliases: {', '.join(aliases) or 'none'})")
+        report = builder.build(args.drug, aliases, slug=slug)
+        paths = builder.write_outputs(report)
+    finally:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    print(json.dumps(report.stats, indent=2))
+    print(f"[done] wrote {paths['report']}")
+    print(f"[done] wrote {paths['dossier']}")
+    return 0
+
+
+def command_search(args: argparse.Namespace) -> int:
+    """Run the hybrid retriever directly. Useful for checking recall by hand."""
+    config = build_config(args)
+    chunk_index, fact_index = load_indexes(config)
+    embedder = Embedder.from_config(config)
+    client = open_client(config)
+    try:
+        chunks = chunk_store(client, config)
+        facts = fact_store(client, config)
+        retriever = HybridRetriever(
+            embedder=embedder,
+            chunk_store=chunks,
+            fact_store=facts if facts.exists() else None,
+            chunk_index=chunk_index,
+            fact_index=fact_index,
+            config=config,
+        )
+        run = retriever.retrieve(args.query, aliases=args.alias or [], limit=args.top_k)
+        for item in run.evidence:
+            payload = item.payload
+            print(
+                f"{item.label:>4} {item.score:.4f} [{item.kind}] "
+                f"{payload.get('video_id')} {payload.get('timestamp_start')} "
+                f"({','.join(item.channels)})"
+            )
+            print(f"      {item.text[:300]}")
+        print(
+            f"[done] {run.candidates_before_truncation} candidates from "
+            f"{len(run.queries)} queries, {len(run.evidence)} returned"
+        )
+    finally:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return 0
+
+
+def command_status(args: argparse.Namespace) -> int:
+    config = build_config(args)
+    manifest = load_manifest(config.manifest_path)
+    chunk_index, fact_index = load_indexes(config)
+    client = open_client(config)
+    try:
+        chunk_count = chunk_store(client, config).count()
+        fact_count = fact_store(client, config).count()
+    finally:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+    print(
+        json.dumps(
+            {
+                "config": str(config.path) if config.path else "(defaults)",
+                "manifest": {
+                    "generated_at": manifest.get("generated_at"),
+                    "transcripts": len(manifest.get("videos", {})),
+                    "settings": manifest.get("settings"),
+                    "fact_settings": manifest.get("fact_settings"),
+                },
+                "qdrant": {"chunks": chunk_count, "facts": fact_count},
+                "bm25": {
+                    "chunks": len(chunk_index) if chunk_index else 0,
+                    "facts": len(fact_index) if fact_index else 0,
+                },
+                "sections": [section.id for section in config.sections()],
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", help="path to pipeline.yaml (default: config/pipeline.yaml)")
+    parser.add_argument(
+        "--set",
+        action="append",
+        metavar="KEY=VALUE",
+        help="override a config value, e.g. --set retrieval.dense_top_k=20",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    ingest = sub.add_parser("ingest", help="chunk, embed, and index the transcript corpus")
+    ingest.add_argument("transcripts", nargs="?", help="transcript directory (default: from config)")
+    ingest.add_argument("--force", action="store_true", help="reindex every transcript")
+    ingest.add_argument("--limit", type=int, help="process only the first N transcripts")
+    ingest.add_argument(
+        "--facts", dest="facts", action="store_true", default=None, help="extract atomic facts"
+    )
+    ingest.add_argument(
+        "--no-facts", dest="facts", action="store_false", help="skip atomic fact extraction"
+    )
+    ingest.set_defaults(handler=command_ingest)
+
+    report = sub.add_parser("report", help="generate a report section by section")
+    report.add_argument("drug")
+    report.add_argument("--alias", action="append", default=[], help="repeatable alias")
+    report.add_argument("--slug", help="output slug (default: slugified drug name)")
+    report.add_argument("--sections", help="comma-separated section ids to generate")
+    report.add_argument("--no-debug", action="store_true", help="do not write debug artifacts")
+    report.set_defaults(handler=command_report)
+
+    search = sub.add_parser("search", help="run hybrid retrieval directly")
+    search.add_argument("query", nargs="+")
+    search.add_argument("--alias", action="append", default=[])
+    search.add_argument("--top-k", type=int, default=20)
+    search.set_defaults(handler=command_search)
+
+    status = sub.add_parser("status", help="show corpus and index state")
+    status.set_defaults(handler=command_status)
+
+    args = parser.parse_args(argv)
+    return int(args.handler(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,19 @@
+# Dependencies for the local RAG pipeline (rag_pipeline.py / the dmm package).
+#
+# Nothing here contacts a hosted API. Qdrant runs embedded against a local
+# directory and every model call goes to a local Ollama server.
+#
+#   python -m pip install -r requirements-rag.txt
+#
+# Ollama models are pulled separately, e.g.:
+#   ollama pull nomic-embed-text
+#   ollama pull qwen3.5:9b
+
+llama-index-core>=0.14
+llama-index-vector-stores-qdrant>=0.10
+llama-index-llms-ollama>=0.10
+llama-index-embeddings-ollama>=0.9
+qdrant-client>=1.15
+ollama>=0.6
+PyYAML>=6.0
+pytest>=8.0

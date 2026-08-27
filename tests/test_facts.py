@@ -1,0 +1,157 @@
+"""Atomic facts: splitting, provenance, caching, and retrievability."""
+
+from __future__ import annotations
+
+import json
+
+from dmm.ingestion.fact_extractor import FactCache, FactExtractor, fact_identifier
+from dmm.retrieval.store import fact_store, open_client
+
+from tests.conftest import ScriptedLLM, ingest, open_retriever, write_transcript
+
+COMPOUND_SENTENCE = (
+    "Metformin may affect IGF-1, improves insulin sensitivity, and gastrointestinal "
+    "adverse effects are common when treatment begins."
+)
+
+ATOMIC_FACTS = {
+    "facts": [
+        {"fact": "Metformin may affect IGF-1.", "entities": ["metformin", "IGF-1"], "category": "effect", "qualifier": "may"},
+        {"fact": "Metformin improves insulin sensitivity.", "entities": ["metformin", "insulin sensitivity"], "category": "effect", "qualifier": ""},
+        {
+            "fact": "Gastrointestinal adverse effects are common when metformin is initiated.",
+            "entities": ["metformin"],
+            "category": "adverse_effect",
+            "qualifier": "at initiation",
+        },
+    ]
+}
+
+
+def fact_llm(response=None):
+    return ScriptedLLM([("Extract every medically", response or ATOMIC_FACTS)])
+
+
+def enable_facts(config):
+    config.data["facts"]["enabled"] = True
+    config.data["facts"]["model"] = "test-model"
+
+
+def test_a_compound_statement_becomes_separate_retrievable_facts(config, embedder, workspace):
+    enable_facts(config)
+    write_transcript(workspace / "transcripts", "v1", "Metformin talk", [COMPOUND_SENTENCE])
+    stats = ingest(config, embedder, llm=fact_llm())
+
+    assert stats.facts_total == 3, "independent claims must not be collapsed into one summary"
+
+    client = open_client(config)
+    try:
+        store = fact_store(client, config)
+        payloads = list(store.fetch(list(store.known_ids())).values())
+    finally:
+        client.close()
+
+    statements = {payload["text"] for payload in payloads}
+    assert "Metformin may affect IGF-1." in statements
+    assert "Metformin improves insulin sensitivity." in statements
+
+
+def test_facts_carry_provenance_back_to_the_chunk(config, embedder, workspace):
+    enable_facts(config)
+    write_transcript(workspace / "transcripts", "v1", "Metformin talk", [COMPOUND_SENTENCE])
+    ingest(config, embedder, llm=fact_llm())
+
+    client = open_client(config)
+    try:
+        store = fact_store(client, config)
+        payloads = list(store.fetch(list(store.known_ids())).values())
+    finally:
+        client.close()
+
+    payload = next(item for item in payloads if item["text"] == "Metformin may affect IGF-1.")
+
+    assert payload["video_id"] == "v1"
+    assert payload["chunk_id"]
+    assert payload["source_text"], "a fact must retain the passage it was taken from"
+    assert COMPOUND_SENTENCE.split(",")[0] in payload["source_text"]
+    assert payload["timestamp_start"] == "00:00:00"
+    assert payload["transcript_sha256"]
+    assert payload["qualifier"] == "may"
+
+
+def test_facts_are_retrievable_alongside_chunks(config, embedder, workspace):
+    enable_facts(config)
+    write_transcript(
+        workspace / "transcripts",
+        "v1",
+        "Metformin talk",
+        [COMPOUND_SENTENCE, "Then the discussion moved to other topics entirely. " * 3],
+    )
+    ingest(config, embedder, llm=fact_llm())
+
+    with open_retriever(config, embedder) as retriever:
+        run = retriever.retrieve(["metformin IGF-1"])
+
+    kinds = {item.kind for item in run.evidence}
+    assert "fact" in kinds
+    assert "chunk" in kinds, "facts must supplement chunks, not replace them"
+
+
+def test_extraction_is_cached_and_not_repeated(config, embedder, workspace):
+    enable_facts(config)
+    write_transcript(workspace / "transcripts", "v1", "Metformin talk", [COMPOUND_SENTENCE])
+
+    first_llm = fact_llm()
+    ingest(config, embedder, llm=first_llm)
+    assert first_llm.call_count > 0
+
+    second_llm = fact_llm()
+    stats = ingest(config, embedder, llm=second_llm)
+    assert second_llm.call_count == 0, "unchanged chunks must not be re-extracted"
+    assert stats.facts_total == 3, "cached facts must still be counted and available"
+
+
+def test_cache_is_invalidated_when_the_prompt_version_changes(config, embedder, workspace):
+    enable_facts(config)
+    write_transcript(workspace / "transcripts", "v1", "Metformin talk", [COMPOUND_SENTENCE])
+    ingest(config, embedder, llm=fact_llm())
+
+    config.data["facts"]["prompt_version"] = 2
+    second_llm = fact_llm()
+    ingest(config, embedder, llm=second_llm)
+    assert second_llm.call_count > 0
+
+
+def test_fact_ids_are_stable_for_the_same_statement():
+    first = fact_identifier("chunk123", "Metformin may affect IGF-1.")
+    second = fact_identifier("chunk123", "  metformin may affect igf-1.  ")
+    assert first == second
+    assert fact_identifier("chunk999", "Metformin may affect IGF-1.") != first
+
+
+def test_extraction_drops_fragments_and_duplicates(config, embedder, workspace):
+    enable_facts(config)
+    noisy = {
+        "facts": [
+            {"fact": "Metformin lowers fasting glucose."},
+            {"fact": "metformin lowers fasting glucose."},
+            {"fact": "Yes."},
+            {"fact": "Metformin is taken with food.", "category": "not_a_real_category"},
+        ]
+    }
+    write_transcript(workspace / "transcripts", "v1", "Talk", ["Some content here about metformin. " * 3])
+    stats = ingest(config, embedder, llm=fact_llm(noisy))
+    assert stats.facts_total == 2
+
+    cache_file = next((config.facts_dir).glob("*.json"))
+    stored = json.loads(cache_file.read_text(encoding="utf-8"))
+    facts = next(iter(stored["chunks"].values()))
+    assert {fact["category"] for fact in facts} <= {"other"}
+
+
+def test_an_extraction_failure_does_not_abort_ingestion(config, embedder, workspace):
+    enable_facts(config)
+    write_transcript(workspace / "transcripts", "v1", "Talk", ["Content about metformin here. " * 3])
+    stats = ingest(config, embedder, llm=ScriptedLLM([]))
+    assert stats.facts_total == 0
+    assert stats.chunks_total > 0, "chunks must still be indexed when fact extraction yields nothing"

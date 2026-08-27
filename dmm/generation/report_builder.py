@@ -1,0 +1,387 @@
+"""Report assembly.
+
+One section at a time, each with its own retrieval. There is no single call that
+plans, searches, checks, organizes, and writes; each of those is a separate
+model call with a separate job, and the artifacts between them are inspectable.
+
+Per section:
+
+    plan -> hybrid retrieval -> merge/dedupe -> coverage check
+         -> additional retrieval -> rerank -> organize -> write
+
+The Overview section runs first and its evidence digest is threaded forward as
+drug context, so later planners know what compound they are searching for rather
+than planning from the name alone.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from typing import Any, Callable, Collection, Sequence
+
+from dmm.config import Config, SectionSpec
+from dmm.debug import DebugWriter, slugify
+from dmm.generation.organizer import ContentOrganizer, Outline
+from dmm.generation.section_writer import SectionWriter, WrittenSection
+from dmm.models.embeddings import Embedder
+from dmm.models.ollama_client import LocalLLM
+from dmm.retrieval.coverage import CoverageChecker, CoverageResult, evidence_digest
+from dmm.retrieval.hybrid_retriever import Evidence, HybridRetriever, RetrievalRun, merge_runs
+from dmm.retrieval.planner import RetrievalPlan, RetrievalPlanner
+from dmm.retrieval.reranker import Reranker, summarize_reranking
+
+REPORT_SCHEMA_VERSION = 3
+
+
+@dataclass
+class SectionResult:
+    section: SectionSpec
+    plan: RetrievalPlan
+    coverage: list[CoverageResult] = field(default_factory=list)
+    evidence: list[Evidence] = field(default_factory=list)
+    outline: Outline | None = None
+    written: WrittenSection | None = None
+    retrieval_runs: list[RetrievalRun] = field(default_factory=list)
+
+    @property
+    def markdown(self) -> str:
+        return self.written.markdown if self.written else ""
+
+    def dossier_entry(self) -> dict[str, Any]:
+        return {
+            "section_id": self.section.id,
+            "heading": self.section.heading,
+            "objective": self.section.objective,
+            "queries_executed": self.plan.queries
+            + [query for result in self.coverage for query in result.additional_queries],
+            "planner": self.plan.as_dict(),
+            "coverage": [result.as_dict() for result in self.coverage],
+            "outline": self.outline.as_dict() if self.outline else None,
+            "written": self.written.as_dict() if self.written else None,
+            "evidence": [item.provenance() for item in self.evidence],
+        }
+
+
+@dataclass
+class Report:
+    drug: str
+    slug: str
+    aliases: list[str]
+    markdown: str
+    sections: list[SectionResult]
+    generated_at: str
+    stats: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def sha256(self) -> str:
+        return sha256(self.markdown.encode("utf-8")).hexdigest()
+
+
+def _title_case(drug: str) -> str:
+    return drug if any(character.isupper() for character in drug) else drug.title()
+
+
+class ReportBuilder:
+    def __init__(
+        self,
+        config: Config,
+        *,
+        retriever: HybridRetriever,
+        llm: LocalLLM,
+        embedder: Embedder | None = None,
+        debug: DebugWriter | None = None,
+        log: Callable[[str], None] = print,
+    ) -> None:
+        self.config = config
+        self.retriever = retriever
+        self.llm = llm
+        self.embedder = embedder
+        self.log = log
+        self.planner = RetrievalPlanner(llm, config)
+        self.coverage = CoverageChecker(llm, config)
+        self.reranker = Reranker(llm, config)
+        self.organizer = ContentOrganizer(llm, config)
+        self.writer = SectionWriter(llm, config)
+        self.debug = debug or DebugWriter(
+            config.resolve("debug.dir", "debug"),
+            enabled=bool(config.get("debug.save_intermediate_results", True)),
+        )
+        self._ped_context: str | None = None
+
+    @property
+    def ped_context(self) -> str:
+        """PED.md, read once per run.
+
+        This text is passed to the planner, coverage checker, organizer, and
+        writer as audience context. It is never embedded, never indexed, and
+        never presented as evidence about a substance.
+        """
+        if self._ped_context is None:
+            path = self.config.resolve("corpus.ped_context", "PED.md")
+            self._ped_context = path.read_text(encoding="utf-8") if path.is_file() else ""
+        return self._ped_context
+
+    # -- per-section pipeline --------------------------------------------
+    def build_section(
+        self,
+        *,
+        drug: str,
+        aliases: Sequence[str],
+        section: SectionSpec,
+        other_sections: Sequence[str],
+        already_covered: Sequence[str],
+        drug_context: str,
+        used_evidence: Collection[str] = (),
+    ) -> SectionResult:
+        debug = self.debug
+        final_k = int(self.config.get("retrieval.final_rerank_k", 45))
+        max_queries = int(self.config.get("retrieval.max_queries_per_section", 70))
+
+        plan = self.planner.plan(
+            drug=drug,
+            aliases=aliases,
+            section=section,
+            ped_context=self.ped_context,
+            drug_context=drug_context,
+        )
+        debug.write_json(drug, section.id, "retrieval_plan", plan.as_dict())
+
+        queries = plan.queries[:max_queries]
+        run = self.retriever.retrieve(queries, aliases=aliases, demote=used_evidence)
+        debug.write_json(drug, section.id, "retrieval_results", run.as_dict())
+        self.log(
+            f"  [retrieve] {section.heading}: {len(queries)} queries -> "
+            f"{run.candidates_before_truncation} candidates, {len(run.evidence)} kept"
+        )
+
+        runs = [run]
+        coverage_results: list[CoverageResult] = []
+        executed = list(queries)
+        merged = run
+
+        for iteration in range(1, self.coverage.max_iterations + 1):
+            result = self.coverage.check(
+                drug=drug,
+                section=section,
+                executed_queries=executed,
+                evidence=merged.evidence,
+                ped_context=self.ped_context,
+                iteration=iteration,
+            )
+            coverage_results.append(result)
+            debug.write_json(drug, section.id, f"coverage_pass_{iteration}", result.as_dict())
+            remaining = max_queries - len(executed)
+            additional = result.additional_queries[:remaining] if remaining > 0 else []
+            if not additional:
+                break
+            extra = self.retriever.retrieve(additional, aliases=aliases, demote=used_evidence)
+            debug.write_json(drug, section.id, f"additional_results_{iteration}", extra.as_dict())
+            runs.append(extra)
+            executed.extend(additional)
+            merged = merge_runs(runs, final_k)
+            self.log(
+                f"  [coverage {iteration}] {len(result.gaps)} gaps -> {len(additional)} more queries, "
+                f"{len(merged.evidence)} evidence items"
+            )
+
+        merged = merge_runs(runs, max(final_k * 2, final_k))
+        evidence = self.reranker.rerank(
+            merged.evidence, drug=drug, section=section, limit=final_k
+        )
+        debug.write_json(
+            drug,
+            section.id,
+            "final_evidence",
+            {
+                "queries_executed": executed,
+                "rerank_mode": self.reranker.mode,
+                "ranking": summarize_reranking(evidence),
+                "evidence": [item.provenance() for item in evidence],
+            },
+        )
+
+        outline = self.organizer.organize(
+            drug=drug,
+            section=section,
+            evidence=evidence,
+            other_sections=other_sections,
+            ped_context=self.ped_context,
+            already_covered=already_covered,
+        )
+        debug.write_json(drug, section.id, "outline", outline.as_dict())
+
+        written = self.writer.write(
+            drug=drug,
+            section=section,
+            outline=outline,
+            evidence=evidence,
+            other_sections=other_sections,
+            already_covered=already_covered,
+            ped_context=self.ped_context,
+        )
+        debug.write_text(drug, section.id, "section.md", written.markdown + "\n")
+        self.log(
+            f"  [write] {section.heading}: {written.word_count} words, "
+            f"{len(written.subsection_titles)} subsections"
+            + (f" ({written.problem})" if written.problem else "")
+        )
+
+        return SectionResult(
+            section=section,
+            plan=plan,
+            coverage=coverage_results,
+            evidence=evidence,
+            outline=outline,
+            written=written,
+            retrieval_runs=runs,
+        )
+
+    # -- whole report ------------------------------------------------------
+    def build(self, drug: str, aliases: Sequence[str] = (), *, slug: str | None = None) -> Report:
+        sections = self.config.sections()
+        headings = [section.heading for section in sections]
+        alias_list = [drug, *[alias for alias in aliases if alias and alias.lower() != drug.lower()]]
+
+        results: list[SectionResult] = []
+        already_covered: list[str] = []
+        used_evidence: set[str] = set()
+        drug_context = ""
+
+        for section in sections:
+            self.log(f"[section] {section.heading}")
+            other = [heading for heading in headings if heading != section.heading]
+            result = self.build_section(
+                drug=drug,
+                aliases=alias_list,
+                section=section,
+                other_sections=other,
+                already_covered=already_covered,
+                drug_context=drug_context,
+                used_evidence=used_evidence,
+            )
+            results.append(result)
+            # Only evidence the writer actually received counts as used; items
+            # retrieved and then discarded stay fully available to later sections.
+            written_ids = set(result.written.evidence_ids if result.written else [])
+            used_evidence.update(
+                item.doc_id for item in result.evidence if item.label in written_ids
+            )
+            if result.written and result.written.subsection_titles:
+                already_covered.append(
+                    f"{section.heading}: " + "; ".join(result.written.subsection_titles)
+                )
+            elif result.written and result.written.markdown:
+                already_covered.append(section.heading)
+            if section.seeds_drug_context and result.evidence:
+                drug_context = evidence_digest(result.evidence, limit=12, chars=200)
+
+        generated_at = datetime.now(UTC).isoformat()
+        markdown = self._assemble(drug, alias_list, results)
+        return Report(
+            drug=drug,
+            slug=slug or slugify(drug),
+            aliases=alias_list[1:],
+            markdown=markdown,
+            sections=results,
+            generated_at=generated_at,
+            stats={
+                "sections": len(results),
+                "sections_with_content": sum(1 for item in results if item.markdown),
+                "total_queries": sum(len(item.dossier_entry()["queries_executed"]) for item in results),
+                "total_evidence_items": sum(len(item.evidence) for item in results),
+                "distinct_sources": len(
+                    {
+                        item.payload.get("video_id")
+                        for result in results
+                        for item in result.evidence
+                        if item.payload.get("video_id")
+                    }
+                ),
+                "llm_calls": self.llm.call_count,
+                "embedding_api_calls": self.embedder.api_call_count if self.embedder else None,
+            },
+        )
+
+    def _assemble(self, drug: str, aliases: Sequence[str], results: Sequence[SectionResult]) -> str:
+        name = _title_case(drug)
+        front_matter = "\n".join(
+            [
+                "---",
+                f"schema_version: {REPORT_SCHEMA_VERSION}",
+                f'name: "{name}"',
+                f'generic_name: "{drug.lower()}"',
+                f"aliases: {json.dumps(list(aliases[1:]))}",
+                "drug_classes: []",
+                'cas_number: ""',
+                'atc_code: ""',
+                "---",
+                "",
+            ]
+        )
+        parts = [front_matter, f"# {name}", ""]
+        for result in results:
+            body = result.markdown.strip()
+            if not body:
+                continue
+            parts.extend([f"## {result.section.heading}", "", body, ""])
+        return "\n".join(parts).rstrip() + "\n"
+
+    # -- persistence -------------------------------------------------------
+    def write_outputs(self, report: Report) -> dict[str, Path]:
+        output_dir = self.config.resolve("report.output_dir", "drafts")
+        dossier_dir = self.config.resolve("report.dossier_dir", "drafts/source-dossiers")
+        output_dir.mkdir(parents=True, exist_ok=True)
+        dossier_dir.mkdir(parents=True, exist_ok=True)
+
+        report_path = output_dir / f"{report.slug}.md"
+        report_path.write_text(report.markdown, encoding="utf-8")
+
+        dossier = {
+            "schema_version": REPORT_SCHEMA_VERSION,
+            "generated_at": report.generated_at,
+            "drug": report.drug,
+            "aliases": report.aliases,
+            "pipeline": "local-rag",
+            "corpus": {
+                "transcripts_dir": str(self.config.get("corpus.transcripts_dir")),
+                "manifest": self._manifest_summary(),
+            },
+            "models": {
+                "planner": self.planner.model,
+                "coverage": self.coverage.model,
+                "organizer": self.organizer.model,
+                "writer": self.writer.model,
+                "embedding": self.embedder.model if self.embedder else None,
+                "rerank_mode": self.reranker.mode,
+            },
+            "retrieval_settings": self.config.get("retrieval"),
+            "chunking_settings": self.config.get("chunking"),
+            "stats": report.stats,
+            "sections": [result.dossier_entry() for result in report.sections],
+            "draft_sha256": report.sha256,
+        }
+        dossier_path = dossier_dir / f"{report.slug}.json"
+        dossier_path.write_text(
+            json.dumps(dossier, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return {"report": report_path, "dossier": dossier_path}
+
+    def _manifest_summary(self) -> dict[str, Any]:
+        path = self.config.manifest_path
+        if not path.is_file():
+            return {}
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return {
+            "generated_at": manifest.get("generated_at"),
+            "settings": manifest.get("settings"),
+            "fact_settings": manifest.get("fact_settings"),
+            "transcript_count": len(manifest.get("videos", {})),
+        }

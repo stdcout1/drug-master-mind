@@ -1,2 +1,14 @@
 # Local emulator binary
 emulator.exe
+
+__pycache__/
+*.pyc
+
+# Local RAG pipeline state. All of it is rebuildable from transcripts/ and is
+# large enough (embedded Qdrant, BM25 postings, embedding cache) that it does
+# not belong in review.
+storage/
+
+# Per-section generation artifacts. Useful locally for tracing what a stage
+# did; noise in a pull request.
+debug/

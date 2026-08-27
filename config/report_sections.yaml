@@ -1,0 +1,168 @@
+# Top-level report structure.
+#
+# Only these headings are fixed. Every subsection under them is decided by the
+# organizer from the evidence that retrieval actually found, so two compounds
+# with different corpus coverage get different internal structure.
+#
+# `objective` is given verbatim to the retrieval planner, the coverage checker,
+# the organizer, and the writer. It is the single description of what the
+# section is for.
+#
+# `seed_queries` are deterministic baseline searches run in addition to whatever
+# the planner produces. They exist so a section still retrieves something when
+# the planner model returns nothing usable. `{drug}` is substituted with the
+# compound name and its first few aliases.
+
+sections:
+  - id: overview
+    heading: Overview
+    # Retrieved first; its evidence digest is threaded into later planners.
+    seeds_drug_context: true
+    objective: >-
+      Establish what the substance is, what class it belongs to, what it was
+      developed or approved for, the forms and esters or analogues that exist,
+      and the reason it appears in performance and physique contexts at all.
+      Cover how it is obtained and any legal or availability context the corpus
+      discusses.
+    seed_queries:
+      - "{drug}"
+      - "what is {drug}"
+      - "{drug} drug class"
+      - "{drug} forms and esters"
+      - "{drug} why people use it"
+      - "{drug} legal status"
+
+  - id: mechanism
+    heading: How It Works
+    objective: >-
+      Explain the full mechanistic chain: the initial molecular interaction
+      (receptors, enzymes, transporters, mitochondrial targets), the cellular
+      signalling change that follows, the pathways altered downstream, the
+      tissue- and organ-level effect, and the whole-body physiological result.
+      Include tissue specificity, endocrine and metabolic consequences, feedback
+      loops, secondary or competing mechanisms, mechanisms that are disputed or
+      uncertain, and the biomarkers that track each mechanism. Explain why each
+      step matters rather than naming the pathway and stopping.
+    seed_queries:
+      - "{drug} mechanism of action"
+      - "{drug} receptor binding"
+      - "{drug} enzyme"
+      - "{drug} signalling pathway"
+      - "{drug} how it works"
+      - "{drug} downstream effects"
+      - "{drug} tissue selectivity"
+
+  - id: ped_relevance
+    heading: Why Performance Users Are Interested
+    objective: >-
+      Identify which performance, physique, training, recovery, appearance, and
+      quality-of-life goals this substance plausibly touches, then report what
+      the corpus actually says about each one. Cover the claimed or observed
+      effects on muscle mass, strength, training output, recovery, body
+      composition, conditioning, and any endocrine or metabolic goal that
+      applies. Distinguish a reported subjective effect from a demonstrated one,
+      and say plainly where the corpus offers no information on a goal.
+    seed_queries:
+      - "{drug} muscle mass"
+      - "{drug} strength gains"
+      - "{drug} body composition"
+      - "{drug} fat loss"
+      - "{drug} recovery training"
+      - "{drug} bodybuilding use"
+      - "{drug} does it work"
+
+  - id: pharmacokinetics
+    heading: Pharmacokinetics and Practical Behaviour
+    objective: >-
+      Cover absorption, route, bioavailability, onset, peak, half-life, ester or
+      formulation differences, distribution, protein binding, metabolism,
+      active metabolites, elimination route, accumulation, and how long effects
+      or detectability persist after stopping. Explain what these properties
+      mean in practice for how the substance behaves over time.
+    seed_queries:
+      - "{drug} half life"
+      - "{drug} absorption bioavailability"
+      - "{drug} metabolism liver"
+      - "{drug} ester release"
+      - "{drug} clearance excretion"
+      - "{drug} detection time"
+
+  - id: adverse_effects
+    heading: Adverse Effects and Side Effect Burden
+    objective: >-
+      Cover the adverse effects the corpus reports: what happens, how common it
+      is said to be, how severe, how quickly it appears, whether it resolves,
+      what drives it mechanistically, and which individuals are described as
+      more susceptible. Include cosmetic, cardiovascular, hepatic, renal,
+      endocrine, reproductive, haematological, neurological, and psychological
+      effects where the corpus covers them.
+    seed_queries:
+      - "{drug} side effects"
+      - "{drug} adverse effects"
+      - "{drug} toxicity"
+      - "{drug} blood pressure"
+      - "{drug} liver damage"
+      - "{drug} mood and sleep"
+      - "{drug} sexual side effects"
+
+  - id: interactions
+    heading: Interactions and Stacking Context
+    objective: >-
+      Cover interactions with other compounds, ancillary drugs, supplements,
+      food, alcohol, and training or dieting state. Include additive or opposing
+      mechanisms, effects on shared metabolic or elimination pathways, reported
+      combination practice, and combinations the corpus describes as
+      particularly consequential in either direction.
+    seed_queries:
+      - "{drug} stacked with"
+      - "{drug} combined with testosterone"
+      - "{drug} drug interaction"
+      - "{drug} with insulin"
+      - "{drug} alcohol"
+
+  - id: monitoring
+    heading: Bloodwork and What to Watch
+    objective: >-
+      Cover the laboratory markers and clinical findings the corpus connects to
+      this substance: which markers move, in which direction, how fast, how far,
+      whether the change reflects real physiological harm or an assay or
+      transient artefact, and what a given result actually indicates. Include
+      markers that are commonly misread in this context.
+    seed_queries:
+      - "{drug} blood work"
+      - "{drug} liver enzymes"
+      - "{drug} lipids HDL"
+      - "{drug} hematocrit"
+      - "{drug} kidney markers"
+      - "{drug} hormone panel"
+
+  - id: long_term
+    heading: Long-Term and Cumulative Considerations
+    objective: >-
+      Cover what repeated, prolonged, or high cumulative exposure is reported to
+      do: adaptation, tolerance, suppression and recovery of endogenous
+      function, structural or organ changes, fertility, cardiovascular
+      remodelling, and what happens after discontinuation. Include the time
+      scales involved and what is genuinely unknown.
+    seed_queries:
+      - "{drug} long term use"
+      - "{drug} years of use"
+      - "{drug} recovery after stopping"
+      - "{drug} suppression"
+      - "{drug} fertility"
+      - "{drug} heart remodelling"
+
+  - id: takeaways
+    heading: Practical Takeaways
+    objective: >-
+      Draw together the trade-offs a reader needs to hold in mind: what this
+      substance reliably does, what is claimed but thinly supported, which
+      effects are dose- or duration-driven, which risks are reversible versus
+      not, and where the corpus is silent. Do not repeat detail already given in
+      earlier sections; synthesise and point back to them.
+    seed_queries:
+      - "{drug} worth it"
+      - "{drug} risk versus reward"
+      - "{drug} compared to alternatives"
+      - "{drug} who should avoid"
+      - "{drug} common mistakes"
