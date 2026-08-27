@@ -47,7 +47,7 @@ TRANSCRIPTS ──► CHUNK/INDEX ──► HYBRID RAG
                           SECTION WRITER
                                  │
                                  ▼
-                            drug.md
+                     drafts/rag/<drug>.md
 ```
 
 ### Setup

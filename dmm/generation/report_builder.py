@@ -333,8 +333,8 @@ class ReportBuilder:
 
     # -- persistence -------------------------------------------------------
     def write_outputs(self, report: Report) -> dict[str, Path]:
-        output_dir = self.config.resolve("report.output_dir", "drafts")
-        dossier_dir = self.config.resolve("report.dossier_dir", "drafts/source-dossiers")
+        output_dir = self.config.resolve("report.output_dir", "drafts/rag")
+        dossier_dir = self.config.resolve("report.dossier_dir", "drafts/rag/source-dossiers")
         output_dir.mkdir(parents=True, exist_ok=True)
         dossier_dir.mkdir(parents=True, exist_ok=True)
 
