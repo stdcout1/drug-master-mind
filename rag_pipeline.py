@@ -23,6 +23,7 @@ from typing import Any, Sequence
 from dmm import catalog as catalog_module
 from dmm.config import load_config
 from dmm.debug import DebugWriter, slugify
+from dmm.generation.bulk import BulkRunner
 from dmm.generation.report_builder import ReportBuilder
 from dmm.ingestion.indexer import Indexer, load_indexes, load_manifest
 from dmm.models.embeddings import Embedder
@@ -223,6 +224,71 @@ def command_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_bulk(args: argparse.Namespace) -> int:
+    """Generate reports for every catalog compound the corpus can support."""
+    config = build_config(args)
+    chunk_index, fact_index = load_indexes(config)
+    if chunk_index is None:
+        print("[error] no index found. Run `python rag_pipeline.py ingest` first.", file=sys.stderr)
+        return 1
+    if args.min_evidence is not None:
+        config.data.setdefault("bulk", {}).setdefault("evidence_floor", {})
+        config.data["bulk"]["evidence_floor"]["min_items"] = args.min_evidence
+
+    llm = LocalLLM.from_config(config)
+    preflight(config, llm)
+    embedder = Embedder.from_config(config)
+    client = open_client(config)
+    try:
+        chunks = chunk_store(client, config)
+        if chunks.count() == 0:
+            print("[error] the chunk collection is empty. Run ingest first.", file=sys.stderr)
+            return 1
+        facts = fact_store(client, config)
+        retriever = HybridRetriever(
+            embedder=embedder,
+            chunk_store=chunks,
+            fact_store=facts if facts.exists() else None,
+            chunk_index=chunk_index,
+            fact_index=fact_index,
+            config=config,
+        )
+        debug = DebugWriter(
+            config.resolve("debug.dir", "debug"),
+            enabled=bool(config.get("bulk.debug", False)),
+        )
+        builder = ReportBuilder(
+            config, retriever=retriever, llm=llm, embedder=embedder, debug=debug,
+            log=lambda message: None,
+        )
+        runner = BulkRunner(
+            config,
+            retriever=retriever,
+            builder=builder,
+            manifest=load_manifest(config.manifest_path),
+            ledger_path=config.resolve("bulk.ledger", "drafts/rag/bulk-ledger.jsonl"),
+        )
+        try:
+            stats = runner.run(
+                only=args.slug or (),
+                category=args.category,
+                limit=args.limit,
+                force=args.force,
+                probe_only=args.probe_only,
+            )
+        except KeyboardInterrupt:
+            print("\n[bulk] interrupted; the ledger is current and a rerun resumes")
+            return 130
+    finally:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    print(json.dumps(stats.as_dict(), indent=2))
+    return 0
+
+
 def command_search(args: argparse.Namespace) -> int:
     """Run the hybrid retriever directly. Useful for checking recall by hand."""
     config = build_config(args)
@@ -335,6 +401,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     report.add_argument("--sections", help="comma-separated section ids to generate")
     report.add_argument("--no-debug", action="store_true", help="do not write debug artifacts")
     report.set_defaults(handler=command_report)
+
+    bulk = sub.add_parser("bulk", help="generate reports for every catalog compound")
+    bulk.add_argument("--slug", action="append", default=[], help="restrict to these slugs")
+    bulk.add_argument("--category", help="restrict to one catalog category")
+    bulk.add_argument("--limit", type=int, help="stop after N generated reports")
+    bulk.add_argument("--force", action="store_true", help="regenerate even if current")
+    bulk.add_argument(
+        "--min-evidence", type=int, help="override bulk.evidence_floor.min_items"
+    )
+    bulk.add_argument(
+        "--probe-only",
+        action="store_true",
+        help="triage every compound and write the coverage report without generating",
+    )
+    bulk.set_defaults(handler=command_bulk)
 
     search = sub.add_parser("search", help="run hybrid retrieval directly")
     search.add_argument("query", nargs="+")

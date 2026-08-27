@@ -120,6 +120,17 @@ DEFAULTS: dict[str, Any] = {
         "dossier_dir": "drafts/rag/source-dossiers",
         "inline_evidence_ids": False,
     },
+    "bulk": {
+        "ledger": "drafts/rag/bulk-ledger.jsonl",
+        # Injection Supplies are sharps containers and alcohol pads, not drugs.
+        "categories_excluded": ["Injection Supplies"],
+        "skip_variants": True,
+        # Tens of GB of artifacts otherwise: ~10 files per section per compound.
+        "debug": False,
+        "abort_after_consecutive_failures": 5,
+        "probe_top_k": 80,
+        "evidence_floor": {"min_items": 12, "min_distinct_sources": 3},
+    },
     "debug": {
         "save_intermediate_results": True,
         "dir": "debug",

@@ -128,6 +128,23 @@ report:
   # dossier and the debug artifacts.
   inline_evidence_ids: false
 
+bulk:
+  ledger: drafts/rag/bulk-ledger.jsonl
+  # Injection Supplies are sharps containers and alcohol pads, not compounds.
+  categories_excluded: ["Injection Supplies"]
+  # Route variants retrieve their parent's evidence and duplicate its report.
+  skip_variants: true
+  # A full run writes ~10 debug artifacts per section per compound. Off here.
+  debug: false
+  # A dead Ollama should stop the run, not produce hundreds of fast failures.
+  abort_after_consecutive_failures: 5
+  probe_top_k: 80
+  # Measured excluding the compound's own catalog entry, which every compound
+  # trivially retrieves. The question is whether anything else discusses it.
+  evidence_floor:
+    min_items: 12
+    min_distinct_sources: 3
+
 debug:
   save_intermediate_results: true
   dir: debug
