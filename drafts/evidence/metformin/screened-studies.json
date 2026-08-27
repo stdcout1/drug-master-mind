@@ -1,0 +1,56 @@
+{
+  "schema_version": 2,
+  "drug": "Metformin",
+  "model": "medgemma:4b",
+  "ped_guide": "PED.md",
+  "ped_guidance": "ped-guidance.json",
+  "source_ideas": "drafts\\evidence\\metformin\\source-ideas.json",
+  "candidate_file": "drafts\\evidence\\metformin\\candidates-by-idea.json",
+  "fulltext_file": null,
+  "screening": [
+    {
+      "paper_id": "41978113",
+      "include": false,
+      "evidence_role": "direct",
+      "study_type": "clinical trial",
+      "population": "75 adult men with antipsychotic-induced hyperprolactinemia and type 2 diabetes or prediabetes",
+      "outcomes": [
+        "total and monomeric prolactin",
+        "TSH",
+        "gonadotropins",
+        "ACTH",
+        "testosterone",
+        "IGF-1",
+        "25-hydroxyvitamin D",
+        "markers of glucose metabolism",
+        "sexual functioning"
+      ],
+      "reason": "The study investigates the effect of metformin on prolactin levels in men with iatrogenic hyperprolactinemia, considering vitamin D status. The study aims to determine if vitamin D status influences the metformin-induced reduction in prolactin.",
+      "claims": []
+    },
+    {
+      "paper_id": "41830008",
+      "include": false,
+      "evidence_role": "direct",
+      "study_type": "clinical",
+      "population": "postmenopausal women with subclinical hypothyroidism and normal vitamin D status",
+      "outcomes": [
+        "25-hydroxyvitamin D",
+        "fasting glucose",
+        "HOMA-IR",
+        "HbA1c",
+        "TSH",
+        "FSH",
+        "LH",
+        "prolactin",
+        "ACTH",
+        "free thyroid hormones",
+        "estradiol",
+        "IGF-1"
+      ],
+      "reason": "The study investigates the impact of metformin and vitamin D on pituitary hormones in postmenopausal women with subclinical hypothyroidism and normal vitamin D status. The study aims to determine if vitamin D potentiates the pituitary effects of metformin. The study measures several pituitary hormones, including TSH, FSH, LH, prolactin, ACTH, free thyroid hormones, estradiol, and IGF-1.",
+      "claims": []
+    }
+  ],
+  "errors": []
+}

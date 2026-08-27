@@ -1,0 +1,34 @@
+{
+  "slug": "metformin",
+  "name": "Metformin",
+  "id": "cx-433",
+  "attributes": [
+    "Oral",
+    "AMPK Activator",
+    "Insulin Sensitiser"
+  ],
+  "use": "Oral biguanide used for glucose control and insulin sensitivity, and as damage control around a large mixed meal rather than as a fat-loss agent in its own right.",
+  "mechanism": "Activates hepatic AMPK, which suppresses gluconeogenesis and lowers hepatic glucose output. Also acts at the gut level on bile acid signalling and incretin release, which is where a meaningful part of the glucose-lowering effect comes from.",
+  "sideEffects": "GI distress, nausea and diarrhoea, worst on the first doses and when stacked with berberine. B12 depletion with chronic use. Lactic acidosis is rare but the contraindications behind it are real: renal impairment, hepatic impairment, and heavy alcohol.",
+  "dosage": "500mg, typically with or after the evening meal. Most of the effect is steady-state, so a single dose around one meal does far less than daily use.",
+  "aliases": [
+    "Glucophage",
+    "Dimethylbiguanide"
+  ],
+  "category": "Fat Loss & Metabolic",
+  "subcategory": "Metabolic / AMPK Uncouplers",
+  "known_categories": [
+    "Peptides",
+    "SARMs",
+    "Fat Loss & Metabolic",
+    "Nootropics",
+    "Hormonal Support",
+    "Hair & Skin",
+    "Wellness Injectables",
+    "Ancillaries",
+    "Recreational",
+    "Injection Supplies",
+    "Anabolic Steroids",
+    "OTC Supplements"
+  ]
+}
