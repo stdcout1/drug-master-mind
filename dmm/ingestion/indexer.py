@@ -34,6 +34,17 @@ from dmm.retrieval.bm25 import BM25Index
 from dmm.retrieval.store import VectorStore, chunk_store, fact_store, open_client
 
 MANIFEST_VERSION = 4
+
+# A fact stores a snapshot of its chunk's provenance, so a change to the chunk
+# payload leaves already-indexed facts describing the old shape. This version is
+# deliberately separate from the extraction fingerprint: bumping the fingerprint
+# re-runs the model over every chunk (a day of GPU), while bumping this one only
+# rebuilds the fact records from cache. Bump it whenever `Fact.payload()` or
+# `_provenance()` changes what a fact carries.
+#
+# 2: source_type and locator, added when ingestion became multi-source. Facts
+#    extracted before that carried both as empty strings.
+FACT_PAYLOAD_VERSION = 2
 CHUNK_BM25_FILE = "chunks.bm25"
 FACT_BM25_FILE = "facts.bm25"
 
@@ -49,6 +60,7 @@ class IngestStats:
     chunks_embedded: int = 0
     facts_total: int = 0
     facts_embedded: int = 0
+    facts_refreshed: int = 0
     embedding_cache_hits: int = 0
     errors: list[dict[str, str]] = field(default_factory=list)
 
@@ -63,6 +75,7 @@ class IngestStats:
             "chunks_embedded": self.chunks_embedded,
             "facts_total": self.facts_total,
             "facts_embedded": self.facts_embedded,
+            "facts_refreshed": self.facts_refreshed,
             "embedding_cache_hits": self.embedding_cache_hits,
             "errors": self.errors,
         }
@@ -176,6 +189,9 @@ class Indexer:
         manifest = load_manifest(config.manifest_path)
         settings = _settings_fingerprint(config, self.embedder.model)
         fact_settings = _fact_fingerprint(config)
+        # Facts whose payload predates the current shape are rebuilt from cache
+        # rather than re-extracted, which costs no model calls.
+        fact_payload_stale = manifest.get("fact_payload_version") != FACT_PAYLOAD_VERSION
         settings_changed = manifest.get("settings") != settings
         fact_settings_changed = manifest.get("fact_settings") != fact_settings
         if settings_changed and manifest.get("sources"):
@@ -266,6 +282,9 @@ class Indexer:
                         cached_facts = self._cached_facts(extractor, chunks)
                         all_facts.extend(cached_facts)
                         self.stats.facts_total += len(cached_facts)
+                        if fact_payload_stale and cached_facts:
+                            self._index_facts(document.source_id, cached_facts, replace=True)
+                            self.stats.facts_refreshed += len(cached_facts)
                     else:
                         facts = extractor.extract_many(chunks)
                         fact_cache.flush()
@@ -308,6 +327,11 @@ class Indexer:
                 "generated_at": datetime.now(UTC).isoformat(),
                 "settings": settings,
                 "fact_settings": fact_settings if extractor is not None else manifest.get("fact_settings"),
+                "fact_payload_version": (
+                    FACT_PAYLOAD_VERSION
+                    if extractor is not None
+                    else manifest.get("fact_payload_version")
+                ),
                 "embedding_dimensions": self.embedder.dimensions,
                 "sources": sources,
                 "stats": self.stats.as_dict(),

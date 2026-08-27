@@ -122,6 +122,64 @@ def test_cache_is_invalidated_when_the_prompt_version_changes(config, embedder, 
     assert second_llm.call_count > 0
 
 
+def test_a_stale_fact_payload_is_rebuilt_without_re_extraction(config, embedder, workspace):
+    """A fact snapshots its chunk's provenance, so a chunk payload change strands it.
+
+    This happened for real: ingestion became multi-source, chunks gained
+    source_type and locator, and every already-extracted fact kept describing
+    the old shape because cached facts were counted but never re-upserted.
+    Re-extracting is a day of GPU; rebuilding from cache is free.
+    """
+    from dmm.ingestion import indexer as indexer_module
+
+    enable_facts(config)
+    write_transcript(workspace / "transcripts", "v1", "Metformin talk", [COMPOUND_SENTENCE])
+    ingest(config, embedder, llm=fact_llm())
+
+    # Blank the provenance the way the pre-migration records carried it, and
+    # mark the manifest as written by that older payload shape.
+    client = open_client(config)
+    try:
+        store = fact_store(client, config)
+        ids = list(store.known_ids())
+        stale = []
+        for fact_id, payload in store.fetch(ids).items():
+            payload = dict(payload)
+            payload["source_type"] = ""
+            payload["locator"] = ""
+            stale.append((fact_id, payload["text"], payload, embedder.embed_documents([payload["text"]])[0]))
+        store.upsert(stale)
+    finally:
+        client.close()
+
+    manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
+    manifest["fact_payload_version"] = indexer_module.FACT_PAYLOAD_VERSION - 1
+    config.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    llm = fact_llm()
+    stats = ingest(config, embedder, llm=llm)
+    assert llm.call_count == 0, "a payload rebuild must not call the model"
+    assert stats.facts_refreshed == 3
+
+    client = open_client(config)
+    try:
+        store = fact_store(client, config)
+        payloads = list(store.fetch(list(store.known_ids())).values())
+    finally:
+        client.close()
+    assert payloads, "the refresh must not lose the facts"
+    assert all(p["source_type"] == "transcript" for p in payloads)
+    assert all(p["locator"] for p in payloads), "every fact must carry a locator again"
+
+
+def test_a_current_fact_payload_is_not_rewritten(config, embedder, workspace):
+    enable_facts(config)
+    write_transcript(workspace / "transcripts", "v1", "Metformin talk", [COMPOUND_SENTENCE])
+    ingest(config, embedder, llm=fact_llm())
+    stats = ingest(config, embedder, llm=fact_llm())
+    assert stats.facts_refreshed == 0, "an unchanged payload shape must not re-upsert every fact"
+
+
 def test_fact_ids_are_stable_for_the_same_statement():
     first = fact_identifier("chunk123", "Metformin may affect IGF-1.")
     second = fact_identifier("chunk123", "  metformin may affect igf-1.  ")
