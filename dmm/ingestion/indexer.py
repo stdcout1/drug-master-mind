@@ -27,6 +27,7 @@ from dmm.ingestion.fact_extractor import Fact, FactCache, FactExtractor
 from dmm.ingestion.source import SourceDocument, SourceLoader
 from dmm.ingestion.catalog_loader import CatalogLoader
 from dmm.ingestion.transcript_loader import TranscriptLoader
+from dmm.ingestion.wiki_loader import WikiLoader, WikiPolicy
 from dmm.models.embeddings import Embedder
 from dmm.models.ollama_client import LocalLLM
 from dmm.retrieval.bm25 import BM25Index
@@ -143,6 +144,18 @@ class Indexer:
             active.append(TranscriptLoader(transcripts_dir))
         if config.get("corpus.index_catalog", True):
             active.append(CatalogLoader(config.resolve("corpus.catalog_dir", "catalog")))
+        if config.get("corpus.index_wiki", True):
+            policy_path = config.resolve("corpus.wiki_policy", "config/wiki_sources.yaml")
+            if policy_path.is_file():
+                active.append(
+                    WikiLoader(
+                        WikiPolicy.load(
+                            policy_path,
+                            root_override=config.resolve("corpus.wiki_dir"),
+                        ),
+                        report_path=self.config.storage_root / "wiki-policy-report.json",
+                    )
+                )
         return active
 
     # -- main entry point -------------------------------------------------

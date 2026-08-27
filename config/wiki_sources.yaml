@@ -1,0 +1,133 @@
+# Which r/steroids wiki pages enter the corpus.
+#
+# This is an editorial decision list, not a tunable, which is why it lives apart
+# from pipeline.yaml. Every ingest writes a decision record for every file it
+# saw to storage/wiki-policy-report.json, including the ones it kept, so this
+# file can be diffed against what actually happened.
+#
+# Glob semantics: fnmatch over the wiki-relative path with `/` significant.
+# `reports/*` matches `reports/foo` but NOT `reports/a/b` -- use `reports/**`
+# for recursive. Getting this wrong is exactly how the personal cycle logs leak
+# back in, so `strict` fails the run when a listed path matches nothing.
+
+version: 1
+subreddit: steroids
+root: reddit_wiki_dump/r/steroids/wiki
+
+# Disposition for a page not named below. Explicit, so adding a page to the dump
+# has a stated consequence rather than an accidental one.
+default: include
+strict: true
+
+exclude:
+  # --- personal cycle logs: n=1 anecdote that reads as reference once retrieved
+  - path: reports/**
+    reason: personal cycle report
+  - path: cycles/reports/**
+    reason: personal cycle report
+  - path: testtrening
+    reason: bare-username cycle log
+  - path: totallyforwork
+    reason: bare-username cycle log
+  - path: testbebest
+    reason: bare-username cycle log
+  - path: swolescientist
+    reason: bare-username cycle log
+  - path: whitenyummy
+    reason: bare-username cycle log; content_md is empty
+
+  # --- synthesis and sterilisation procedure: out of scope for a drug reference
+  - path: homebrew/**
+    reason: homebrew synthesis and sterilisation procedure
+
+  # --- duplicates
+  - path: testosterone_enthanate
+    reason: byte-identical duplicate of testosterone_enanthate (misspelled redirect)
+  - path: draft
+    reason: superseded by thecycle/pct, 0.85 content containment
+
+  # --- navigation, policy, and stubs carrying no drug knowledge
+  - path: index
+    reason: navigation page
+  - path: index/subreddit_rules
+    reason: forum moderation rules
+  - path: reports/list
+    reason: link index into cycle reports
+  - path: reading
+    reason: link table, self-flagged as out of date
+  - path: compound_experience_threads
+    reason: pointer to an external spreadsheet
+  - path: reports/template
+    reason: blank fill-in-the-blank form
+  - path: sides/hpta-shutdown
+    reason: 228 characters, three bare URLs, no prose
+  - path: critical_thinking
+    reason: meta-commentary on evaluating claims, not drug knowledge
+  - path: talkingpoints
+    reason: meta-commentary, no headings, no drug knowledge
+
+# The bold key/value preamble extractor runs ONLY on these pages. Elsewhere the
+# same `**Key:** value` shape is prose (bloodwork/list opens with **TLDR**) or a
+# cycle-report field (**Height**, **Starting weight**).
+metadata_block:
+  - anadrol
+  - anavar
+  - arimidex
+  - aromasin
+  - cheque_drops
+  - clenbuterol
+  - clomid
+  - cyclofenil
+  - cytadren
+  - deca_durabolin
+  - dianabol
+  - dimethylnandrolone
+  - dnp
+  - dostinex
+  - dymethazine
+  - epitiostanol
+  - equipoise
+  - gear/methasterone
+  - halotestin
+  - hcg
+  - masteron
+  - melanotan_ii
+  - nolvadex
+  - primobolan
+  - proviron
+  - sustanon_250
+  - testosterone_cypionate
+  - testosterone_enanthate
+  - testosterone_propionate
+  - toremifene
+  - trenbolone
+  - trestolone
+  - turinabol
+  - winstrol
+  - compounds/anadur
+  - compounds/dihydroboldenone
+  - compounds/fulvestrant
+  - compounds/methyldienolone
+  - compounds/methylstenbolone
+  - compounds/methyltrienolone
+  - compounds/miotolan
+  - compounds/nilevar
+  - compounds/trenavar
+
+# Normalised names for the un-normalised keys the wiki actually uses.
+metadata_synonyms:
+  molecular_weight: ["Molecular Weight of Base", "Molecular weight of base", "Molecular Weight"]
+  molecular_weight_ester: ["Molecular Weight of Ester"]
+  chemical_formula: ["Chemical Formula", "Molecular Formula", "Formula of Base", "Chemical structure"]
+  formula_ester: ["Formula of Ester"]
+  anabolic_androgenic_ratio: ["Anabolic/Androgenic ratio", "Anabolic/Androgenic Ratio", "Anabolic/Androgenic ratio (range)"]
+  active_life: ["Active Life", "Active life", "Half life"]
+  detection_time: ["Detection Time"]
+  drug_class: ["Drug Class", "Drug Classification"]
+  pharmaceutical_name: ["Pharmaceutical Name", "Chemical Names"]
+
+# Pipe tables. `rows` emits one unit per data row with the header prepended, so
+# each row is independently retrievable by compound name; `block` keeps the
+# table as one unit; `drop` discards it.
+tables:
+  default: rows

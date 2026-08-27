@@ -30,6 +30,8 @@ DEFAULTS: dict[str, Any] = {
         "index_transcripts": True,
         "index_catalog": True,
         "index_wiki": True,
+        "wiki_dir": "reddit_wiki_dump/r/steroids/wiki",
+        "wiki_policy": "config/wiki_sources.yaml",
     },
     "chunking": {
         "chunk_size": 1400,

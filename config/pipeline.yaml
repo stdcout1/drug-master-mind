@@ -19,6 +19,9 @@ corpus:
   index_transcripts: true
   index_catalog: true
   index_wiki: true
+  wiki_dir: reddit_wiki_dump/r/steroids/wiki
+  # Which wiki pages are indexed. An editorial decision list, kept separate.
+  wiki_policy: config/wiki_sources.yaml
 
 chunking:
   # Characters, not tokens. Chunks are built from whole transcript segments so
