@@ -3,8 +3,9 @@
 Local, source-traceable drafting tools for PED harm-reduction documents.
 
 `pipeline.py` downloads and transcribes source videos into `transcripts/`.
-`rag_pipeline.py` and the `dmm/` package treat that corpus as the authoritative
-factual source and generate reports from it, retrieving separately for every
+`rag_pipeline.py` and the `dmm/` package index that corpus alongside the
+r/steroids wiki and the compound catalog, treat the result as the authoritative
+factual source, and generate reports from it, retrieving separately for every
 report section.
 
 Generated Markdown is a draft for review through the normal pull-request
@@ -28,8 +29,9 @@ required at any point.
                 section-specific queries
                            │
                            ▼
-TRANSCRIPTS ──► CHUNK/INDEX ──► HYBRID RAG
-                                 │
+TRANSCRIPTS ┐
+ WIKI PAGES ┼─► CHUNK/INDEX ──► HYBRID RAG
+    CATALOG ┘                    │
                        Qdrant + local embeddings
                                  │
                                  ▼
@@ -104,8 +106,35 @@ pulled into another's report.
 ### Index the corpus
 
 ```powershell
-python rag_pipeline.py ingest transcripts/
+python rag_pipeline.py ingest
 ```
+
+Three sources are indexed into one collection, each retrievable and each
+traceable back to its origin:
+
+| source | what it is | chunks |
+|---|---|---|
+| `transcript` | 330 transcribed videos | 12,453 |
+| `wiki` | 79 r/steroids wiki pages | 1,875 |
+| `catalog` | 434 compound records | 442 |
+| `catalog_stack` | 11 protocol articles | 34 |
+
+The transcript corpus is deep on a few dozen compounds and silent on most of
+the catalog — 220 of 434 compounds are never named in it. The wiki and the
+catalog are what make those compounds answerable at all. Every chunk carries a
+`source_type` and a human-readable locator (`01:23:45` for a transcript,
+`trenbolone › Side Effects` for a wiki page, `mechanism` for a catalog field),
+so a claim in a report can be traced to the sentence it came from regardless of
+which source produced it. Individual sources can be turned off with
+`ingestion.index_wiki` and `ingestion.index_catalog`.
+
+Which wiki pages are indexed is policy, not code: `config/wiki_sources.yaml`
+holds the include/exclude globs and is meant to be read and edited. It currently
+keeps 79 pages and drops 31 — personal cycle logs, homebrew synthesis
+instructions, two byte-identical duplicates, and navigation stubs. The wiki also
+carries commerce (a lab-testing page with a discount code repeated seven times),
+which is scrubbed at load rather than by dropping the page, since the same page
+is 34 KB of useful bloodwork reference.
 
 Ingestion is idempotent. Chunk and fact identifiers are content hashes and
 Qdrant point IDs are derived from them, so re-running upserts rather than
@@ -154,12 +183,68 @@ Two files are written:
 
 - `drafts/rag/<slug>.md` — the draft. It names no video and no speaker.
 - `drafts/rag/source-dossiers/<slug>.json` — every query executed, the coverage
-  gaps found, the outline, and each evidence item with its video ID, URL,
-  timestamp range, transcript path, and transcript SHA-256, plus the draft's own
-  SHA-256.
+  gaps found, the outline, and each evidence item with its source ID, chunk ID,
+  source type, URL, and locator, plus the source file's SHA-256 and the draft's
+  own SHA-256. Transcript evidence additionally carries its video ID, timestamp
+  range, and transcript path.
 
 Regenerating a report overwrites both in place, so a draft you want to keep
 should be moved or committed before the next run.
+
+### Generate reports in bulk
+
+```powershell
+python rag_pipeline.py bulk --probe-only    # triage first
+python rag_pipeline.py bulk                 # then run it
+```
+
+`bulk` walks the catalog and generates a report for every compound the corpus
+can actually support. It reuses one model, one embedder, and one Qdrant client
+across the whole run.
+
+**Triage runs first, and without an LLM.** For each compound it runs hybrid
+retrieval on the compound's name and aliases and counts the evidence, with two
+exclusions that matter: passages that do not name the compound are not counted,
+because dense search returns its full top-k however irrelevant the neighbours
+are; and the compound's own catalog entry is not counted, because every compound
+trivially retrieves its own blurb. Without both, every compound in the catalog
+clears any floor. Compounds below `bulk.evidence_floor` are skipped and recorded
+with their count rather than producing an empty nine-section report. Passing
+compounds are generated in descending coverage order, so the reports worth
+having land first.
+
+`--probe-only` writes `drafts/rag/bulk-probe.json` and generates nothing. That
+is what tuning the floor against the real corpus looks like; the triage pass
+over the full catalog takes about 45 minutes, the generation run takes tens of
+hours.
+
+**The run is resumable**, which matters at that length. The ledger at
+`drafts/rag/bulk-ledger.jsonl` is JSONL flushed after every compound, so a
+killed run keeps everything it finished — a whole-file JSON rewrite is exactly
+how a killed run loses its ledger. Resume is decided by a corpus fingerprint
+plus the report's SHA-256 rather than by whether the file exists, so indexing
+more sources correctly un-skips compounds that are now answerable, and a report
+left half-written by a crash is regenerated instead of counting as done. (The
+corollary: a report you edited by hand no longer matches its recorded hash and
+will be rewritten. Move it out of `drafts/rag/` if you mean to keep it.) One
+compound raising is isolated to that compound; five consecutive failures abort
+the run, on the theory that Ollama died rather than that 400 compounds are
+individually broken.
+
+Flags: `--slug` (repeatable), `--category`, `--limit`, `--force`,
+`--min-evidence` to override the floor for one run, `--probe-only`.
+
+Two categories of catalog record are never targets. `Injection Supplies` is
+twelve SKUs — sharps containers, alcohol pads, vial openers — which get indexed,
+because "bacteriostatic water" is legitimately referenced elsewhere, but never
+get a pharmacology report. Route variants (the eleven aerosol sprays) retrieve
+their parent's evidence and would duplicate its report, so their text is indexed
+under the parent instead.
+
+Note that embedded Qdrant holds an exclusive directory lock, so `status`,
+`search`, and a second `report` are all blocked while a bulk run is going. The
+ledger is the observability. Switch `storage.qdrant.mode` to `server` before a
+long run if that matters.
 
 ### Inspect
 
@@ -169,8 +254,9 @@ python rag_pipeline.py search "metformin IGF-1" --alias metformin
 ```
 
 `search` runs the hybrid retriever directly and prints each hit with its score,
-source video, timestamp, and which channels fired. It is the fastest way to
-check whether a fact is retrievable before asking why a report omitted it.
+its source and locator, and which channels fired. It is the fastest way to check
+whether a fact is retrievable before asking why a report omitted it — and to see
+which of the three sources is carrying a given compound.
 
 ### Why it is built this way
 
@@ -186,6 +272,9 @@ about IGF-1 in the middle of a video about something else. So:
   handles exact identifiers. The tokenizer keeps `IGF-1` intact and also emits
   `igf`, `1`, and `igf1`, so a query written any of those ways matches text
   written any other. Embedding models are routinely blind to that distinction.
+  A third channel matches compound names and aliases directly, phrase-level:
+  every word of a name must be present in a passage for it to count as naming
+  that compound.
 - **Union and fuse, not truncate.** Results across all queries and channels are
   combined with reciprocal rank fusion, so a passage found by five queries
   outranks one found by a single query at rank 1.
@@ -209,7 +298,7 @@ about IGF-1 in the middle of a video about something else. So:
 audience context. It is never chunked, never embedded, and never indexed. It
 tells the planner that readers care about IGF-1, which is a reason to *search*
 `metformin IGF-1`; it is never a reason to write that metformin affects IGF-1.
-Every drug-specific factual claim must come from the transcript corpus. Tests
+Every drug-specific factual claim must come from the indexed corpus. Tests
 enforce both halves of this.
 
 ### Debug artifacts
@@ -253,6 +342,14 @@ execution, union and deduplication, lexical and dense channels working
 independently and together, coverage-triggered retrieval and its iteration cap,
 writer input isolation, and PED.md's separation from the evidence corpus.
 
+Each test names the failure it exists to prevent, and several of them exist
+because the failure happened: catalog commerce fields surviving into the index,
+a note scrub deleting the pharmacology around the artifact it was removing,
+reddit's no-space `#Heading` dialect parsing as body text, a compound clearing
+the evidence floor on its own catalog blurb, and multi-word names matching on
+one word — which made every passage containing "time" evidence about Sleepy
+Time.
+
 `tests/test_needle_recall.py` is the integration test that motivated the
 redesign: it buries a metformin/IGF-1 remark in a passage that is not a
 semantically obvious match for `metformin mechanism`, surrounds it with eight
@@ -286,8 +383,10 @@ command to continue from the saved audio, transcript, or summary chunks.
 
 ## Context rules
 
-- The transcript corpus is the authoritative factual source. Every drug-specific
-  claim in a generated report must originate there.
+- The indexed corpus — transcripts, wiki pages, and the clean catalog — is the
+  authoritative factual source. Every drug-specific claim in a generated report
+  must originate there. `raw_data.txt` is not a source; only the sanitised
+  `catalog/` artifact is.
 - `PED.md` is supplied in full to the planner, coverage checker, organizer, and
   writer as audience context. It is never indexed and never supports a factual
   claim about a substance.
@@ -299,7 +398,7 @@ command to continue from the saved audio, transcript, or summary chunks.
   not.
 - Hedging in the source survives into the draft. "Some people report" does not
   become "users experience".
-- Source IDs, chunk IDs, timestamps, transcript hashes, and the draft hash are
+- Source IDs, chunk IDs, locators, source hashes, and the draft hash are
   preserved through every stage. The dossier's `draft_sha256` must match the
   rendered Markdown before review.
 - Generated Markdown is draft copy for clinical review, not a clinical
@@ -318,9 +417,16 @@ command to continue from the saved audio, transcript, or summary chunks.
   phonetically, and a passage saying "Trencoff" for "tren cough" is retrievable
   only through the surrounding text. The lexical channel mitigates this but does
   not fix it.
-- There is no batch driver. `raw_data.txt` holds the full compound catalog but
-  nothing reads it any more; generating reports for many compounds currently
-  means invoking `rag_pipeline.py report` per compound.
+- Coverage is very uneven across the catalog. A few dozen compounds have hours
+  of transcript discussion; most have a wiki page or a catalog paragraph and
+  nothing else. The evidence floor turns that into a skip rather than a bad
+  report, but it does not turn it into knowledge.
+- Some wiki pages reached the dump with broken encoding, and stereochemistry
+  markers are the casualty: `17?-methyl` for `17α-methyl`. This is not
+  recoverable from the dump and is a known corpus defect.
+- Catalog `notes` are first-person and opinionated in places, and they are
+  indexed as evidence like anything else. Worth reviewing whether that field
+  belongs in the corpus once there are enough reports to judge by.
 - A report is only as complete as the corpus. When retrieval finds nothing on a
   topic the section says less rather than speculating, so thin coverage shows up
   as a short section, not a wrong one.

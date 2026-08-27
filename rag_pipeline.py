@@ -374,10 +374,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    ingest = sub.add_parser("ingest", help="chunk, embed, and index the transcript corpus")
+    ingest = sub.add_parser("ingest", help="chunk, embed, and index every configured source")
     ingest.add_argument("transcripts", nargs="?", help="transcript directory (default: from config)")
-    ingest.add_argument("--force", action="store_true", help="reindex every transcript")
-    ingest.add_argument("--limit", type=int, help="process only the first N transcripts")
+    ingest.add_argument("--force", action="store_true", help="reindex every source document")
+    ingest.add_argument("--limit", type=int, help="process only the first N source documents")
     ingest.add_argument(
         "--facts", dest="facts", action="store_true", default=None, help="extract atomic facts"
     )

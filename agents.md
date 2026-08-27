@@ -2,8 +2,10 @@
 
 ## Scope
 
-- Do not modify `pipeline.py`, finalized `transcripts/`, or `work/` unless the
-  user explicitly requests it. `pipeline.py` owns downloading and transcription;
+- Do not modify `pipeline.py`, finalized `transcripts/`, `reddit_wiki_dump/`,
+  or `work/` unless the user explicitly requests it. The wiki dump and the
+  transcripts are captured source data; correct them in the loader, not in
+  place. `pipeline.py` owns downloading and transcription;
   `work/` holds its resumable in-progress audio, raw transcripts, and summary
   caches for videos that have not finished yet.
 - Treat `PED.md` as the source of PED-user goals. It is audience context, not
@@ -15,8 +17,18 @@
 
 - `rag_pipeline.py` is the entry point; the implementation lives in `dmm/`.
   It is a separate program from `pipeline.py` and does not modify it.
-- The transcript corpus is the authoritative factual source. Every drug-specific
-  claim in a generated report must originate there.
+- The indexed corpus is the authoritative factual source: transcripts, the
+  r/steroids wiki, and the clean catalog. Every drug-specific claim in a
+  generated report must originate there.
+- Ingestion is source-agnostic. A new source means a new loader producing
+  `SourceDocument`s; it does not mean touching the chunker, the indexer, or the
+  retriever. `chunk_identifier()` hashes a frozen preimage — do not reorder or
+  reformat it, or every existing chunk ID changes and the whole corpus
+  re-embeds.
+- Which wiki pages are indexed is policy and lives in
+  `config/wiki_sources.yaml`, not in code. Its `strict` mode fails the build on
+  a page no rule covers, so a dump that gains pages cannot silently
+  half-index.
 - `PED.md` is passed to the planner, coverage checker, organizer, and writer,
   and is never chunked, embedded, or indexed. Do not add it to the corpus, and
   do not let it become the basis for a factual claim about a substance.
@@ -40,7 +52,13 @@
 - Atomic fact extraction is expensive (hours for the full corpus) and cached per
   chunk. Keep it resumable: never invalidate the cache except through
   `facts.prompt_version`, and bump that whenever the extraction prompt changes.
-- Reports are written to `drafts/rag/`.
+- Reports are written to `drafts/rag/`. Never write to `drafts/` directly: it
+  holds hand-authored drafts, and the two routes must not be able to collide.
+- Bulk runs must stay resumable and must stay cheap to triage. The ledger is
+  JSONL flushed per compound; do not convert it to a single JSON document that a
+  killed run would truncate. Triage must not call an LLM, and it must not count
+  a compound's own catalog entry or passages that do not name it — both make the
+  evidence floor pass everything.
 - `raw_data.txt` is a CMS export carrying affiliate URLs, coupon codes, and
   prices. Nothing may read it except `rag_pipeline.py catalog`, which sanitises
   it into `catalog/`. Every other consumer reads the clean artifact, so vendor
@@ -64,9 +82,10 @@
   into a demonstrated human outcome.
 - Do not convert descriptive material into individualised dosing instructions or
   personalised recommendations that the source did not contain.
-- Preserve source IDs, chunk IDs, timestamps, transcript hashes, and draft
-  hashes through every stage. The dossier's `draft_sha256` must match the
-  rendered Markdown.
+- Preserve source IDs, chunk IDs, locators, source hashes, and draft hashes
+  through every stage. The dossier's `draft_sha256` must match the rendered
+  Markdown. Provenance is per source type: emit the fields a source actually has
+  rather than null-padding every record to one shape.
 - Do not treat a keyword match as evidence for a compound interaction, and do
   not replace source-local links with global substring matching.
 
@@ -78,6 +97,6 @@
 - Check whether an output path already holds a file before writing to it. Much
   of this repository is untracked, so overwriting is not recoverable from git.
 - Stage commits explicitly. `git add -A` would sweep in `transcripts/`, `work/`,
-  and `raw_data.txt`, none of which are tracked.
+  `reddit_wiki_dump/`, and `raw_data.txt`, none of which are tracked.
 - Never remove or revert user-authored files. Remove only obsolete artifacts
   created by this pipeline when they have a clear successor.
