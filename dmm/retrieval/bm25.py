@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from dmm.retrieval.text import tokenize
+from dmm.retrieval.text import token_groups, tokenize
 
 INDEX_VERSION = 2
 K1 = 1.5
@@ -105,16 +105,32 @@ class BM25Index:
         ]
 
     def documents_containing(self, terms: Sequence[str], limit: int) -> list[str]:
-        """Documents matching any of ``terms`` exactly, ordered by match count.
+        """Documents containing a whole term, ordered by how many terms matched.
 
-        This is the entity/tag channel: a direct term lookup that does not
-        compete with BM25's length normalisation.
+        This is the entity/tag channel: a direct lookup that does not compete
+        with BM25's length normalisation.
+
+        Matching is phrase-level — every word of a term must be present. An
+        earlier version OR-ed the individual tokens, which made "sleepy-time"
+        match any passage containing "time" and "borage-oil" match any passage
+        containing "oil". Measured against the real corpus that returned the
+        full requested limit of false hits for most multi-word compounds.
         """
         counts: dict[int, int] = defaultdict(int)
         for term in terms:
-            for token in set(tokenize(term)):
-                for position, _ in self.postings.get(token, []):
-                    counts[position] += 1
+            positions: set[int] | None = None
+            for variants in token_groups(term):
+                matched: set[int] = set()
+                for variant in variants:
+                    matched.update(position for position, _ in self.postings.get(variant, []))
+                if not matched:
+                    positions = None
+                    break
+                positions = matched if positions is None else positions & matched
+                if not positions:
+                    break
+            for position in positions or ():
+                counts[position] += 1
         ordered = sorted(counts.items(), key=lambda item: (-item[1], self.doc_ids[item[0]]))[:limit]
         return [self.doc_ids[position] for position, _ in ordered]
 

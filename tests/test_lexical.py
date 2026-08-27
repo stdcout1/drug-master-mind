@@ -79,3 +79,38 @@ def test_repeated_query_terms_do_not_inflate_score():
     twice = index.search("AMPK AMPK", top_k=2)
     assert [hit.doc_id for hit in once] == [hit.doc_id for hit in twice]
     assert once[0].score == twice[0].score
+
+
+def test_multi_word_names_require_every_word():
+    """The defect this fixes: OR-ing tokens made "sleepy-time" match on "time"."""
+    index = BM25Index.build(
+        [
+            ("a", "Training takes time and consistency above all else."),
+            ("b", "Sleepy Time blend is dosed before bed for sleep onset."),
+            ("c", "Borage oil is a source of gamma-linolenic acid."),
+            ("d", "Fish oil at two grams daily is the usual recommendation."),
+        ]
+    )
+    assert index.documents_containing(["Sleepy Time"], limit=5) == ["b"]
+    assert index.documents_containing(["Borage Oil"], limit=5) == ["c"]
+
+
+def test_a_term_whose_words_are_split_across_documents_does_not_match():
+    index = BM25Index.build([("a", "sleepy"), ("b", "time")])
+    assert index.documents_containing(["sleepy time"], limit=5) == []
+
+
+def test_entity_matching_still_bridges_spelling_variants():
+    index = BM25Index.build([("a", "He mentioned IGF-1 once."), ("b", "Nothing relevant.")])
+    assert index.documents_containing(["IGF1"], limit=5) == ["a"]
+    assert index.documents_containing(["IGF-1"], limit=5) == ["a"]
+
+
+def test_documents_are_ranked_by_how_many_terms_matched():
+    index = BM25Index.build(
+        [
+            ("a", "Trenbolone acetate and parabolan are both discussed here."),
+            ("b", "Trenbolone alone appears in this passage."),
+        ]
+    )
+    assert index.documents_containing(["trenbolone", "parabolan"], limit=5) == ["a", "b"]

@@ -51,6 +51,26 @@ def tokenize(text: str) -> list[str]:
     return tokens
 
 
+def token_groups(text: str) -> list[set[str]]:
+    """One set of interchangeable variants per word in ``text``.
+
+    Used for phrase-level entity matching. A document matches a term only when
+    every word contributes at least one of its variants, which is what stops
+    "sleepy-time" from matching any passage containing the word "time" and
+    "borage-oil" from matching any passage containing "oil".
+
+    Variants stay grouped rather than flattened because ``IGF-1`` indexes as
+    {igf-1, igf, 1, igf1} while ``IGF1`` indexes as {igf1, igf, 1}; demanding
+    every variant would miss the second spelling entirely.
+    """
+    groups: list[set[str]] = []
+    for match in _TOKEN.finditer(text.lower()):
+        variants = {variant for variant in normalize_variants(match.group(0)) if variant}
+        if variants - STOPWORDS:
+            groups.append(variants)
+    return groups
+
+
 def content_terms(text: str) -> set[str]:
     """Distinct meaningful terms, used for coverage digests and boosting."""
     return {token for token in tokenize(text) if len(token) > 2 or token.isdigit()}
