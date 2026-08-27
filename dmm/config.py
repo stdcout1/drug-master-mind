@@ -21,6 +21,11 @@ DEFAULTS: dict[str, Any] = {
     "corpus": {
         "transcripts_dir": "transcripts",
         "ped_context": "PED.md",
+        # The CMS export. Only the catalog builder reads this; everything else
+        # reads the sanitised artifact under `catalog_dir`.
+        "catalog_source": "raw_data.txt",
+        "catalog_dir": "catalog",
+        "catalog_context_dir": "drafts/catalog-context",
     },
     "chunking": {
         "chunk_size": 1400,

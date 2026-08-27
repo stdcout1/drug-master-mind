@@ -12,3 +12,8 @@ storage/
 # Per-section generation artifacts. Useful locally for tracing what a stage
 # did; noise in a pull request.
 debug/
+
+# Generated from catalog/compounds.json by `rag_pipeline.py catalog`. The clean
+# catalog under catalog/ is the reviewable artifact; these 434 per-slug files
+# are a derived lookup for alias resolution.
+drafts/catalog-context/

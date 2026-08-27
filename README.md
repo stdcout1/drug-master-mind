@@ -61,6 +61,46 @@ ollama pull qwen3.5:9b
 Model names are configuration, not code. Change them in `config/pipeline.yaml`
 or per run with `--set generation.writer_model=gemma2:9b`.
 
+### Build the compound catalog
+
+```powershell
+python rag_pipeline.py catalog
+```
+
+`raw_data.txt` is a CMS export of 434 compounds. Its `use`, `mechanism`,
+`sideEffects`, and `dosage` fields are real pharmacology, but the same records
+carry affiliate URLs, coupon codes, prices, and image attribution. This command
+separates the two and writes the clean artifact everything else reads:
+
+- `catalog/compounds.json` — 434 records, knowledge fields only (tracked, reviewable)
+- `catalog/stacks.json` — 11 multi-compound protocol articles
+- `catalog/categories.json`
+- `catalog/build-report.json` — what was stripped, and from which record
+- `drafts/catalog-context/<slug>.json` — per-compound alias lookup (generated, git-ignored)
+
+Six fields are dropped wholesale: `outlets`, `price`, `priceSize`, `imageCredit`,
+`imageCreditHref`, `structure`. Filtering is done **by field, not by keyword** —
+a substring sweep would destroy real content, since "promo" is the stem of
+"promotes", "order" appears in "an order of magnitude", and "Per vendor blend
+concentrations (50mcg Clenbuterol + 5mg Yohimbine HCl per mL)" is a legitimate
+dosing caveat on 29 blend products.
+
+Two narrower scrubs handle contamination inside knowledge fields: five `notes`
+carry a CMS sentence about structure-image sourcing, and one stack article opens
+with a paragraph naming a coupon code. Both are removed at clause level so the
+real content around them survives — `"A hydrolysate mixture rather than a single
+defined molecule, so no single-structure image applies."` keeps the composition
+fact and loses the image chatter. The build warns if the scrub matches an
+unexpected number of records, because quietly gutting `notes` would otherwise be
+invisible.
+
+The build also reports **alias collisions**: six terms are claimed by two
+compounds each, and `ala` is the dangerous one — alpha-linolenic acid (flax seed
+oil) and alpha-lipoic acid are chemically unrelated. Collisions and very short
+aliases are moved to `ambiguous_aliases`, which is recorded on the record but
+kept out of the entity-matching channel so one compound's passages cannot be
+pulled into another's report.
+
 ### Index the corpus
 
 ```powershell

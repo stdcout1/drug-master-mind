@@ -9,6 +9,11 @@ corpus:
   transcripts_dir: transcripts
   # Domain/audience context. Never indexed as drug evidence.
   ped_context: PED.md
+  # The raw CMS export. Only `rag_pipeline.py catalog` reads this; everything
+  # else reads the sanitised artifact, so vendor copy cannot reach the corpus.
+  catalog_source: raw_data.txt
+  catalog_dir: catalog
+  catalog_context_dir: drafts/catalog-context
 
 chunking:
   # Characters, not tokens. Chunks are built from whole transcript segments so

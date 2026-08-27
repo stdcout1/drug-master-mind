@@ -40,8 +40,17 @@
 - Atomic fact extraction is expensive (hours for the full corpus) and cached per
   chunk. Keep it resumable: never invalidate the cache except through
   `facts.prompt_version`, and bump that whenever the extraction prompt changes.
-- Reports are written to `drafts/rag/`. `drafts/catalog-context/` is read for
-  aliases and is an input, not an output.
+- Reports are written to `drafts/rag/`.
+- `raw_data.txt` is a CMS export carrying affiliate URLs, coupon codes, and
+  prices. Nothing may read it except `rag_pipeline.py catalog`, which sanitises
+  it into `catalog/`. Every other consumer reads the clean artifact, so vendor
+  copy cannot become retrievable evidence. `catalog/` is tracked and reviewable;
+  `drafts/catalog-context/` is regenerated from it and git-ignored.
+- Filter catalog commerce **by field, not by substring**. A keyword sweep
+  destroys real content: "promo" is the stem of "promotes", "order" appears in
+  "an order of magnitude", and "Per vendor blend concentrations" is a legitimate
+  dosing caveat on 29 blend products. The note scrub warns if it matches an
+  unexpected number of records, because silently gutting `notes` is invisible.
 - `storage/` and `debug/` are generated and git-ignored. Do not commit them.
 
 ## Evidence And Context

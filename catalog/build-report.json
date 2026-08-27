@@ -1,0 +1,72 @@
+{
+  "generated_at": "2026-08-27T20:48:55.613430+00:00",
+  "source_sha256": "73f34d84881e93bfd00ecba6cb9caeeb93721b021caa9a7927bc6b465c65bad7",
+  "compounds": 434,
+  "stacks": 11,
+  "categories": 12,
+  "dropped_commerce_fields": {
+    "outlets": 249,
+    "price": 134,
+    "priceSize": 63,
+    "structure": 414,
+    "imageCredit": 51,
+    "imageCreditHref": 51
+  },
+  "scrubbed_notes": [
+    {
+      "slug": "cerebroprotein-hydrolysate",
+      "removed": ", so no single-structure image applies. No listing found on umbrellalabs.is either, so no structure image is set."
+    },
+    {
+      "slug": "p-21",
+      "removed": "-- no reliable structure image found, so none is set here. No listing found on umbrellalabs.is either, so no structure image is set."
+    },
+    {
+      "slug": "dnsp-11",
+      "removed": "No listing found on umbrellalabs.is either, so no structure image is set."
+    },
+    {
+      "slug": "teriparatide",
+      "removed": "No listing found on umbrellalabs.is; structure image is still the PubChem-sourced one set earlier."
+    },
+    {
+      "slug": "b7-33",
+      "removed": "No listing found on umbrellalabs.is either, so no structure image is set."
+    }
+  ],
+  "dropped_stack_paragraphs": [
+    {
+      "slug": "ancillaries-for-steroid-use",
+      "index": "0",
+      "text": "All of these compounds you will need eventually if you decide to use steroids or PEDs - just acquire all of them in one swoop from PCT Zone so you don't have to pay the $40 shipping multiple times, trust me on that. The options linked below ship from the India warehouse for a fraction of the price o"
+    }
+  ],
+  "alias_collisions": {
+    "ala": [
+      "alpha-lipoic-acid",
+      "flax-seed-oil"
+    ],
+    "ascorbic acid": [
+      "vitamin-c",
+      "vitamin-c-injectable"
+    ],
+    "cobalamin": [
+      "methylcobalamin-b12",
+      "vitamin-b12-injectable"
+    ],
+    "dha": [
+      "dha",
+      "omega-3-fish-oil"
+    ],
+    "vitamin b12": [
+      "methylcobalamin-b12",
+      "vitamin-b12-injectable"
+    ],
+    "vitamin c": [
+      "vitamin-c",
+      "vitamin-c-injectable"
+    ]
+  },
+  "compounds_without_knowledge": [],
+  "warnings": []
+}

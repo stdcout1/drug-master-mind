@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+from dmm import catalog as catalog_module
 from dmm.config import load_config
 from dmm.debug import DebugWriter, slugify
 from dmm.generation.report_builder import ReportBuilder
@@ -60,7 +61,10 @@ def build_config(args: argparse.Namespace):
 def resolve_aliases(config, drug: str, slug: str, explicit: Sequence[str]) -> list[str]:
     """Aliases come from the CLI plus the existing catalog-context records."""
     aliases: list[str] = [item.strip() for item in explicit if item.strip()]
-    catalog = config.root / "drafts" / "catalog-context" / f"{slug}.json"
+    # Only the safe `aliases` list is read. Terms in `ambiguous_aliases` are
+    # claimed by more than one compound and would drag another compound's
+    # passages into this report through the entity channel.
+    catalog = config.resolve("corpus.catalog_context_dir", "drafts/catalog-context") / f"{slug}.json"
     if catalog.is_file():
         try:
             record = json.loads(catalog.read_text(encoding="utf-8"))
@@ -125,6 +129,35 @@ def preflight(config, llm: LocalLLM) -> None:
                 f"(have: {', '.join(sorted(installed))})",
                 file=sys.stderr,
             )
+
+
+def command_catalog(args: argparse.Namespace) -> int:
+    """Sanitise the CMS export into the clean artifact everything else reads."""
+    config = build_config(args)
+    source = config.resolve("corpus.catalog_source", "raw_data.txt")
+    if not source.is_file():
+        print(f"[error] catalog source not found: {source}", file=sys.stderr)
+        return 1
+
+    build = catalog_module.build_from_file(source)
+    context_dir = None if args.no_context else config.resolve("corpus.catalog_context_dir")
+    counts = catalog_module.write_outputs(
+        build,
+        catalog_dir=config.resolve("corpus.catalog_dir", "catalog"),
+        context_dir=context_dir,
+    )
+
+    report = build.report()
+    print(json.dumps({key: report[key] for key in (
+        "compounds", "stacks", "categories", "dropped_commerce_fields",
+    )}, indent=2))
+    print(f"[scrub] {len(build.scrubbed_notes)} notes cleaned of image-sourcing artifacts")
+    print(f"[scrub] {len(build.dropped_paragraphs)} promotional stack paragraphs dropped")
+    print(f"[alias] {len(build.alias_collisions)} ambiguous terms claimed by 2+ compounds")
+    for warning in build.warnings:
+        print(f"[warn] {warning}", file=sys.stderr)
+    print(f"[done] wrote {counts['compounds']} compounds, {counts['contexts']} context files")
+    return 0
 
 
 def command_report(args: argparse.Namespace) -> int:
@@ -286,6 +319,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--no-facts", dest="facts", action="store_false", help="skip atomic fact extraction"
     )
     ingest.set_defaults(handler=command_ingest)
+
+    cat = sub.add_parser("catalog", help="build the clean compound catalog from raw_data.txt")
+    cat.add_argument(
+        "--no-context",
+        action="store_true",
+        help="skip regenerating drafts/catalog-context/<slug>.json",
+    )
+    cat.set_defaults(handler=command_catalog)
 
     report = sub.add_parser("report", help="generate a report section by section")
     report.add_argument("drug")
