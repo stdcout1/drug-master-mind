@@ -308,12 +308,8 @@ class BulkRunner:
 
         if probe_only:
             self._write_probe_report(triaged)
-            for _, _, ok, _ in triaged:
-                if ok:
-                    self.stats.written += 0
-                else:
-                    self.stats.skipped_thin += 1
             passing = sum(1 for _, _, ok, _ in triaged if ok)
+            self.stats.skipped_thin = len(triaged) - passing
             self.log(f"[probe] {passing} clear the floor, {len(triaged) - passing} below it")
             return self.stats
 
