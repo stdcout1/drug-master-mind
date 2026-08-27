@@ -25,6 +25,7 @@ from typing import Any, Callable
 from dmm.ingestion.chunker import Chunk, chunk_document, embedding_text
 from dmm.ingestion.fact_extractor import Fact, FactCache, FactExtractor
 from dmm.ingestion.source import SourceDocument, SourceLoader
+from dmm.ingestion.catalog_loader import CatalogLoader
 from dmm.ingestion.transcript_loader import TranscriptLoader
 from dmm.models.embeddings import Embedder
 from dmm.models.ollama_client import LocalLLM
@@ -135,8 +136,14 @@ class Indexer:
             pass
 
     def loaders(self, transcripts_dir: Path) -> list[SourceLoader]:
-        """Every corpus input, in a fixed order so runs are reproducible."""
-        return [TranscriptLoader(transcripts_dir)]
+        """Every enabled corpus input, in a fixed order so runs are reproducible."""
+        config = self.config
+        active: list[SourceLoader] = []
+        if config.get("corpus.index_transcripts", True):
+            active.append(TranscriptLoader(transcripts_dir))
+        if config.get("corpus.index_catalog", True):
+            active.append(CatalogLoader(config.resolve("corpus.catalog_dir", "catalog")))
+        return active
 
     # -- main entry point -------------------------------------------------
     def ingest(
@@ -149,7 +156,7 @@ class Indexer:
     ) -> IngestStats:
         config = self.config
         directory = transcripts_dir or config.resolve("corpus.transcripts_dir", "transcripts")
-        if not directory.is_dir():
+        if config.get("corpus.index_transcripts", True) and not directory.is_dir():
             raise FileNotFoundError(f"transcript directory not found: {directory}")
 
         want_facts = config.get("facts.enabled", True) if extract_facts is None else extract_facts

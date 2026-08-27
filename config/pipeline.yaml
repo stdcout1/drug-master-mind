@@ -14,6 +14,11 @@ corpus:
   catalog_source: raw_data.txt
   catalog_dir: catalog
   catalog_context_dir: drafts/catalog-context
+  # Which sources are indexed. Turning one off removes its chunks on the next
+  # ingest, because the manifest then reports them as sources that vanished.
+  index_transcripts: true
+  index_catalog: true
+  index_wiki: true
 
 chunking:
   # Characters, not tokens. Chunks are built from whole transcript segments so

@@ -232,6 +232,14 @@ sections:
             "corpus": {
                 "transcripts_dir": str(workspace / "transcripts"),
                 "ped_context": str(workspace / "PED.md"),
+                # Transcripts only by default. A test that wants another source
+                # enables it explicitly, which keeps every pre-existing test
+                # measuring transcript behaviour and nothing else -- and stops
+                # them silently ingesting the repository's real 434-compound
+                # catalog.
+                "catalog_dir": str(workspace / "catalog"),
+                "index_catalog": False,
+                "index_wiki": False,
             },
             "chunking": {
                 "chunk_size": 300,
