@@ -296,10 +296,10 @@ class ReportBuilder:
                 "total_evidence_items": sum(len(item.evidence) for item in results),
                 "distinct_sources": len(
                     {
-                        item.payload.get("video_id")
+                        item.source_id
                         for result in results
                         for item in result.evidence
-                        if item.payload.get("video_id")
+                        if item.source_id
                     }
                 ),
                 "llm_calls": self.llm.call_count,
@@ -383,5 +383,5 @@ class ReportBuilder:
             "generated_at": manifest.get("generated_at"),
             "settings": manifest.get("settings"),
             "fact_settings": manifest.get("fact_settings"),
-            "transcript_count": len(manifest.get("videos", {})),
+            "source_count": len(manifest.get("sources", {})),
         }

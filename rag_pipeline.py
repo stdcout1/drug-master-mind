@@ -101,7 +101,7 @@ def command_ingest(args: argparse.Namespace) -> int:
         indexer.close()
     print(json.dumps(stats.as_dict(), indent=2))
     print(
-        f"[done] {stats.transcripts_indexed} indexed, {stats.transcripts_unchanged} unchanged, "
+        f"[done] {stats.sources_indexed} indexed, {stats.sources_unchanged} unchanged, "
         f"{stats.chunks_total} chunks, {stats.facts_total} facts"
     )
     return 0
@@ -245,7 +245,7 @@ def command_search(args: argparse.Namespace) -> int:
             payload = item.payload
             print(
                 f"{item.label:>4} {item.score:.4f} [{item.kind}] "
-                f"{payload.get('video_id')} {payload.get('timestamp_start')} "
+                f"{payload.get('locator') or item.source_id} "
                 f"({','.join(item.channels)})"
             )
             print(f"      {item.text[:300]}")
@@ -280,7 +280,7 @@ def command_status(args: argparse.Namespace) -> int:
                 "config": str(config.path) if config.path else "(defaults)",
                 "manifest": {
                     "generated_at": manifest.get("generated_at"),
-                    "transcripts": len(manifest.get("videos", {})),
+                    "sources": len(manifest.get("sources", {})),
                     "settings": manifest.get("settings"),
                     "fact_settings": manifest.get("fact_settings"),
                 },

@@ -150,7 +150,9 @@ def test_evidence_carries_traceable_provenance(config, embedder, workspace):
     assert provenance["chunk_id"]
     assert provenance["timestamp_start"] is not None
     assert provenance["source_text"]
-    assert provenance["transcript_sha256"]
+    assert provenance["source_sha256"]
+    assert provenance["source_type"] == "transcript"
+    assert provenance["locator"]
 
 
 def test_evidence_used_by_an_earlier_section_is_demoted_not_excluded(config, embedder, workspace):
@@ -188,7 +190,7 @@ def test_merge_runs_accumulates_scores_and_queries():
             score=score,
             matched_queries=[query],
             channels=["chunk_dense"],
-            payload={"video_id": "v", "text": f"text for {doc_id}"},
+            payload={"source_id": "v", "text": f"text for {doc_id}"},
         )
 
     first = RetrievalRun(queries=["q1"], evidence=[make("a", 1.0, "q1"), make("b", 0.5, "q1")])

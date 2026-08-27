@@ -22,25 +22,27 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from dmm.ingestion.chunker import Chunk, chunk_transcript, embedding_text
+from dmm.ingestion.chunker import Chunk, chunk_document, embedding_text
 from dmm.ingestion.fact_extractor import Fact, FactCache, FactExtractor
-from dmm.ingestion.transcript_loader import Transcript, iter_transcripts
+from dmm.ingestion.source import SourceDocument, SourceLoader
+from dmm.ingestion.transcript_loader import TranscriptLoader
 from dmm.models.embeddings import Embedder
 from dmm.models.ollama_client import LocalLLM
 from dmm.retrieval.bm25 import BM25Index
 from dmm.retrieval.store import VectorStore, chunk_store, fact_store, open_client
 
-MANIFEST_VERSION = 3
+MANIFEST_VERSION = 4
 CHUNK_BM25_FILE = "chunks.bm25"
 FACT_BM25_FILE = "facts.bm25"
 
 
 @dataclass
 class IngestStats:
-    transcripts_seen: int = 0
-    transcripts_indexed: int = 0
-    transcripts_unchanged: int = 0
-    transcripts_removed: int = 0
+    sources_seen: int = 0
+    sources_indexed: int = 0
+    sources_unchanged: int = 0
+    sources_removed: int = 0
+    by_type: dict[str, int] = field(default_factory=dict)
     chunks_total: int = 0
     chunks_embedded: int = 0
     facts_total: int = 0
@@ -50,10 +52,11 @@ class IngestStats:
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "transcripts_seen": self.transcripts_seen,
-            "transcripts_indexed": self.transcripts_indexed,
-            "transcripts_unchanged": self.transcripts_unchanged,
-            "transcripts_removed": self.transcripts_removed,
+            "sources_seen": self.sources_seen,
+            "sources_indexed": self.sources_indexed,
+            "sources_unchanged": self.sources_unchanged,
+            "sources_removed": self.sources_removed,
+            "chunks_by_source_type": self.by_type,
             "chunks_total": self.chunks_total,
             "chunks_embedded": self.chunks_embedded,
             "facts_total": self.facts_total,
@@ -65,13 +68,13 @@ class IngestStats:
 
 def load_manifest(path: Path) -> dict[str, Any]:
     if not path.is_file():
-        return {"schema_version": MANIFEST_VERSION, "videos": {}}
+        return {"schema_version": MANIFEST_VERSION, "sources": {}}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"schema_version": MANIFEST_VERSION, "videos": {}}
-    if data.get("schema_version") != MANIFEST_VERSION or not isinstance(data.get("videos"), dict):
-        return {"schema_version": MANIFEST_VERSION, "videos": {}}
+        return {"schema_version": MANIFEST_VERSION, "sources": {}}
+    if data.get("schema_version") != MANIFEST_VERSION or not isinstance(data.get("sources"), dict):
+        return {"schema_version": MANIFEST_VERSION, "sources": {}}
     return data
 
 
@@ -131,6 +134,10 @@ class Indexer:
         except Exception:  # noqa: BLE001 - closing an embedded store is best effort
             pass
 
+    def loaders(self, transcripts_dir: Path) -> list[SourceLoader]:
+        """Every corpus input, in a fixed order so runs are reproducible."""
+        return [TranscriptLoader(transcripts_dir)]
+
     # -- main entry point -------------------------------------------------
     def ingest(
         self,
@@ -151,8 +158,8 @@ class Indexer:
         fact_settings = _fact_fingerprint(config)
         settings_changed = manifest.get("settings") != settings
         fact_settings_changed = manifest.get("fact_settings") != fact_settings
-        if settings_changed and manifest.get("videos"):
-            self.log("[ingest] chunking or embedding settings changed; reindexing every transcript")
+        if settings_changed and manifest.get("sources"):
+            self.log("[ingest] chunking or embedding settings changed; reindexing every source")
 
         fact_cache = FactCache(
             config.facts_dir,
@@ -171,99 +178,104 @@ class Indexer:
             else None
         )
 
-        videos: dict[str, dict[str, Any]] = {}
+        sources: dict[str, dict[str, Any]] = {}
         all_chunks: list[Chunk] = []
         all_facts: list[Fact] = []
         seen_paths = 0
 
-        for path, transcript, error in iter_transcripts(directory):
-            if limit is not None and seen_paths >= limit:
-                break
-            seen_paths += 1
-            self.stats.transcripts_seen += 1
-            if transcript is None:
-                self.stats.errors.append({"path": str(path), "error": error or "unknown"})
-                self.log(f"[skip] {path.name}: {error}")
-                continue
+        for loader in self.loaders(directory):
+            for path, document, error in loader.iter_documents():
+                if limit is not None and seen_paths >= limit:
+                    break
+                seen_paths += 1
+                self.stats.sources_seen += 1
+                if document is None:
+                    self.stats.errors.append({"path": str(path), "error": error or "unknown"})
+                    self.log(f"[skip] {path.name}: {error}")
+                    continue
 
-            chunks = chunk_transcript(
-                transcript,
-                chunk_size=settings["chunk_size"],
-                chunk_overlap=settings["chunk_overlap"],
-                min_chunk_chars=settings["min_chunk_chars"],
-                context_chars=settings["context_chars"],
-            )
-            all_chunks.extend(chunks)
-            self.stats.chunks_total += len(chunks)
-
-            previous = manifest["videos"].get(transcript.video_id)
-            chunks_current = (
-                previous is not None
-                and not force
-                and not settings_changed
-                and previous.get("sha256") == transcript.sha256
-                and previous.get("chunks_indexed")
-            )
-            facts_current = (
-                chunks_current
-                and not fact_settings_changed
-                and bool(previous and previous.get("facts_indexed"))
-            )
-
-            record: dict[str, Any] = {
-                "path": str(path).replace("\\", "/"),
-                "sha256": transcript.sha256,
-                "title": transcript.title,
-                "chunk_count": len(chunks),
-                "chunk_ids": [chunk.chunk_id for chunk in chunks],
-                "chunks_indexed": True,
-                "facts_indexed": bool(previous.get("facts_indexed")) if previous else False,
-                "fact_count": int(previous.get("fact_count", 0)) if previous else 0,
-                "indexed_at": previous.get("indexed_at") if previous else None,
-            }
-
-            if chunks_current:
-                self.stats.transcripts_unchanged += 1
-            else:
-                self._index_chunks(transcript, chunks, replace=previous is not None)
-                record["indexed_at"] = datetime.now(UTC).isoformat()
-                self.stats.transcripts_indexed += 1
-
-            if extractor is not None:
-                if facts_current:
-                    cached_facts = self._cached_facts(extractor, chunks)
-                    all_facts.extend(cached_facts)
-                    self.stats.facts_total += len(cached_facts)
-                else:
-                    facts = extractor.extract_many(chunks)
-                    fact_cache.flush()
-                    all_facts.extend(facts)
-                    self.stats.facts_total += len(facts)
-                    self._index_facts(transcript.video_id, facts, replace=previous is not None)
-                    record["facts_indexed"] = True
-                    record["fact_count"] = len(facts)
-                    self.log(
-                        f"[facts] {transcript.video_id}: {len(facts)} facts from {len(chunks)} chunks"
-                    )
-
-            videos[transcript.video_id] = record
-            if self.stats.transcripts_seen % 25 == 0:
-                self.log(
-                    f"[ingest] {self.stats.transcripts_seen} transcripts, "
-                    f"{self.stats.chunks_total} chunks, {self.stats.facts_total} facts"
+                chunks = chunk_document(
+                    document,
+                    chunk_size=settings["chunk_size"],
+                    chunk_overlap=settings["chunk_overlap"],
+                    min_chunk_chars=settings["min_chunk_chars"],
+                    context_chars=settings["context_chars"],
+                )
+                all_chunks.extend(chunks)
+                self.stats.chunks_total += len(chunks)
+                self.stats.by_type[document.source_type] = (
+                    self.stats.by_type.get(document.source_type, 0) + len(chunks)
                 )
 
-        removed = set(manifest["videos"]) - set(videos)
+                previous = manifest["sources"].get(document.source_id)
+                chunks_current = (
+                    previous is not None
+                    and not force
+                    and not settings_changed
+                    and previous.get("sha256") == document.sha256
+                    and previous.get("chunks_indexed")
+                )
+                facts_current = (
+                    chunks_current
+                    and not fact_settings_changed
+                    and bool(previous and previous.get("facts_indexed"))
+                )
+
+                record: dict[str, Any] = {
+                    "path": str(path).replace(chr(92), "/"),
+                    "source_type": document.source_type,
+                    "sha256": document.sha256,
+                    "title": document.title,
+                    "chunk_count": len(chunks),
+                    "chunk_ids": [chunk.chunk_id for chunk in chunks],
+                    "chunks_indexed": True,
+                    "facts_indexed": bool(previous.get("facts_indexed")) if previous else False,
+                    "fact_count": int(previous.get("fact_count", 0)) if previous else 0,
+                    "indexed_at": previous.get("indexed_at") if previous else None,
+                }
+
+                if chunks_current:
+                    self.stats.sources_unchanged += 1
+                else:
+                    self._index_chunks(document.source_id, chunks, replace=previous is not None)
+                    record["indexed_at"] = datetime.now(UTC).isoformat()
+                    self.stats.sources_indexed += 1
+
+                if extractor is not None:
+                    if facts_current:
+                        cached_facts = self._cached_facts(extractor, chunks)
+                        all_facts.extend(cached_facts)
+                        self.stats.facts_total += len(cached_facts)
+                    else:
+                        facts = extractor.extract_many(chunks)
+                        fact_cache.flush()
+                        all_facts.extend(facts)
+                        self.stats.facts_total += len(facts)
+                        self._index_facts(document.source_id, facts, replace=previous is not None)
+                        record["facts_indexed"] = True
+                        record["fact_count"] = len(facts)
+                        self.log(
+                            f"[facts] {document.source_id}: {len(facts)} facts from {len(chunks)} chunks"
+                        )
+
+                sources[document.source_id] = record
+                if self.stats.sources_seen % 25 == 0:
+                    self.log(
+                        f"[ingest] {self.stats.sources_seen} sources, "
+                        f"{self.stats.chunks_total} chunks, {self.stats.facts_total} facts"
+                    )
+
+        removed = set(manifest["sources"]) - set(sources)
         if limit is None:
-            for video_id in sorted(removed):
-                self.chunks.delete_by_video(video_id)
-                self.facts.delete_by_video(video_id)
-                self.stats.transcripts_removed += 1
-                self.log(f"[remove] transcript no longer present: {video_id}")
+            for source_id in sorted(removed):
+                self.chunks.delete_by_source(source_id)
+                self.facts.delete_by_source(source_id)
+                self.stats.sources_removed += 1
+                self.log(f"[remove] source no longer present: {source_id}")
         else:
-            # A partial run must not treat unvisited transcripts as deleted.
-            for video_id in removed:
-                videos[video_id] = manifest["videos"][video_id]
+            # A partial run must not treat unvisited sources as deleted.
+            for source_id in removed:
+                sources[source_id] = manifest["sources"][source_id]
 
         self._build_lexical_indexes(
             all_chunks, all_facts, partial=limit is not None, rebuild_facts=extractor is not None
@@ -277,7 +289,7 @@ class Indexer:
                 "settings": settings,
                 "fact_settings": fact_settings if extractor is not None else manifest.get("fact_settings"),
                 "embedding_dimensions": self.embedder.dimensions,
-                "videos": videos,
+                "sources": sources,
                 "stats": self.stats.as_dict(),
             }
         )
@@ -288,15 +300,15 @@ class Indexer:
     def _cached_facts(self, extractor: FactExtractor, chunks: list[Chunk]) -> list[Fact]:
         facts: list[Fact] = []
         for chunk in chunks:
-            if extractor.cache.get(chunk.video_id, chunk.chunk_id) is not None:
+            if extractor.cache.get(chunk.source_id, chunk.chunk_id) is not None:
                 facts.extend(extractor.extract(chunk))
         return facts
 
-    def _index_chunks(self, transcript: Transcript, chunks: list[Chunk], *, replace: bool) -> None:
+    def _index_chunks(self, source_id: str, chunks: list[Chunk], *, replace: bool) -> None:
         if replace:
             # Content-addressed IDs change when text changes, so stale points
-            # from a previous version of this transcript must go explicitly.
-            self.chunks.delete_by_video(transcript.video_id)
+            # from a previous version of this source must go explicitly.
+            self.chunks.delete_by_source(source_id)
         if not chunks:
             return
         vectors = self.embedder.embed_documents([embedding_text(chunk) for chunk in chunks])
@@ -307,9 +319,9 @@ class Indexer:
         self.chunks.upsert(records)
         self.stats.chunks_embedded += len(records)
 
-    def _index_facts(self, video_id: str, facts: list[Fact], *, replace: bool) -> None:
+    def _index_facts(self, source_id: str, facts: list[Fact], *, replace: bool) -> None:
         if replace:
-            self.facts.delete_by_video(video_id)
+            self.facts.delete_by_source(source_id)
         if not facts:
             return
         vectors = self.embedder.embed_documents([fact.statement for fact in facts])

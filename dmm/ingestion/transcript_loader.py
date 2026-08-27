@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
+from dmm.ingestion.source import TRANSCRIPT, SourceDocument, Unit, UnitGroup
+
 
 @dataclass(frozen=True)
 class Segment:
@@ -43,17 +45,30 @@ class Transcript:
     def full_text(self) -> str:
         return " ".join(segment.text for segment in self.segments)
 
-    def source_metadata(self) -> dict[str, Any]:
-        """Provenance carried onto every chunk and fact derived from this file."""
-        return {
-            "video_id": self.video_id,
-            "title": self.title,
-            "url": self.url,
-            "channel": self.channel,
-            "upload_date": self.upload_date,
-            "transcript_path": str(self.path).replace("\\", "/"),
-            "transcript_sha256": self.sha256,
-        }
+    def as_document(self) -> SourceDocument:
+        """Adapt to the shared source model.
+
+        The whole transcript is one group: chunks may span the entire recording,
+        because a spoken discussion has no reliable internal boundary the way a
+        wiki page's headings do. Unit IDs remain the original segment IDs, which
+        is what keeps chunk identifiers stable across the refactor.
+        """
+        units = [
+            Unit(id=segment.id, text=segment.text, meta={"start": segment.start, "end": segment.end})
+            for segment in self.segments
+        ]
+        return SourceDocument(
+            source_id=self.video_id,
+            source_type=TRANSCRIPT,
+            path=self.path,
+            sha256=self.sha256,
+            title=self.title,
+            url=self.url,
+            groups=[UnitGroup(units=units)],
+            metadata={"channel": self.channel, "upload_date": self.upload_date},
+            drugs=self.drugs_mentioned,
+            topics=self.topics,
+        )
 
 
 def _as_float(value: Any, fallback: float = 0.0) -> float:
@@ -136,3 +151,16 @@ def iter_transcripts(directory: Path) -> Iterator[tuple[Path, Transcript | None,
 
 def transcript_digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class TranscriptLoader:
+    """Adapts the finalized transcript directory to the shared loader protocol."""
+
+    source_type = TRANSCRIPT
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+
+    def iter_documents(self) -> Iterator[tuple[Path, SourceDocument | None, str | None]]:
+        for path, transcript, error in iter_transcripts(self.directory):
+            yield path, (transcript.as_document() if transcript else None), error

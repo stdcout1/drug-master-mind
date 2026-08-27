@@ -70,12 +70,12 @@ def test_facts_carry_provenance_back_to_the_chunk(config, embedder, workspace):
 
     payload = next(item for item in payloads if item["text"] == "Metformin may affect IGF-1.")
 
-    assert payload["video_id"] == "v1"
+    assert payload["source_id"] == "v1"
     assert payload["chunk_id"]
     assert payload["source_text"], "a fact must retain the passage it was taken from"
     assert COMPOUND_SENTENCE.split(",")[0] in payload["source_text"]
     assert payload["timestamp_start"] == "00:00:00"
-    assert payload["transcript_sha256"]
+    assert payload["source_sha256"]
     assert payload["qualifier"] == "may"
 
 

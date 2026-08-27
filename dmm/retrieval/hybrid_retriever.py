@@ -29,6 +29,19 @@ from dmm.models.embeddings import Embedder
 from dmm.retrieval.bm25 import BM25Index
 from dmm.retrieval.store import VectorStore
 
+# Provenance keys that exist only for a given source type.
+TYPE_PROVENANCE: dict[str, tuple[str, ...]] = {
+    "transcript": ("timestamp_start", "timestamp_end", "start_seconds", "end_seconds",
+                   "segment_start_id", "segment_end_id", "channel", "upload_date"),
+    "wiki": ("wiki_path", "heading", "heading_path", "revision_date", "revision_id",
+             "page_references"),
+    "catalog": ("slug", "catalog_id", "category", "subcategory", "field", "variant_of"),
+    "catalog_stack": ("slug", "stack_category", "paragraph_index"),
+}
+
+# Emitted for facts regardless of the source they were extracted from.
+FACT_PROVENANCE: tuple[str, ...] = ("category", "qualifier", "entities")
+
 DEFAULT_CHANNEL_WEIGHTS = {
     "chunk_dense": 1.0,
     "chunk_lexical": 1.0,
@@ -52,43 +65,50 @@ class Evidence:
     label: str = ""
 
     @property
-    def video_id(self) -> str:
-        return str(self.payload.get("video_id", ""))
+    def source_id(self) -> str:
+        return str(self.payload.get("source_id") or self.payload.get("video_id") or "")
 
     def provenance(self) -> dict[str, Any]:
-        return {
+        """Everything needed to trace this item back to its source.
+
+        Always-present keys come first so consumers never branch; type-specific
+        keys are emitted only when the source actually has them, which is what
+        keeps a catalog record from carrying an empty timestamp and a transcript
+        from carrying an empty heading path.
+        """
+        payload = self.payload
+        record: dict[str, Any] = {
             "evidence_id": self.label,
             "kind": self.kind,
             "doc_id": self.doc_id,
             "text": self.text,
-            "source_id": self.payload.get("video_id"),
-            "chunk_id": self.payload.get("chunk_id"),
-            "timestamp_start": self.payload.get("timestamp_start"),
-            "timestamp_end": self.payload.get("timestamp_end"),
-            "start_seconds": self.payload.get("start_seconds"),
-            "end_seconds": self.payload.get("end_seconds"),
-            "source_text": self.payload.get("source_text") or self.payload.get("text"),
-            "context": self.payload.get("context")
+            "source_id": self.source_id,
+            "source_type": payload.get("source_type", ""),
+            "locator": payload.get("locator", ""),
+            "chunk_id": payload.get("chunk_id"),
+            "source_text": payload.get("source_text") or payload.get("text"),
+            "context": payload.get("context")
             or " ".join(
                 part
                 for part in (
-                    self.payload.get("context_before", ""),
-                    self.payload.get("context_after", ""),
+                    payload.get("context_before", ""),
+                    payload.get("context_after", ""),
                 )
                 if part
             ).strip(),
-            "title": self.payload.get("title"),
-            "url": self.payload.get("url"),
-            "channel": self.payload.get("channel"),
-            "transcript_path": self.payload.get("transcript_path"),
-            "transcript_sha256": self.payload.get("transcript_sha256"),
-            "category": self.payload.get("category"),
-            "qualifier": self.payload.get("qualifier"),
-            "entities": self.payload.get("entities"),
-            "matched_queries": self.matched_queries,
-            "channels": self.channels,
-            "score": round(self.score, 6),
+            "title": payload.get("title"),
+            "url": payload.get("url"),
+            "source_path": payload.get("source_path") or payload.get("transcript_path"),
+            "source_sha256": payload.get("source_sha256") or payload.get("transcript_sha256"),
         }
+        for key in TYPE_PROVENANCE.get(str(payload.get("source_type", "")), ()) + FACT_PROVENANCE:
+            value = payload.get(key)
+            if value not in (None, "", [], {}):
+                record[key] = value
+        record["matched_queries"] = self.matched_queries
+        record["channels"] = self.channels
+        record["score"] = round(self.score, 6)
+        return record
 
     def digest(self, limit: int = 220) -> str:
         text = self.text if len(self.text) <= limit else self.text[: limit - 1].rstrip() + "…"
@@ -309,16 +329,16 @@ class HybridRetriever:
         """
         kept: list[Evidence] = []
         seen_text: set[str] = set()
-        by_video: dict[str, list[str]] = defaultdict(list)
+        by_source: dict[str, list[str]] = defaultdict(list)
         for item in items:
             normalized = _normalize(item.text)
             if not normalized or normalized in seen_text:
                 continue
             if item.kind == "chunk":
-                contained = any(normalized in existing for existing in by_video[item.video_id])
+                contained = any(normalized in existing for existing in by_source[item.source_id])
                 if contained:
                     continue
-                by_video[item.video_id].append(normalized)
+                by_source[item.source_id].append(normalized)
             seen_text.add(normalized)
             kept.append(item)
         return kept

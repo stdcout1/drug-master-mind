@@ -77,14 +77,14 @@ class VectorStore:
         self.store.add(nodes)
         return len(nodes)
 
-    def delete_by_video(self, video_id: str) -> None:
+    def delete_by_source(self, source_id: str) -> None:
         if not self.exists():
             return
         self.client.delete(
             collection_name=self.collection,
             points_selector=models.FilterSelector(
                 filter=models.Filter(
-                    must=[models.FieldCondition(key="video_id", match=models.MatchValue(value=video_id))]
+                    must=[models.FieldCondition(key="source_id", match=models.MatchValue(value=source_id))]
                 )
             ),
         )

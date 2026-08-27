@@ -100,9 +100,6 @@ def format_evidence(
         if qualifier:
             parts.append(f"— stated with the qualification: {qualifier}")
         if include_provenance:
-            parts.append(
-                f"[source {item.payload.get('video_id')} "
-                f"{item.payload.get('timestamp_start')}-{item.payload.get('timestamp_end')}]"
-            )
+            parts.append(f"[source {item.payload.get('locator') or item.source_id}]")
         lines.append(" ".join(parts))
     return "\n".join(lines)

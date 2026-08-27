@@ -105,7 +105,7 @@ def fact_identifier(chunk_id: str, statement: str) -> str:
 class Fact:
     fact_id: str
     chunk_id: str
-    video_id: str
+    source_id: str
     statement: str
     entities: list[str] = field(default_factory=list)
     category: str = "other"
@@ -117,7 +117,7 @@ class Fact:
             "kind": "fact",
             "fact_id": self.fact_id,
             "chunk_id": self.chunk_id,
-            "video_id": self.video_id,
+            "source_id": self.source_id,
             "text": self.statement,
             "entities": self.entities,
             "category": self.category,
@@ -126,23 +126,38 @@ class Fact:
         }
 
 
+# Positional keys that only some source types carry. Copied when present rather
+# than defaulted, so a catalog fact does not claim a timestamp of 00:00:00.
+OPTIONAL_PROVENANCE = (
+    "segment_start_id",
+    "segment_end_id",
+    "start_seconds",
+    "end_seconds",
+    "timestamp_start",
+    "timestamp_end",
+    "heading",
+    "heading_path",
+    "field",
+    "channel",
+)
+
+
 def _provenance(chunk: Chunk) -> dict[str, Any]:
     payload = chunk.payload()
-    return {
+    record: dict[str, Any] = {
         "source_text": payload["text"],
         "context": (payload["context_before"] + " " + payload["context_after"]).strip(),
-        "segment_start_id": payload["segment_start_id"],
-        "segment_end_id": payload["segment_end_id"],
-        "start_seconds": payload["start_seconds"],
-        "end_seconds": payload["end_seconds"],
-        "timestamp_start": payload["timestamp_start"],
-        "timestamp_end": payload["timestamp_end"],
+        "locator": payload.get("locator", ""),
+        "source_type": payload.get("source_type", ""),
         "title": payload.get("title", ""),
         "url": payload.get("url", ""),
-        "channel": payload.get("channel", ""),
-        "transcript_path": payload.get("transcript_path", ""),
-        "transcript_sha256": payload.get("transcript_sha256", ""),
+        "source_path": payload.get("source_path", ""),
+        "source_sha256": payload.get("source_sha256", ""),
     }
+    for key in OPTIONAL_PROVENANCE:
+        if payload.get(key) not in (None, ""):
+            record[key] = payload[key]
+    return record
 
 
 class FactCache:
@@ -158,14 +173,14 @@ class FactCache:
         self.prompt_version = prompt_version
         self._loaded: dict[str, dict[str, Any]] = {}
 
-    def _path(self, video_id: str) -> Path:
-        safe = "".join(character if character.isalnum() or character in "-_" else "_" for character in video_id)
+    def _path(self, source_id: str) -> Path:
+        safe = "".join(character if character.isalnum() or character in "-_" else "_" for character in source_id)
         return self.directory / f"{safe}.json"
 
-    def _document(self, video_id: str) -> dict[str, Any]:
-        if video_id in self._loaded:
-            return self._loaded[video_id]
-        path = self._path(video_id)
+    def _document(self, source_id: str) -> dict[str, Any]:
+        if source_id in self._loaded:
+            return self._loaded[source_id]
+        path = self._path(source_id)
         document: dict[str, Any] = {"model": self.model, "prompt_version": self.prompt_version, "chunks": {}}
         if path.is_file():
             try:
@@ -178,19 +193,19 @@ class FactCache:
                     document = stored
             except (OSError, json.JSONDecodeError):
                 pass
-        self._loaded[video_id] = document
+        self._loaded[source_id] = document
         return document
 
-    def get(self, video_id: str, chunk_id: str) -> list[dict[str, Any]] | None:
-        return self._document(video_id)["chunks"].get(chunk_id)
+    def get(self, source_id: str, chunk_id: str) -> list[dict[str, Any]] | None:
+        return self._document(source_id)["chunks"].get(chunk_id)
 
-    def put(self, video_id: str, chunk_id: str, facts: list[dict[str, Any]]) -> None:
-        self._document(video_id)["chunks"][chunk_id] = facts
+    def put(self, source_id: str, chunk_id: str, facts: list[dict[str, Any]]) -> None:
+        self._document(source_id)["chunks"][chunk_id] = facts
 
     def flush(self) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
-        for video_id, document in self._loaded.items():
-            path = self._path(video_id)
+        for source_id, document in self._loaded.items():
+            path = self._path(source_id)
             temp = path.with_suffix(".json.tmp")
             temp.write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
             temp.replace(path)
@@ -269,10 +284,10 @@ class FactExtractor:
         return cleaned
 
     def extract(self, chunk: Chunk) -> list[Fact]:
-        cached = self.cache.get(chunk.video_id, chunk.chunk_id)
+        cached = self.cache.get(chunk.source_id, chunk.chunk_id)
         if cached is None:
             cached = self._call(chunk)
-            self.cache.put(chunk.video_id, chunk.chunk_id, cached)
+            self.cache.put(chunk.source_id, chunk.chunk_id, cached)
             self.extracted_count += len(cached)
         else:
             self.cache_hit_count += 1
@@ -285,7 +300,7 @@ class FactExtractor:
                 Fact(
                     fact_id=fact_identifier(chunk.chunk_id, statement),
                     chunk_id=chunk.chunk_id,
-                    video_id=chunk.video_id,
+                    source_id=chunk.source_id,
                     statement=statement,
                     entities=item.get("entities", []),
                     category=item.get("category", "other"),

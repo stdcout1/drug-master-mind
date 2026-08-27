@@ -8,6 +8,7 @@ __pycache__/
 # large enough (embedded Qdrant, BM25 postings, embedding cache) that it does
 # not belong in review.
 storage/
+storage.backup*/
 
 # Per-section generation artifacts. Useful locally for tracing what a stage
 # did; noise in a pull request.

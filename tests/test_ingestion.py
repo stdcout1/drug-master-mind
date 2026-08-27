@@ -42,8 +42,8 @@ def test_ingestion_is_idempotent(config, embedder, workspace):
     after_second = count_chunks(config)
 
     assert after_second == after_first, "re-running ingestion must not duplicate records"
-    assert second.transcripts_unchanged == 2
-    assert second.transcripts_indexed == 0
+    assert second.sources_unchanged == 2
+    assert second.sources_indexed == 0
     assert second.chunks_embedded == 0, "unchanged transcripts must not be re-embedded"
 
 
@@ -62,7 +62,7 @@ def test_changed_transcript_is_reindexed_without_leaving_stale_chunks(config, em
     )
     stats = run_ingest(config, embedder)
 
-    assert stats.transcripts_indexed == 1
+    assert stats.sources_indexed == 1
     assert count_chunks(config) == original_count, "old chunks for an edited transcript must be replaced"
 
     client = open_client(config)
@@ -86,7 +86,7 @@ def test_removed_transcript_is_dropped_from_the_index(config, embedder, workspac
     path.unlink()
     stats = run_ingest(config, embedder)
 
-    assert stats.transcripts_removed == 1
+    assert stats.sources_removed == 1
     assert count_chunks(config) < both
 
 
@@ -109,7 +109,7 @@ def test_provenance_survives_indexing(config, embedder, workspace):
 
     assert payloads
     payload = payloads[0]
-    assert payload["video_id"] == "vabc"
+    assert payload["source_id"] == "vabc"
     assert payload["transcript_sha256"]
     assert payload["transcript_path"].endswith("vabc.json")
     assert payload["timestamp_start"] and payload["timestamp_end"]
@@ -124,12 +124,12 @@ def test_manifest_records_settings_and_reindexes_when_chunking_changes(config, e
 
     manifest = load_manifest(config.manifest_path)
     assert manifest["settings"]["chunk_size"] == config.get("chunking.chunk_size")
-    assert "v1" in manifest["videos"]
-    assert manifest["videos"]["v1"]["sha256"]
+    assert "v1" in manifest["sources"]
+    assert manifest["sources"]["v1"]["sha256"]
 
     config.data["chunking"]["chunk_size"] = 150
     stats = run_ingest(config, embedder)
-    assert stats.transcripts_indexed == 1, "a chunking change must invalidate the existing index"
+    assert stats.sources_indexed == 1, "a chunking change must invalidate the existing index"
 
 
 def test_lexical_index_is_built_alongside_the_vectors(config, embedder, workspace):
@@ -148,7 +148,7 @@ def test_a_malformed_transcript_does_not_stop_the_run(config, embedder, workspac
     (workspace / "transcripts" / "broken.json").write_text("{not json", encoding="utf-8")
 
     stats = run_ingest(config, embedder)
-    assert stats.transcripts_indexed == 1
+    assert stats.sources_indexed == 1
     assert len(stats.errors) == 1
     assert "broken.json" in stats.errors[0]["path"]
 
@@ -162,6 +162,6 @@ def test_partial_run_does_not_delete_unvisited_transcripts(config, embedder, wor
     full = count_chunks(config)
 
     stats = run_ingest(config, embedder, limit=1)
-    assert stats.transcripts_removed == 0
+    assert stats.sources_removed == 0
     assert count_chunks(config) == full
-    assert len(load_manifest(config.manifest_path)["videos"]) == 3
+    assert len(load_manifest(config.manifest_path)["sources"]) == 3
