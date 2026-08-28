@@ -376,6 +376,32 @@ about IGF-1 in the middle of a video about something else. So:
   having excluded the passage carrying the compound's active life, and then
   recorded in its own coverage note that no such figure was in the evidence.
 
+### What the allocation change measured
+
+Same corpus, same prompts, same nine sections, same 45 model calls and eleven
+minutes of wall clock. Only the way retrieved passages are combined changed.
+
+| | summed across queries | allocated across queries |
+|---|---|---|
+| distinct documents read | 203 | **288** |
+| distinct sources | 26 | **68** |
+| most items from one source, in one section | 24 of 45 | **8 of 45** |
+| evidence items reaching a writer | 222 of 405 | **405 of 405** |
+| passages the coverage rounds landed | 5 of 474 | **134 of 488** |
+
+The two knobs were tuned by trying to break it rather than by taste. At
+`span_reserve: 0.5` with `max_items_per_source: 12` the report reads deeper on a
+few mechanisms — the one long video that covers them gets more room — and loses
+every specific figure the change exists to recover, with distinct documents
+falling back to 270. Depth on what four sources say is not worth the compound's
+most-reported side effect going unmentioned, so the tighter setting ships.
+Loosening them is a decision to partly re-enter the old failure.
+
+There is a real cost, not just a gain: the trenbolone report is broader and
+slightly shallower per mechanism than the one it replaced (7,867 words against
+8,286; five mentions of aromatase against ten). That depth came from a single
+video holding 24 of 45 slots in a section.
+
 ### PED.md is context, not evidence
 
 `PED.md` is passed to the planner, coverage checker, organizer, and writer as
@@ -442,12 +468,19 @@ the evidence floor on its own catalog blurb, and multi-word names matching on
 one word — which made every passage containing "time" evidence about Sleepy
 Time.
 
-`tests/test_needle_recall.py` is the integration test that motivated the
-redesign: it buries a metformin/IGF-1 remark in a passage that is not a
-semantically obvious match for `metformin mechanism`, surrounds it with eight
-transcripts that discuss metformin's mechanism at length, and asserts that the
-naive single-query dense pattern misses it while multi-query hybrid retrieval
-finds it.
+`tests/test_needle_recall.py` holds the two integration tests that motivated
+the redesign, one for each way a passage goes missing.
+
+The first is hard to *find*: a metformin/IGF-1 remark buried in a passage that
+is not a semantically obvious match for `metformin mechanism`, surrounded by
+eight transcripts that discuss metformin's mechanism at length. The naive
+single-query dense pattern misses it; multi-query hybrid retrieval finds it.
+
+The second is easy to find and hard to *keep*: the best answer to one of the
+section's questions, competing against a source that ranks for all of them. It
+asserts both directions — that summing fusion scores across queries loses it,
+and that allocating the budget across queries keeps it — so the fix is always
+measured against the behaviour it replaced rather than against nothing.
 
 ## Transcript ingestion
 
@@ -500,12 +533,21 @@ command to continue from the saved audio, transcript, or summary chunks.
 
 - Atomic fact extraction has reached 22 of 330 transcripts, yielding 8,668
   facts, and no wiki page or catalog record at all. Those facts are retrieved
-  alongside chunks and can carry a section — 37 of the 177 evidence items in the
+  alongside chunks and can carry a section — 83 of the 405 evidence items in the
   trenbolone report are facts — but claim-level granularity is available for an
   arbitrary slice of the corpus, namely whichever sources a partial extraction
   run happened to reach before it was stopped. The manifest does not record them
   as extracted, because it is written only when a run completes; redoing them is
-  free from the chunk cache.
+  free from the chunk cache. `TODO.md` carries the cost of finishing it and the
+  argument for doing the wiki first.
+- Getting a fact in front of the writer does not guarantee the writer uses it.
+  Across runs of identical configuration the wiki chunk carrying trenbolone's
+  active life and A:A ratio reached eight of nine sections and was assigned by
+  the organizer in five, and one run wrote those figures into the prose while
+  the next wrote none of them. At `generation.writer_temperature: 0.4` the
+  writing stage is the stochastic one. This is the only omission left that is
+  genuinely the writer's; everything else previously blamed on it turned out to
+  be retrieval or the organizer. Tracked in `TODO.md`.
 - Entity linking leans on each transcript's `drugs_mentioned` summary field plus
   text matching. Those are unreviewed mention labels, so misspelled or ambiguous
   compound names still need aliases supplied by hand through `--alias` or a

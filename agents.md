@@ -57,6 +57,22 @@
   never survives. `select_evidence` allocates most of the budget across the
   queries instead. `retrieval.fusion_mode: sum` exists only to reproduce a
   report made before this, and must not become the default again.
+- `retrieval.span_reserve` and `retrieval.max_items_per_source` were set by
+  measurement, and loosening them partly restores the old failure. Reserve 0.5
+  with a cap of 12 was tried on the same compound: it reads deeper on a few
+  mechanisms and loses every specific figure the change exists to recover, with
+  distinct documents falling from 296 to 270. If a report looks thin on one
+  mechanism, that is the intended trade and not a reason to widen the cap.
+- Judge a retrieval change on breadth, not on length or on how a report reads.
+  Every report has the same evidence count by construction, so `distinct_documents`,
+  `max_items_from_one_source` and `evidence_reaching_a_writer` in the stats
+  block are the numbers that move. Word count does not discriminate quality: the
+  broader trenbolone report is 400 words shorter than the one it replaced.
+- Reproduce a fix twice before claiming it. The writer runs at temperature 0.4,
+  so whether a given figure reaches the prose varies between runs of identical
+  configuration; retrieval and selection are deterministic and are what a
+  retrieval change is allowed to claim. Check `final_evidence.json` and
+  `outline.json`, not the paragraph.
 - A retrieval pass keeps a candidate pool wider than its final set, and
   `merge_runs` unions the pools. Truncating to the final size before merging
   makes the coverage loop decorative: its follow-up queries carry no accumulated
