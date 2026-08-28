@@ -368,13 +368,134 @@ about IGF-1 in the middle of a video about something else. So:
   `retrieval.reused_evidence_penalty`, and the organizer is told which
   subsections earlier sections already wrote.
 - **The organizer structures, it does not gatekeep.** It returns subsections,
-  an evidence assignment, and a list of items it considers off-topic. That last
-  list is advice: the writer's evidence is topped back up to
-  `generation.writer_evidence_limit` from what the organizer left out
-  (`generation.writer_backfill`). Without it the organizer quietly halves the
-  corpus — in one run it handed the pharmacokinetics section 10 of 45 items,
-  having excluded the passage carrying the compound's active life, and then
-  recorded in its own coverage note that no such figure was in the evidence.
+  an evidence assignment, and a disposition for everything it did not assign:
+  `reserve`, `belongs_elsewhere`, or `irrelevant`. Those are advice. They set
+  the order the writer's evidence is topped back up in and the label each item
+  is rendered with, never whether it arrives: the writer still receives
+  `generation.writer_evidence_limit` items
+  (`generation.backfill_dispositions`, `generation.writer_backfill`). Without
+  that the organizer quietly halves the corpus — in one run it handed the
+  pharmacokinetics section 10 of 45 items, having excluded the passage carrying
+  the compound's active life, and then recorded in its own coverage note that no
+  such figure was in the evidence.
+- **The organizer also names the facts that must survive.** Structure was not
+  enough. A passage can be assigned to exactly the right subsection and still
+  lose the figure it was assigned for, because a writer handed forty-five
+  passages has nothing telling it which of the several hundred numbers in that
+  block the section would be wrong without. So each subsection carries
+  `key_details`: a short list of factual commitments, each pointing at evidence
+  IDs and quoting spans copied from them. The writer receives those above the
+  evidence block, as content it decides how to phrase rather than whether to
+  keep. See [Grounded claims](#grounded-claims-and-hydration).
+- **Selected evidence is hydrated before it is read.** Chunks are indexed small
+  because small chunks rank well, and every chunk already stores up to
+  `chunking.context_chars` of the source text on each side of it. That context
+  reached the debug artifacts and no model. It is now rendered under its own
+  labels, budgeted by `generation.hydration.*`, once an item has survived
+  selection — no re-indexing, no second retrieval, no change to any chunk ID.
+
+### Grounded claims and hydration
+
+Retrieval stopped being the problem before this was written. In the trenbolone
+pharmacokinetics run, the wiki monograph chunk carrying `Active life: 2-3 days`
+ranked fourth of forty-five, and the passage carrying the
+hexahydrobenzocarbonate half-life ranked thirteenth. Both reached the writer.
+One figure reached the prose and the other did not, and the difference was
+entirely what the organizer had done with them: it had typed "approx. 8 days"
+into one subsection's `focus` sentence, and put the active-life chunk in its
+exclusions. Survival was incidental.
+
+Two changes make it deliberate.
+
+**The plan carries facts, not just structure.** Each subsection may promote
+`key_details` — a factual commitment, the evidence it comes from, and spans
+copied verbatim from that evidence:
+
+```json
+{
+  "detail": "The active life of trenbolone is reported as 2-3 days.",
+  "evidence_ids": ["E4"],
+  "supporting_spans": [{"text": "Active life: 2-3 days", "evidence_id": "E4", "origin": "text"}]
+}
+```
+
+Every one is checked before the writer sees it, deterministically and with no
+model call (`dmm/generation/grounding.py`). The span has to appear in the
+evidence it cites, after normalisation that forgives markdown emphasis, smart
+punctuation and a Whisper phonetic wobble. Every number in the detail has to
+appear in that evidence, with word-numbers and digits treated alike — a
+transcript saying "eight days" grounds a plan written as "approximately 8 days".
+And `generation.claims.min_term_overlap` of the detail's wording has to come
+from the evidence too, compared after light stemming so "aromatization" and
+"aromatize" count as one word. That last check is a backstop, not a paraphrase
+detector, and it is calibrated rather than chosen: on one section an overreach
+("repeated administration causes accumulation" promoted as "steady state is
+reached over the course of a cycle" — the corpus contains neither "steady" nor
+"state") scored 12%, while three real paraphrases scored 31%, 44% and 56%. Set
+at 0.5 it discarded all three. A paraphrase uses different words; that is what
+makes it a paraphrase, so what this can separate is "worded differently" from
+"about something else". What is rejected is recorded in `outline.json` under
+`rejected_details`, not swallowed. Spans are only ever matched against retrieved
+`Evidence`, so `PED.md` cannot ground a claim — the guard is structural, not a
+line in a prompt.
+
+Only promoted details are mandatory. The other forty-four items stay
+supporting material, which is what stops a report becoming a fact dump and
+stops a header block's molecular weight following its active life into every
+section that retrieved the same chunk.
+
+**Selected evidence is hydrated.** `E13`'s retrieved sentence carries one
+ester's half-life; the acetate and enanthate figures are in the source text
+stored beside it, under the same chunk and source IDs, in a subsection about
+half-lives across esters. Every chunk has carried that context since ingestion
+and no model had ever seen it. Both the organizer and the writer now get it,
+labelled separately from the passage so neither can be mistaken for the other:
+
+```text
+[E13] ASSIGNED
+  NEARBY CONTEXT BEFORE: The half-life of Trimbalone acetate is between one to three days…
+  RETRIEVED PASSAGE: …hexahydrobenzocarbonate half-life is eight days…
+  NEARBY CONTEXT AFTER: …
+```
+
+The organizer is hydrated as well as the writer because it can only promote a
+span it was shown. Budgets (`generation.hydration.*`) are spent in render order,
+so assigned material keeps its context and a long tail gives it up rather than
+the prompt running past `llm.context_window`.
+
+**Then the prose is checked against the plan.** `claim_coverage.json` records
+each promoted detail, its evidence, its spans, the numeric and term anchors
+derived from it, and whether the section carries them. Numbers are matched as
+written — `2-3 days` is one expression, so a section mentioning "2 mg" and
+"3 weeks" in different paragraphs has not preserved it. Only when something is
+missing does `generation.claim_repair` spend a model call, and it revises the
+prose the writer already produced rather than regenerating the section, because
+a re-roll changes every other decision that section made.
+
+`generation.writer_temperature` is now `0`, with an optional
+`generation.writer_seed`. That is reproducibility, not the fix — the point of
+the plan-and-check path is that it holds when a generative writer fails to
+notice something.
+
+To measure any of this without retrieval variation being attributed to it:
+
+```powershell
+python rag_pipeline.py replay trenbolone pharmacokinetics
+```
+
+which re-runs organizing, writing, and the check over the saved
+`final_evidence.json` — same forty-five items, same order, same provenance, no
+embedding and no search.
+
+Two things fell out of building it. The outline roughly doubled in size, so
+`generation.organizer_num_predict` had to go from 2000 to 4000; and a response
+truncated at that limit used to be *silently misread* rather than failing, since
+scanning for the first decodable object in a cut-off outline returns its first
+subsection — a dict with no `subsections` key, which every consumer downstream
+reads as "the organizer produced nothing", and the section was then written as
+one untitled block. `extract_json_object` now repairs a truncated outer object
+in preference to returning a fragment from inside it, and `salvaged_json_responses`
+in the stats block says when that happened.
 
 ### What the allocation change measured
 
@@ -422,21 +543,42 @@ debug/metformin/mechanism/
   coverage_pass_1.json     gaps identified and follow-up queries
   additional_results_1.json
   final_evidence.json      the fused, ranked evidence set with full provenance
-  outline.json             subsections and evidence assignment
+  outline.json             subsections, evidence dispositions, grounded claims,
+                           and the claims that failed grounding
+  writer_evidence.json     what reached the writer: disposition and how much
+                           surrounding context, per item
+  writer_evidence.txt      the evidence block as the writer actually saw it
+  claim_coverage.json      each promoted detail, and whether the prose kept it
   section.md               the written section
 ```
 
 When a report omits something it should have contained, these answer which
 stage lost it: the planner never searched, retrieval never found, coverage never
-noticed, the organizer discarded, or the writer omitted. `retrieval_results.json`
-carries a `query_rankings` map — the top documents each individual query ranked —
-which is what makes "retrieval found it but selection dropped it" distinguishable
-from "retrieval never found it".
+noticed, the organizer neither assigned nor promoted it, the organizer promoted
+it and the claim failed grounding, or the writer omitted it despite the
+commitment. `retrieval_results.json` carries a `query_rankings` map — the top
+documents each individual query ranked — which is what makes "retrieval found it
+but selection dropped it" distinguishable from "retrieval never found it".
+`outline.json`, `writer_evidence.json` and `claim_coverage.json` do the same for
+the three stages after it, so the chain reads end to end:
+
+```text
+retrieved?  ->  retrieval_results.json
+selected?   ->  final_evidence.json
+promoted?   ->  outline.json  (key_details / rejected_details)
+seen how?   ->  writer_evidence.json, writer_evidence.txt
+written?    ->  claim_coverage.json
+```
 
 The report stats block reports `distinct_documents`, `max_items_from_one_source`
 and `evidence_reaching_a_writer` alongside the evidence count, because a report
 can score 405 evidence items while reading 203 chunks and handing a writer 10 of
-45 — and every one of those numbers looked healthy from the outside.
+45 — and every one of those numbers looked healthy from the outside. It also
+reports `planned_details` and `planned_details_missing`, which say how much the
+plan committed to and how much of that the prose dropped, and
+`salvaged_json_responses`, which is nonzero when a structured response was cut
+off and read back from its complete prefix — a signal that a `num_predict` for
+that role is too tight, not that anything failed.
 
 ### Configuration
 
@@ -458,15 +600,26 @@ while Qdrant runs for real, embedded, in a temporary directory. It covers
 ingestion idempotency, provenance survival, chunk overlap, multi-query
 execution, union and deduplication, lexical and dense channels working
 independently and together, coverage-triggered retrieval and its iteration cap,
-writer input isolation, and PED.md's separation from the evidence corpus.
+writer input isolation, grounded claim validation, evidence hydration, and
+PED.md's separation from the evidence corpus.
 
 Each test names the failure it exists to prevent, and several of them exist
 because the failure happened: catalog commerce fields surviving into the index,
 a note scrub deleting the pharmacology around the artifact it was removing,
 reddit's no-space `#Heading` dialect parsing as body text, a compound clearing
-the evidence floor on its own catalog blurb, and multi-word names matching on
-one word — which made every passage containing "time" evidence about Sleepy
-Time.
+the evidence floor on its own catalog blurb, multi-word names matching on one
+word — which made every passage containing "time" evidence about Sleepy Time —
+and a truncated outline being read back as its own first subsection, which
+turned a whole section into one untitled block.
+
+`tests/test_claims.py` covers the grounded-detail path: that a promoted detail
+binds to its evidence, that its spans are checked against that evidence, that an
+ungrounded one is discarded and recorded, that promoting one number in a header
+block does not make the rest of the block mandatory, that reserve and
+belongs-elsewhere evidence still reaches the writer without becoming a
+commitment, and that PED.md cannot ground a claim. It also pins the overlap
+floor's calibration against the four cases it was measured on, so tightening it
+back into a paraphrase detector fails loudly.
 
 `tests/test_needle_recall.py` holds the two integration tests that motivated
 the redesign, one for each way a passage goes missing.
@@ -540,14 +693,29 @@ command to continue from the saved audio, transcript, or summary chunks.
   as extracted, because it is written only when a run completes; redoing them is
   free from the chunk cache. `TODO.md` carries the cost of finishing it and the
   argument for doing the wiki first.
-- Getting a fact in front of the writer does not guarantee the writer uses it.
-  Across runs of identical configuration the wiki chunk carrying trenbolone's
-  active life and A:A ratio reached eight of nine sections and was assigned by
-  the organizer in five, and one run wrote those figures into the prose while
-  the next wrote none of them. At `generation.writer_temperature: 0.4` the
-  writing stage is the stochastic one. This is the only omission left that is
-  genuinely the writer's; everything else previously blamed on it turned out to
-  be retrieval or the organizer. Tracked in `TODO.md`.
+- Getting a fact in front of the writer used to not guarantee the writer used
+  it. Grounded claims, hydration, and the post-write check address that; see
+  [Grounded claims and hydration](#grounded-claims-and-hydration). On a full
+  nine-section trenbolone report all 101 promoted details reached the prose, and
+  all four of the figures that motivated the work landed in the section each
+  belongs to. What remains is that the *organizer* is now the stochastic stage:
+  it runs at `generation.organizer_temperature: 0.2` with no seed, so which
+  facts get promoted varies between runs of identical configuration. Across five
+  frozen-evidence replays of one section the active-life figure was promoted in
+  three. That moves the variability from "did the writer notice" to "did the
+  plan ask", which is visible in `outline.json` rather than only in the
+  paragraph, and it is one seed away from being pinned.
+- Reports are shorter: 6,544 words against 7,867 for the same compound, with
+  retrieval breadth unmoved (296 distinct documents against 288, 8 items from
+  one source, 405 of 405 reaching a writer). That is the writer spending fewer
+  words per fact rather than the report reading less material, but 17% is a real
+  change and worth watching across more compounds before it is called an
+  improvement.
+- The organizer files a large share of a section's evidence under
+  `belongs_elsewhere` — up to 35 of 45 in some sections. It all still reaches the
+  writer through backfill, so nothing is lost, but
+  `generation.backfill_dispositions` is the knob if that judgement turns out to
+  be worth acting on rather than only labelling.
 - Entity linking leans on each transcript's `drugs_mentioned` summary field plus
   text matching. Those are unreviewed mention labels, so misspelled or ambiguous
   compound names still need aliases supplied by hand through `--alias` or a

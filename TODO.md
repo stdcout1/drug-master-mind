@@ -81,23 +81,59 @@ skips chunks rather than dropping sources and leaves the manifest alone. Worth
 writing before spending the 20 hours, since it is the difference between 4 hours
 to the material that matters most and 17 hours of transcripts ahead of it.
 
-## Make the writer use the specific figures it is given
+## Make the organizer's fact selection reproducible
 
-**Status:** newly isolated, not investigated.
+**Status:** the writer half is done. The organizer half is now the variable one.
 
-Retrieval and selection now put the wiki monograph chunk carrying
-`Active life: 2-3 days` and `Anabolic/Androgenic ratio: 500/500` in front of the
-writer in 8 of 9 trenbolone sections, with the organizer assigning it in 5 of
-them. Whether the written prose uses those numbers varies between runs of the
-*same* configuration: one run wrote all four recovered facts, the next wrote
-none, at `generation.writer_temperature: 0.4`.
+"Make the writer use the specific figures it is given" is closed. The organizer
+promotes grounded `key_details` into the plan, each checked against the evidence
+it cites; the writer receives them above its evidence block as commitments; and
+`claim_coverage.json` says afterwards whether the prose kept them, with a narrow
+repair pass when it did not. `generation.writer_temperature` is `0` and
+`generation.writer_seed` exists. See **Grounded claims and hydration** in
+`README.md`.
 
-This is the first genuinely writer-stage omission found in this investigation —
-everything earlier attributed to the writer turned out to be retrieval or the
-organizer. Worth looking at before more retrieval tuning, since retrieval is now
-delivering material the writer discards.
+Measured on a full nine-section trenbolone report, same corpus, same models:
 
-Leads, cheapest first: lower `writer_temperature`; instruct the writer to
-prefer a specific figure over a paraphrase when the evidence carries one; check
-whether a 45-item evidence block at 900 chars each buries short header-block
-facts among long transcript passages.
+| | before | after |
+|---|---|---|
+| `Active life: 2-3 days` | absent | Pharmacokinetics |
+| `Anabolic/Androgenic ratio: 500/500` | absent | Overview, A:A ratios |
+| `Molecular Weight of Base: 270.3706` | absent | Overview, chemical identity |
+| hexahydrobenzocarbonate half-life | present | Pharmacokinetics |
+| **the four facts this file opened for** | **1 of 4** | **4 of 4** |
+| planned details represented | n/a | 101 of 101 |
+| grounded claims rejected | n/a | 0 |
+| distinct documents | 288 | 296 |
+| distinct sources | 68 | 67 |
+| most items from one source | 8 of 45 | 8 of 45 |
+| evidence reaching a writer | 405 of 405 | 405 of 405 |
+| words | 7,867 | 6,544 |
+
+Each of the four landed in the section it belongs to: the molecular weight and
+the A:A ratio in Overview rather than being dragged into Pharmacokinetics
+alongside the active life they share a header block with. That distinction is
+the whole point of promoting details by relevance instead of requiring every
+number in an evidence item.
+
+The word count is the cost, and it is a real one: 17% shorter. The retrieval
+breadth numbers are unmoved, so this is the writer saying less per fact, not the
+report reading less material.
+
+**What is left.** The organizer runs at `generation.organizer_temperature: 0.2`
+with no seed, so *which* facts it promotes varies run to run. Across those three
+replays the active-life figure was promoted every time; the
+hexahydrobenzocarbonate half-life was promoted once. Every detail that was
+promoted survived into the prose, so this is now a planning variance, not a
+writing one — and it is visible in `outline.json` rather than only in the
+paragraph.
+
+Leads, cheapest first: an `organizer_seed` alongside the writer's, which makes a
+plan reproducible but does not make it better; raising
+`generation.claims.max_per_subsection` from 4, which buys coverage at the cost
+of the "short list of things that must survive" framing; or giving the organizer
+the section objective's named properties as an explicit checklist to answer one
+at a time, which is what the prompt currently asks for in prose.
+
+Worth measuring before spending on any of them, since the failure this file was
+opened for no longer reproduces.

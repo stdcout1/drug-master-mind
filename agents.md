@@ -68,25 +68,79 @@
   `max_items_from_one_source` and `evidence_reaching_a_writer` in the stats
   block are the numbers that move. Word count does not discriminate quality: the
   broader trenbolone report is 400 words shorter than the one it replaced.
-- Reproduce a fix twice before claiming it. The writer runs at temperature 0.4,
-  so whether a given figure reaches the prose varies between runs of identical
-  configuration; retrieval and selection are deterministic and are what a
-  retrieval change is allowed to claim. Check `final_evidence.json` and
-  `outline.json`, not the paragraph.
+- Reproduce a fix twice before claiming it, and freeze what you are not
+  testing. `rag_pipeline.py replay <drug> <section>` re-runs organizing,
+  writing, and the planned-detail check over a saved `final_evidence.json` with
+  no retrieval and no embedding, which is the only way to tell an organizer
+  change from retrieval drift. The writer runs at `generation.writer_temperature:
+  0` with an optional `writer_seed`; the organizer still runs at 0.2, so a plan
+  varies between runs even when the evidence does not. Check
+  `final_evidence.json`, `outline.json`, and `claim_coverage.json`, not the
+  paragraph.
 - A retrieval pass keeps a candidate pool wider than its final set, and
   `merge_runs` unions the pools. Truncating to the final size before merging
   makes the coverage loop decorative: its follow-up queries carry no accumulated
   score and lose every comparison against the initial pass. Measured once at 5
   of 474 passages landing.
-- The organizer decides structure, not what a section is allowed to know. Its
-  `excluded_evidence_ids` are advice; `generation.writer_backfill` tops the
-  writer back up to the limit. Keep `writer_evidence_limit` equal to
-  `organizer_evidence_limit` so nothing is lost to the gap between two numbers.
+- The organizer decides structure and which facts must survive, not what a
+  section is allowed to know. It sorts unassigned evidence into `reserve`,
+  `belongs_elsewhere`, and `irrelevant`; those set backfill order and the label
+  the writer sees, never membership. All three are still backfilled
+  (`generation.backfill_dispositions`), because the organizer once filed the
+  chunk carrying the compound's active life under its exclusions and then wrote
+  a coverage note saying no such figure existed. Keep `writer_evidence_limit`
+  equal to `organizer_evidence_limit` so nothing is lost to the gap between two
+  numbers.
+- A `key_detail` is a factual commitment, and it is checked before the writer
+  sees it. The organizer quotes spans; `dmm/generation/grounding.py` matches
+  them against the cited evidence, requires the detail's numbers to be in that
+  evidence (`eight days` grounds `8 days`), and requires
+  `generation.claims.min_term_overlap` of its wording to come from there too.
+  That last one is what stops "repeated administration causes accumulation"
+  being promoted as "steady state is reached over a cycle". Rejections are
+  recorded in `outline.json`, never swallowed. Spans are only ever matched
+  against `Evidence`, so `PED.md` cannot ground a claim by construction — keep
+  it that way rather than adding a rule to a prompt.
+- `claims.min_term_overlap` is a backstop, not a paraphrase detector, and
+  raising it back toward 0.5 is a mistake that has already been made once. On
+  one section the overreach it exists to catch scored 12% and three grounded
+  paraphrases scored 31%, 44% and 56%; at 0.5 all three were discarded. A
+  paraphrase uses different words — that is what makes it a paraphrase — so what
+  this separates is "worded differently" from "about something else". The cost
+  of 0.25 is that a garbled name inside an otherwise grounded claim survives
+  ("hexahydrobenzyl carbonate (hexabolon)"). Span matching and numeric agreement
+  are the gates; this is the floor under them.
+- A schema that grows needs its `num_predict` revisited, and a truncated
+  structured response is worse than a failed one. Grounded details roughly
+  doubled the outline and it began truncating at 2000, but the damage was that
+  `extract_json_object` scanned past the cut-off outer object and returned the
+  first *subsection* — a dict with no `subsections` key, which reads downstream
+  as "the organizer produced nothing" and writes the section as one untitled
+  block. It now repairs the outer object in preference to a fragment from inside
+  it, and `salvaged_json_responses` in the stats block says when that happened.
+  Treat a nonzero count as "raise that role's `num_predict`", not as noise.
+- Hydration is rendering, not retrieval. `context_before`/`context_after` have
+  been on every chunk payload since ingestion; `format_evidence` now shows them
+  under their own labels, budgeted by `generation.hydration.*`. Do not solve a
+  "the passage was one sentence short" problem by growing `chunking.chunk_size`
+  or by fetching neighbouring chunks — the first re-embeds the corpus, and the
+  second collides with the 400-char overlap and `_deduplicate`'s containment
+  rule.
+- Only organizer-promoted details are checked against the prose. Requiring
+  every evidence item to appear turns a report into a fact dump and drags a
+  header block's molecular weight into every section that retrieved it. When a
+  promoted detail is missing, `generation.claim_repair` revises the section it
+  already wrote rather than regenerating it; a re-roll changes every other
+  decision the section made.
 - When a report is missing something, name the stage before proposing a fix.
-  `debug/<drug>/<section>/` distinguishes all five: `retrieval_plan.json` (never
-  searched), `retrieval_results.json` including its `query_rankings` (never
-  found, or found and not selected), `coverage_pass_*.json` (never noticed),
-  `outline.json` (organizer discarded), `section.md` (writer omitted).
+  `debug/<drug>/<section>/` distinguishes all of them: `retrieval_plan.json`
+  (never searched), `retrieval_results.json` including its `query_rankings`
+  (never found, or found and not selected), `coverage_pass_*.json` (never
+  noticed), `outline.json` (organizer neither assigned nor promoted it, or
+  promoted it and had the claim rejected — see `rejected_details`),
+  `writer_evidence.json` and `writer_evidence.txt` (what the writer was handed,
+  with what disposition and how much surrounding context),
+  `claim_coverage.json` (promoted and then not written), `section.md`.
 - Atomic fact extraction is expensive (hours for the full corpus) and cached per
   chunk. Keep it resumable: never invalidate the cache except through
   `facts.prompt_version`, and bump that whenever the extraction prompt changes.
@@ -102,6 +156,12 @@
   silently broke incremental extraction.
 - Reports are written to `drafts/rag/`. Never write to `drafts/` directly: it
   holds hand-authored drafts, and the two routes must not be able to collide.
+- `corpus_fingerprint` covers the four `generation.*_model` names and the whole
+  `retrieval` block, and nothing else under `generation`. Changing
+  `writer_temperature`, the hydration budgets, or the claim settings therefore
+  does not un-skip an already-written bulk report; use `--force`. Widening the
+  fingerprint would invalidate every report at once, which is why it has not
+  been widened.
 - Bulk runs must stay resumable and must stay cheap to triage. The ledger is
   JSONL flushed per compound; do not convert it to a single JSON document that a
   killed run would truncate. Triage must not call an LLM, and it must not count
