@@ -462,14 +462,14 @@ command to continue from the saved audio, transcript, or summary chunks.
 
 ## Current limitations
 
-- Atomic fact extraction has been run over only three videos, yielding 1,502
-  facts. Those are retrieved alongside chunks and can make up a large share of a
-  section's evidence, but the other 327 transcripts contribute chunks only, so
-  claim-level granularity is available for a small and arbitrary slice of the
-  corpus. Those facts also predate the multi-source migration and the manifest
-  no longer marks their sources as extracted, so they carry the older provenance
-  shape until extraction is run again — at which point the chunk cache makes
-  redoing them free.
+- Atomic fact extraction has reached 22 of 330 transcripts, yielding 8,668
+  facts, and no wiki page or catalog record at all. Those facts are retrieved
+  alongside chunks and can carry a section — 37 of the 177 evidence items in the
+  trenbolone report are facts — but claim-level granularity is available for an
+  arbitrary slice of the corpus, namely whichever sources a partial extraction
+  run happened to reach before it was stopped. The manifest does not record them
+  as extracted, because it is written only when a run completes; redoing them is
+  free from the chunk cache.
 - Entity linking leans on each transcript's `drugs_mentioned` summary field plus
   text matching. Those are unreviewed mention labels, so misspelled or ambiguous
   compound names still need aliases supplied by hand through `--alias` or a
