@@ -90,6 +90,20 @@ DEFAULTS: dict[str, Any] = {
         "max_queries_per_section": 70,
         "entity_boost": 0.35,
         "reused_evidence_penalty": 0.5,
+        # How the per-query rankings become one evidence set. `span` allocates
+        # most of the budget across the section's queries, one answer each;
+        # `sum` adds each document's fusion score over every query, which ranks
+        # by how generally a passage is about the compound rather than by how
+        # well it answers any one question. See `select_evidence`.
+        "fusion_mode": "span",
+        "span_reserve": 0.6,
+        # Soft cap: one source may not fill a section on its own. Relaxed rather
+        # than under-filling when there is nothing else to take.
+        "max_items_per_source": 8,
+        # Candidates a single pass keeps for later merging, as a multiple of
+        # `final_rerank_k`. Truncating to the final size before merging is what
+        # made the coverage passes unable to contribute anything.
+        "candidate_pool_multiplier": 4,
         "channel_weights": {
             "chunk_dense": 1.0,
             "chunk_lexical": 1.0,
@@ -113,7 +127,10 @@ DEFAULTS: dict[str, Any] = {
         "organizer_num_predict": 2000,
         "writer_num_predict": 2600,
         "organizer_evidence_limit": 45,
-        "writer_evidence_limit": 40,
+        "writer_evidence_limit": 45,
+        # The organizer decides structure; its exclusions are advice, not
+        # deletions. Backfill tops the writer's evidence back up to the limit.
+        "writer_backfill": True,
         "evidence_excerpt_chars": 900,
     },
     "report": {

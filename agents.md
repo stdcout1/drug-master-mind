@@ -44,11 +44,33 @@
 - Ingestion must stay idempotent: content-hashed IDs, deterministic Qdrant point
   IDs, and manifest-based change detection. Verify with
   `python -m pytest tests/ -q` after touching `dmm/ingestion/`.
-- Sections must not restate one another. Two mechanisms keep that true and both
+- Sections must not restate one another. Three mechanisms keep that true and all
   need to stay wired up: `retrieval.reused_evidence_penalty` down-weights
-  evidence an earlier section used, and the organizer is given the subsection
-  titles already written. A few long transcripts otherwise dominate every
-  section's retrieval and the report becomes nine versions of one section.
+  evidence an earlier section used, `retrieval.max_items_per_source` stops one
+  source filling a section, and the organizer is given the subsection titles
+  already written. A few long transcripts otherwise dominate every section's
+  retrieval and the report becomes nine versions of one section.
+- Fusion scores are combined *within* a query, never summed across queries as
+  the ranking. Summing across queries ranks by how generally a passage is about
+  the compound: a passage at rank 10 for forty queries beats a passage at rank 1
+  for one by roughly thirty times, so the specific answer to a specific question
+  never survives. `select_evidence` allocates most of the budget across the
+  queries instead. `retrieval.fusion_mode: sum` exists only to reproduce a
+  report made before this, and must not become the default again.
+- A retrieval pass keeps a candidate pool wider than its final set, and
+  `merge_runs` unions the pools. Truncating to the final size before merging
+  makes the coverage loop decorative: its follow-up queries carry no accumulated
+  score and lose every comparison against the initial pass. Measured once at 5
+  of 474 passages landing.
+- The organizer decides structure, not what a section is allowed to know. Its
+  `excluded_evidence_ids` are advice; `generation.writer_backfill` tops the
+  writer back up to the limit. Keep `writer_evidence_limit` equal to
+  `organizer_evidence_limit` so nothing is lost to the gap between two numbers.
+- When a report is missing something, name the stage before proposing a fix.
+  `debug/<drug>/<section>/` distinguishes all five: `retrieval_plan.json` (never
+  searched), `retrieval_results.json` including its `query_rankings` (never
+  found, or found and not selected), `coverage_pass_*.json` (never noticed),
+  `outline.json` (organizer discarded), `section.md` (writer omitted).
 - Atomic fact extraction is expensive (hours for the full corpus) and cached per
   chunk. Keep it resumable: never invalidate the cache except through
   `facts.prompt_version`, and bump that whenever the extraction prompt changes.

@@ -12,10 +12,15 @@ and the union is fused rather than truncated:
 * BM25 over chunks and facts (exact identifiers: IGF-1, AMPK, hematocrit);
 * an entity channel that pulls passages naming the drug or one of its aliases.
 
-Results are combined with reciprocal rank fusion, so a passage found by five
-different queries outranks one found by a single query at rank 1. Retrieving
-some irrelevant material is an acceptable price; silently missing a relevant
-passage is not.
+Reciprocal rank fusion combines the channels *within* one query, which is what
+RRF is for. Combining across queries is a separate decision, and summing there
+was a mistake: a passage at rank 10 for forty queries scored thirty times a
+passage at rank 1 for one, so the top of every section filled with whatever was
+most generally about the compound and the specific answer to a specific question
+never appeared. `select_evidence` allocates most of the budget across the
+section's queries instead — one answer each — and fills the rest by summed
+score, so consensus passages still lead. Retrieving some irrelevant material is
+an acceptable price; silently missing a relevant passage is not.
 """
 
 from __future__ import annotations
@@ -42,6 +47,11 @@ TYPE_PROVENANCE: dict[str, tuple[str, ...]] = {
 # Emitted for facts regardless of the source they were extracted from.
 FACT_PROVENANCE: tuple[str, ...] = ("category", "qualifier", "entities")
 
+# The entity channel answers no particular query, so it gets a name of its own
+# and a share of the span budget: passages that name the compound should not have
+# to win a phrasing contest to be seen.
+ENTITY_QUERY = "__entity__"
+
 DEFAULT_CHANNEL_WEIGHTS = {
     "chunk_dense": 1.0,
     "chunk_lexical": 1.0,
@@ -63,6 +73,11 @@ class Evidence:
     channels: list[str] = field(default_factory=list)
     payload: dict[str, Any] = field(default_factory=dict)
     label: str = ""
+
+    @property
+    def key(self) -> str:
+        """Identity across passes. Chunks and facts have separate id spaces."""
+        return f"{self.kind}:{self.doc_id}"
 
     @property
     def source_id(self) -> str:
@@ -117,8 +132,19 @@ class Evidence:
 
 @dataclass
 class RetrievalRun:
+    """One retrieval pass.
+
+    ``evidence`` is the selected set. ``pool`` is the wider ranked candidate list
+    the selection came from, and ``query_hits`` maps each query to the documents
+    it ranked and how strongly. Both are carried so that a later pass can be
+    merged with this one and the whole set re-allocated together — merging only
+    the selected sets is what left the coverage rounds unable to contribute.
+    """
+
     queries: list[str] = field(default_factory=list)
     evidence: list[Evidence] = field(default_factory=list)
+    pool: list[Evidence] = field(default_factory=list)
+    query_hits: dict[str, dict[str, float]] = field(default_factory=dict)
     per_query_counts: dict[str, int] = field(default_factory=dict)
     channel_counts: dict[str, int] = field(default_factory=dict)
     candidates_before_truncation: int = 0
@@ -127,9 +153,17 @@ class RetrievalRun:
         return {
             "queries": self.queries,
             "candidates_before_truncation": self.candidates_before_truncation,
+            "pool_size": len(self.pool),
             "returned": len(self.evidence),
             "per_query_hit_counts": self.per_query_counts,
             "channel_hit_counts": self.channel_counts,
+            # Which document each query actually ranked, which is what makes a
+            # missing passage traceable to the query that should have found it.
+            # Top five per query; the full pool would bloat the artifact.
+            "query_rankings": {
+                query: [key for key, _ in sorted(hits.items(), key=lambda kv: (-kv[1], kv[0]))[:5]]
+                for query, hits in self.query_hits.items()
+            },
             "evidence": [item.provenance() for item in self.evidence],
         }
 
@@ -162,6 +196,10 @@ class HybridRetriever:
         self.fusion_k = int(config.get("retrieval.fusion_k", 60))
         self.entity_boost = float(config.get("retrieval.entity_boost", 0.35))
         self.reused_penalty = float(config.get("retrieval.reused_evidence_penalty", 0.5))
+        self.fusion_mode = str(config.get("retrieval.fusion_mode", "span")).lower()
+        self.span_reserve = float(config.get("retrieval.span_reserve", 0.6))
+        self.max_per_source = int(config.get("retrieval.max_items_per_source", 8))
+        self.pool_multiplier = int(config.get("retrieval.candidate_pool_multiplier", 4))
 
     # -- channels ---------------------------------------------------------
     def _dense(self, store: VectorStore | None, vector: Sequence[float], top_k: int):
@@ -214,6 +252,9 @@ class HybridRetriever:
         vectors = self.embedder.embed_queries(clean_queries)
 
         scores: dict[tuple[str, str], float] = defaultdict(float)
+        # query -> "kind:doc_id" -> score contributed by that query alone. RRF
+        # across the channels of one query, which is the case RRF is built for.
+        query_hits: dict[str, dict[str, float]] = defaultdict(dict)
         matched: dict[tuple[str, str], list[str]] = defaultdict(list)
         channels: dict[tuple[str, str], set[str]] = defaultdict(set)
         payloads: dict[tuple[str, str], dict[str, Any]] = {}
@@ -221,10 +262,23 @@ class HybridRetriever:
         per_query: dict[str, int] = {}
         channel_counts: dict[str, int] = defaultdict(int)
 
-        def record(kind: str, doc_id: str, rank: int, channel: str, query: str | None, payload=None, text=None):
+        def record(
+            kind: str,
+            doc_id: str,
+            rank: int,
+            channel: str,
+            query: str,
+            payload=None,
+            text=None,
+            *,
+            is_real_query: bool = True,
+        ):
             key = (kind, doc_id)
-            scores[key] += self.weights.get(channel, 1.0) / (self.fusion_k + rank + 1)
-            if query and query not in matched[key]:
+            contribution = self.weights.get(channel, 1.0) / (self.fusion_k + rank + 1)
+            scores[key] += contribution
+            bucket = query_hits[query]
+            bucket[f"{kind}:{doc_id}"] = bucket.get(f"{kind}:{doc_id}", 0.0) + contribution
+            if is_real_query and query not in matched[key]:
                 matched[key].append(query)
             channels[key].add(channel)
             channel_counts[channel] += 1
@@ -251,10 +305,10 @@ class HybridRetriever:
         if alias_terms and entity_k > 0:
             if self.chunk_index is not None:
                 for rank, doc_id in enumerate(self.chunk_index.documents_containing(alias_terms, entity_k)):
-                    record("chunk", doc_id, rank, "entity", None)
+                    record("chunk", doc_id, rank, "entity", ENTITY_QUERY, is_real_query=False)
             if self.fact_index is not None:
                 for rank, doc_id in enumerate(self.fact_index.documents_containing(alias_terms, entity_k)):
-                    record("fact", doc_id, rank, "entity", None)
+                    record("fact", doc_id, rank, "entity", ENTITY_QUERY, is_real_query=False)
 
         self._hydrate(payloads, texts, scores.keys())
 
@@ -276,10 +330,19 @@ class HybridRetriever:
             text = texts.get(key) or str(payload.get("text", ""))
             if not text.strip():
                 continue
+            multiplier = 1.0
             if alias_pattern is not None and alias_pattern.search(text.lower()):
-                score *= 1.0 + self.entity_boost
+                multiplier *= 1.0 + self.entity_boost
             if doc_id in demoted:
-                score *= 1.0 - self.reused_penalty
+                multiplier *= 1.0 - self.reused_penalty
+            if multiplier != 1.0:
+                # Applied to each query's contribution as well as to the total,
+                # so the two orderings stay consistent: the summed score remains
+                # the sum of the per-query scores that span allocation reads.
+                score *= multiplier
+                for bucket in query_hits.values():
+                    if f"{kind}:{doc_id}" in bucket:
+                        bucket[f"{kind}:{doc_id}"] *= multiplier
             items.append(
                 Evidence(
                     doc_id=doc_id,
@@ -293,17 +356,25 @@ class HybridRetriever:
             )
 
         items.sort(key=lambda item: (-item.score, item.doc_id))
-        deduped = self._deduplicate(items)
-        run = RetrievalRun(
+        pool = self._deduplicate(items)[: max(final_k, final_k * self.pool_multiplier)]
+        selected = select_evidence(
+            pool,
+            query_hits,
+            final_k=final_k,
+            mode=self.fusion_mode,
+            span_reserve=self.span_reserve,
+            max_items_per_source=self.max_per_source,
+            query_order=[*clean_queries, ENTITY_QUERY],
+        )
+        return RetrievalRun(
             queries=clean_queries,
-            evidence=deduped[:final_k],
+            evidence=selected,
+            pool=pool,
+            query_hits={query: dict(hits) for query, hits in query_hits.items()},
             per_query_counts=per_query,
             channel_counts=dict(channel_counts),
             candidates_before_truncation=len(items),
         )
-        for position, item in enumerate(run.evidence, start=1):
-            item.label = f"E{position}"
-        return run
 
     # -- support ----------------------------------------------------------
     def _hydrate(self, payloads: dict, texts: dict, keys) -> None:
@@ -344,14 +415,142 @@ class HybridRetriever:
         return kept
 
 
-def merge_runs(runs: Sequence[RetrievalRun], limit: int) -> RetrievalRun:
+def select_evidence(
+    pool: Sequence[Evidence],
+    query_hits: dict[str, dict[str, float]],
+    *,
+    final_k: int,
+    mode: str = "span",
+    span_reserve: float = 0.6,
+    max_items_per_source: int = 0,
+    query_order: Sequence[str] = (),
+) -> list[Evidence]:
+    """Choose the section's evidence set from a ranked pool.
+
+    ``span`` mode fills most of the budget by round-robin over the queries: each
+    one offers its best document that nobody has taken yet, so every question the
+    planner or the coverage loop asked gets an answer even when that answer is
+    obscure. The remainder fills by summed score, which is what keeps the
+    passages several queries agree on. ``sum`` mode is the previous behaviour,
+    kept so an older report can be reproduced.
+
+    ``max_items_per_source`` is a soft cap. One long, thorough source otherwise
+    takes half a section; but a compound with little coverage must not lose
+    evidence to a diversity rule, so the cap relaxes rather than under-fill.
+    """
+    if final_k <= 0 or not pool:
+        return []
+    if mode not in {"span", "sum"}:
+        raise ValueError(f"unsupported retrieval.fusion_mode {mode!r}; use span or sum")
+
+    by_key = {item.key: item for item in pool}
+    ordered = sorted(pool, key=lambda item: (-item.score, item.doc_id))
+
+    chosen: dict[str, Evidence] = {}
+    per_source: dict[str, int] = defaultdict(int)
+
+    def take(item: Evidence, *, respect_cap: bool = True) -> bool:
+        if item.key in chosen:
+            return False
+        if (
+            respect_cap
+            and max_items_per_source > 0
+            and per_source[item.source_id] >= max_items_per_source
+        ):
+            return False
+        chosen[item.key] = item
+        per_source[item.source_id] += 1
+        return True
+
+    if mode == "span" and query_hits:
+        reserve = min(final_k, max(0, round(final_k * span_reserve)))
+        ranked = {
+            query: [
+                key
+                for key, _ in sorted(hits.items(), key=lambda kv: (-kv[1], kv[0]))
+                if key in by_key
+            ]
+            for query, hits in query_hits.items()
+        }
+        # A section asks more questions than the reserve has slots, so the order
+        # queries are served in decides which ones get an answer. Serve the
+        # queries the score-ordered tier will NOT serve: ascending by the summed
+        # score of the query's own best candidate. A question whose best answer
+        # already outranks everything is covered by tier 2 anyway; a question
+        # whose best answer scores near the bottom is the one that vanishes --
+        # which is every query the coverage loop adds, since its finds have no
+        # accumulated score. Position in `query_order` breaks ties so the result
+        # stays deterministic.
+        position_of = {query: index for index, query in enumerate(query_order)}
+        queries = sorted(
+            (query for query in ranked if ranked[query]),
+            key=lambda query: (
+                by_key[ranked[query][0]].score,
+                position_of.get(query, len(position_of)),
+                query,
+            ),
+        )
+        cursor: dict[str, int] = {query: 0 for query in queries}
+
+        progressed = True
+        while progressed and len(chosen) < reserve:
+            progressed = False
+            for query in queries:
+                if len(chosen) >= reserve:
+                    break
+                keys = ranked[query]
+                position = cursor[query]
+                while position < len(keys):
+                    candidate = by_key[keys[position]]
+                    position += 1
+                    # A key blocked by the cap is stepped over, not waited on:
+                    # this query moves on to its next-best answer elsewhere.
+                    if take(candidate):
+                        progressed = True
+                        break
+                cursor[query] = position
+
+    for item in ordered:
+        if len(chosen) >= final_k:
+            break
+        take(item)
+
+    if len(chosen) < final_k:
+        # Nothing left that the cap allows. Filling matters more than balance.
+        for item in ordered:
+            if len(chosen) >= final_k:
+                break
+            take(item, respect_cap=False)
+
+    selected = sorted(chosen.values(), key=lambda item: (-item.score, item.doc_id))[:final_k]
+    for position, item in enumerate(selected, start=1):
+        item.label = f"E{position}"
+    return selected
+
+
+def merge_runs(
+    runs: Sequence[RetrievalRun],
+    limit: int,
+    *,
+    mode: str = "span",
+    span_reserve: float = 0.6,
+    max_items_per_source: int = 0,
+) -> RetrievalRun:
     """Union several retrieval passes (initial plus coverage rounds).
+
+    The union is over each pass full candidate pool, not its selected set, and
+    the selection is then made once over everything. Merging only the selected
+    sets meant a coverage pass could contribute nothing: its finds were scored
+    against an initial pass that had already accumulated fifty queries worth of
+    fusion score, and lost every time.
 
     Scores add across passes so a passage confirmed by a follow-up query rises,
     and query attribution is preserved for debugging.
     """
-    merged: dict[tuple[str, str], Evidence] = {}
+    merged: dict[str, Evidence] = {}
+    query_hits: dict[str, dict[str, float]] = defaultdict(dict)
     queries: list[str] = []
+    order: list[str] = []
     per_query: dict[str, int] = {}
     channel_counts: dict[str, int] = defaultdict(int)
     candidates = 0
@@ -364,11 +563,18 @@ def merge_runs(runs: Sequence[RetrievalRun], limit: int) -> RetrievalRun:
         per_query.update(run.per_query_counts)
         for channel, count in run.channel_counts.items():
             channel_counts[channel] += count
-        for item in run.evidence:
-            key = (item.kind, item.doc_id)
-            existing = merged.get(key)
+        for query, hits in run.query_hits.items():
+            if query not in order:
+                order.append(query)
+            bucket = query_hits[query]
+            for key, value in hits.items():
+                bucket[key] = bucket.get(key, 0.0) + value
+        # A pass carrying no pool (a hand-built run in a test) still merges on
+        # the strength of what it selected.
+        for item in run.pool or run.evidence:
+            existing = merged.get(item.key)
             if existing is None:
-                merged[key] = Evidence(
+                merged[item.key] = Evidence(
                     doc_id=item.doc_id,
                     kind=item.kind,
                     text=item.text,
@@ -386,12 +592,21 @@ def merge_runs(runs: Sequence[RetrievalRun], limit: int) -> RetrievalRun:
                     if channel not in existing.channels:
                         existing.channels.append(channel)
 
-    ordered = sorted(merged.values(), key=lambda item: (-item.score, item.doc_id))[:limit]
-    for position, item in enumerate(ordered, start=1):
-        item.label = f"E{position}"
+    pool = sorted(merged.values(), key=lambda item: (-item.score, item.doc_id))
+    selected = select_evidence(
+        pool,
+        query_hits,
+        final_k=limit,
+        mode=mode,
+        span_reserve=span_reserve,
+        max_items_per_source=max_items_per_source,
+        query_order=order,
+    )
     return RetrievalRun(
         queries=queries,
-        evidence=ordered,
+        evidence=selected,
+        pool=pool,
+        query_hits={query: dict(hits) for query, hits in query_hits.items()},
         per_query_counts=per_query,
         channel_counts=dict(channel_counts),
         candidates_before_truncation=candidates,

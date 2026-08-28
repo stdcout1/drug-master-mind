@@ -140,8 +140,30 @@ class SectionWriter:
     ) -> WrittenSection:
         by_label = {item.label: item for item in evidence}
         selected_labels = outline.used_evidence_ids() or [item.label for item in evidence]
-        limit = int(self.config.get("generation.writer_evidence_limit", 40))
+        limit = int(self.config.get("generation.writer_evidence_limit", 45))
         selected = [by_label[label] for label in selected_labels if label in by_label][:limit]
+
+        if self.config.get("generation.writer_backfill", True) and len(selected) < limit:
+            # The organizer decides structure, not what the section is allowed to
+            # know. Left as a gatekeeper it starves the writer -- one trenbolone
+            # run handed the pharmacokinetics section 10 of 45 items, having
+            # excluded the chunk that carried the active-life figure, and then
+            # recorded in its own coverage note that no such figure was
+            # available. Its exclusions stay advisory: items it neither placed
+            # nor rejected come back first, then the ones it rejected, both in
+            # retrieval order.
+            placed = {item.label for item in selected}
+            rejected = set(outline.excluded_evidence_ids)
+            for pass_over_rejects in (False, True):
+                for item in evidence:
+                    if len(selected) >= limit:
+                        break
+                    if item.label in placed:
+                        continue
+                    if (item.label in rejected) is not pass_over_rejects:
+                        continue
+                    selected.append(item)
+                    placed.add(item.label)
 
         if not selected:
             return WrittenSection(

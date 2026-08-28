@@ -93,6 +93,38 @@ retrieval:
   # sections reach past the handful of passages that outrank everything for any
   # query about the compound. 0 disables.
   reused_evidence_penalty: 0.5
+  # How the per-query rankings become one evidence set.
+  #
+  #   span - most of the budget is allocated across the section's queries, one
+  #          answer each, and the rest by summed fusion score.
+  #   sum  - every query's fusion score is added per document. This ranks by how
+  #          generally a passage is about the compound rather than by how well it
+  #          answers any one question, and it is what made a trenbolone report
+  #          read 203 chunks of a 14,804-chunk corpus with 78% of its evidence
+  #          from four sources. Kept only to reproduce a report made under it.
+  fusion_mode: span
+  span_reserve: 0.6
+  # Soft cap on how much of one section a single source may supply. Relaxed when
+  # there is nothing else to take, so a thinly covered compound keeps its
+  # evidence.
+  max_items_per_source: 8
+  #
+  # These two are the tuning surface, and loosening them undoes the fix. Measured
+  # on trenbolone, same corpus, same prompts, three full reports:
+  #
+  #   fusion_mode  reserve  cap   distinct docs  recovered facts
+  #   sum          -        -     203            0 of 4
+  #   span         0.6      8     296            4 of 4
+  #   span         0.5      12    270            0 of 4
+  #
+  # The looser setting reads better on a few mechanisms -- more room for the one
+  # long video that covers them in depth -- and loses every specific fact the
+  # fix exists to recover. Depth on what four sources say is not worth the
+  # compound's most reported side effect going unmentioned.
+  # Candidates one pass keeps for merging, as a multiple of final_rerank_k.
+  # Truncating to the final size before the merge is what left the coverage
+  # rounds contributing 5 of the 474 passages they found.
+  candidate_pool_multiplier: 4
   channel_weights:
     chunk_dense: 1.0
     chunk_lexical: 1.0
@@ -117,9 +149,13 @@ generation:
   coverage_num_predict: 1000
   organizer_num_predict: 2000
   writer_num_predict: 2600
-  # Evidence items handed to the organizer and writer for one section.
+  # Evidence items handed to the organizer and writer for one section. Equal, so
+  # nothing is cut by the difference between two limits.
   organizer_evidence_limit: 45
-  writer_evidence_limit: 40
+  writer_evidence_limit: 45
+  # The organizer's excluded_evidence_ids are advice about structure, not a
+  # deletion. Backfill tops the writer's evidence back up to the limit.
+  writer_backfill: true
   # Characters of each evidence item shown to the writer.
   evidence_excerpt_chars: 900
 

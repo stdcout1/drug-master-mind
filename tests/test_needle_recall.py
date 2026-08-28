@@ -148,3 +148,109 @@ def test_the_needle_keeps_its_provenance(config, embedder, workspace):
     assert provenance["source_id"] == "buried"
     assert provenance["timestamp_start"]
     assert NEEDLE.split(",")[0] in provenance["source_text"]
+
+
+# -- crowding, the second way a passage goes missing --------------------------
+#
+# The needle above is hard to retrieve. This one is easy to retrieve and hard to
+# keep: it is the best answer to one of the section's questions, but a long
+# source that ranks for every question takes the whole budget first. That is what
+# happened to a trenbolone report, whose nine sections drew 405 evidence items
+# from 203 chunks of a 14,804-chunk corpus, 78% of them from four sources.
+
+CROWDING_NEEDLE = (
+    "The reason tren wrecks your conditioning is leukotrienes constricting the "
+    "bronchial airways, which is why it presents like exercise induced asthma."
+)
+
+
+HUB_TOPICS = [
+    "blood pressure and how trenbolone toxicity raises it",
+    "liver damage and the trenbolone adverse effects on hepatic markers",
+    "mood and sleep, where trenbolone side effects are most reported",
+    "acne and hair loss among trenbolone side effects on the skin",
+    "night sweats and appetite as trenbolone adverse effects",
+    "libido and aggression in the trenbolone side effects literature",
+    "renal markers and what trenbolone toxicity does to creatinine",
+    "hematological changes and trenbolone effects on hematocrit",
+]
+
+
+def build_crowded_corpus(workspace):
+    """One source that answers every question, and one that answers only the last."""
+    for index, topic in enumerate(HUB_TOPICS):
+        write_transcript(
+            workspace / "transcripts",
+            f"hub{index}",
+            f"Trenbolone complete guide part {index}",
+            [
+                f"This part of the trenbolone guide covers {topic} in full. " * 2,
+                f"The trenbolone side effects literature on {topic} is worth reading. " * 2,
+                f"To summarise the trenbolone adverse effects point about {topic}, it holds. " * 2,
+            ],
+            drugs=["trenbolone"],
+        )
+    write_transcript(
+        workspace / "transcripts",
+        "airways",
+        "Tren cough and carrier oils",
+        [
+            "Somebody asked about carrier oils and injection technique this week. " * 2,
+            CROWDING_NEEDLE,
+            "Anyway, back to the question about pinning schedules. " * 2,
+        ],
+        drugs=["trenbolone"],
+    )
+
+
+ADVERSE_EFFECTS_PLAN = [
+    "trenbolone side effects",
+    "trenbolone adverse effects",
+    "trenbolone toxicity",
+    "trenbolone blood pressure",
+    "trenbolone liver damage",
+    "trenbolone mood and sleep",
+    "trenbolone acne hair loss",
+    "trenbolone night sweats",
+    "trenbolone libido",
+    "trenbolone aggression",
+    "trenbolone cardiovascular effects",
+    "trenbolone hepatic effects",
+    "trenbolone renal effects",
+    "trenbolone endocrine disruption",
+    "trenbolone hematological changes",
+    # The one question only the obscure source answers, and it answers it well:
+    # this is about what survives selection, not about what retrieval can find.
+    "leukotrienes constricting the bronchial airways",
+]
+
+
+def _found(run) -> bool:
+    return any("leukotrienes" in item.text for item in run.evidence)
+
+
+def test_summing_across_queries_lets_a_hub_source_crowd_out_the_answer(
+    config, embedder, workspace
+):
+    """The behaviour being fixed, pinned against the same corpus as the fix."""
+    build_crowded_corpus(workspace)
+    ingest(config, embedder)
+    config.data["retrieval"]["fusion_mode"] = "sum"
+    config.data["retrieval"]["max_items_per_source"] = 0
+    with open_retriever(config, embedder) as retriever:
+        run = retriever.retrieve(ADVERSE_EFFECTS_PLAN, aliases=["trenbolone"], limit=8)
+    assert len(run.evidence) == 8
+    assert not _found(run), (
+        "if summed fusion already kept this, the corpus is not exercising the problem"
+    )
+
+
+def test_span_allocation_keeps_the_answer_to_every_question_asked(config, embedder, workspace):
+    build_crowded_corpus(workspace)
+    ingest(config, embedder)
+    with open_retriever(config, embedder) as retriever:
+        run = retriever.retrieve(ADVERSE_EFFECTS_PLAN, aliases=["trenbolone"], limit=8)
+    assert _found(run), (
+        "a question the planner asked must get an answer even when a hub source "
+        "outranks it on every other question"
+    )

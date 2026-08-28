@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -141,6 +142,11 @@ class ReportBuilder:
         debug = self.debug
         final_k = int(self.config.get("retrieval.final_rerank_k", 45))
         max_queries = int(self.config.get("retrieval.max_queries_per_section", 70))
+        fusion = {
+            "mode": str(self.config.get("retrieval.fusion_mode", "span")).lower(),
+            "span_reserve": float(self.config.get("retrieval.span_reserve", 0.6)),
+            "max_items_per_source": int(self.config.get("retrieval.max_items_per_source", 8)),
+        }
 
         plan = self.planner.plan(
             drug=drug,
@@ -183,13 +189,17 @@ class ReportBuilder:
             debug.write_json(drug, section.id, f"additional_results_{iteration}", extra.as_dict())
             runs.append(extra)
             executed.extend(additional)
-            merged = merge_runs(runs, final_k)
+            merged = merge_runs(runs, final_k, **fusion)
             self.log(
                 f"  [coverage {iteration}] {len(result.gaps)} gaps -> {len(additional)} more queries, "
                 f"{len(merged.evidence)} evidence items"
             )
 
-        merged = merge_runs(runs, max(final_k * 2, final_k))
+        # Headroom only for a reranker that will actually reorder. In rrf mode
+        # the reranker truncates in score order, which would discard exactly the
+        # span-allocated answers -- they are low-scoring by construction.
+        headroom = final_k * 2 if self.reranker.mode == "llm" else final_k
+        merged = merge_runs(runs, headroom, **fusion)
         evidence = self.reranker.rerank(
             merged.evidence, drug=drug, section=section, limit=final_k
         )
@@ -301,6 +311,26 @@ class ReportBuilder:
                         for item in result.evidence
                         if item.source_id
                     }
+                ),
+                # Breadth and starvation were both invisible in the old block: a
+                # report can score 405 evidence items while reading 203 chunks,
+                # 78% of them from four sources, and hand a writer 10 of 45.
+                "distinct_documents": len(
+                    {item.doc_id for result in results for item in result.evidence}
+                ),
+                "max_items_from_one_source": max(
+                    (
+                        count
+                        for result in results
+                        for count in Counter(
+                            item.source_id for item in result.evidence if item.source_id
+                        ).values()
+                    ),
+                    default=0,
+                ),
+                "evidence_reaching_a_writer": sum(
+                    len(result.written.evidence_ids) if result.written else 0
+                    for result in results
                 ),
                 "llm_calls": self.llm.call_count,
                 "embedding_api_calls": self.embedder.api_call_count if self.embedder else None,

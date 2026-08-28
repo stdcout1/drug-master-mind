@@ -143,27 +143,23 @@ def test_maximum_coverage_iterations_is_respected(config, embedder, workspace):
     assert len(result.coverage) == 2
 
 
-def test_writer_receives_only_the_evidence_the_organizer_assigned(config, embedder, workspace):
-    seed(workspace)
-    ingest(config, embedder)
+def _keep_only_the_first(prompt):
+    """An organizer that assigns one item and explicitly rejects the rest."""
+    labels = sorted(
+        {token.strip("[]") for token in prompt.split() if token.startswith("[E")},
+        key=lambda label: int(label[1:]),
+    )
+    return {
+        "subsections": [{"title": "Only This", "focus": "one thing", "evidence_ids": [labels[0]]}],
+        "excluded_evidence_ids": labels[1:],
+        "belongs_elsewhere": [],
+        "tensions": [],
+        "coverage_note": "",
+    }
 
-    def organize(prompt):
-        # Keep exactly one evidence item, and reject everything else explicitly
-        # so the orphan-rescue path does not add it back.
-        labels = sorted(
-            {token.strip("[]") for token in prompt.split() if token.startswith("[E")},
-            key=lambda label: int(label[1:]),
-        )
-        return {
-            "subsections": [{"title": "Only This", "focus": "one thing", "evidence_ids": [labels[0]]}],
-            "excluded_evidence_ids": labels[1:],
-            "belongs_elsewhere": [],
-            "tensions": [],
-            "coverage_note": "",
-        }
 
+def _build_with_organizer(config, embedder, organize):
     llm = build_llm(coverage_queries=[], subsections=organize)
-
     with open_retriever(config, embedder) as retriever:
         builder = make_builder(config, embedder, retriever, llm)
         result = builder.build_section(
@@ -174,14 +170,55 @@ def test_writer_receives_only_the_evidence_the_organizer_assigned(config, embedd
             already_covered=[],
             drug_context="",
         )
+    return result, llm
+
+
+def test_the_organizers_assignment_leads_the_writers_evidence(config, embedder, workspace):
+    seed(workspace)
+    ingest(config, embedder)
+    result, llm = _build_with_organizer(config, embedder, _keep_only_the_first)
 
     assert len(result.evidence) > 1, "the test is meaningless unless retrieval found several items"
-    writer_prompt = llm.text_prompts[-1]
+    assert result.written.evidence_ids[0] == "E1", "the assigned item comes first"
+    assert "[E1]" in llm.text_prompts[-1]
+
+
+def test_evidence_the_organizer_rejected_is_backfilled_rather_than_deleted(
+    config, embedder, workspace
+):
+    """The organizer decides structure, not what the section may know.
+
+    Left as a gatekeeper it starves the writer: on the real corpus one section
+    excluded 35 of its 45 items, among them the chunk carrying the compound's
+    active life, and then recorded in its own coverage note that no such figure
+    was in the evidence.
+    """
+    seed(workspace)
+    ingest(config, embedder)
+    result, llm = _build_with_organizer(config, embedder, _keep_only_the_first)
+
+    limit = int(config.get("generation.writer_evidence_limit"))
+    assert len(result.written.evidence_ids) == min(limit, len(result.evidence)), (
+        "backfill must top the writer up to the limit, not hand it one item"
+    )
+    assert "[E2]" in llm.text_prompts[-1]
+    # Backfill may only return items retrieval actually found.
+    labels = {item.label for item in result.evidence}
+    assert set(result.written.evidence_ids) <= labels
+    assert len(set(result.written.evidence_ids)) == len(result.written.evidence_ids)
+
+
+def test_backfill_can_be_switched_off(config, embedder, workspace):
+    seed(workspace)
+    ingest(config, embedder)
+    config.data["generation"]["writer_backfill"] = False
+    result, llm = _build_with_organizer(config, embedder, _keep_only_the_first)
+
+    assert len(result.evidence) > 1
     assert result.written.evidence_ids == ["E1"]
-    assert "[E1]" in writer_prompt
-    assert "[E2]" not in writer_prompt, "the writer must not see evidence the organizer excluded"
+    assert "[E2]" not in llm.text_prompts[-1]
     dropped = result.evidence[1].text[:40]
-    assert dropped not in writer_prompt
+    assert dropped not in llm.text_prompts[-1]
 
 
 def test_writer_never_sees_the_retrieval_plan_or_coverage_output(config, embedder, workspace):

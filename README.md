@@ -331,12 +331,32 @@ about IGF-1 in the middle of a video about something else. So:
   A third channel matches compound names and aliases directly, phrase-level:
   every word of a name must be present in a passage for it to count as naming
   that compound.
-- **Union and fuse, not truncate.** Results across all queries and channels are
-  combined with reciprocal rank fusion, so a passage found by five queries
-  outranks one found by a single query at rank 1.
+- **Union and fuse, not truncate.** Reciprocal rank fusion combines the channels
+  *within* a query, which is the case RRF is designed for.
+- **Budget allocated across the questions, not summed over them.** Combining the
+  queries is a separate decision. Summing each document's fusion score over
+  every query — the obvious choice, and the original one — measures how
+  generally a passage is about the compound, not how well it answers anything:
+  a passage at rank 10 for forty queries scores thirty times a passage at rank 1
+  for one. A trenbolone report built that way filled 405 evidence slots from 203
+  chunks of a 14,804-chunk corpus, took 78% of its evidence from four sources,
+  and never surfaced the one page on the compound's respiratory effects even
+  after its own coverage pass asked for exactly that. So most of the budget
+  (`retrieval.span_reserve`) is now allocated by round-robin over the queries —
+  each one contributes its best passage nobody has taken — and the remainder by
+  summed score, which keeps the material several queries agree on. Queries are
+  served in ascending order of their best candidate's summed score, so the slots
+  go to the questions the score-ordered remainder would not have answered.
+  `retrieval.max_items_per_source` stops one long source filling a section, and
+  relaxes rather than under-fill when a compound has little coverage.
+  `retrieval.fusion_mode: sum` restores the old behaviour for comparison.
 - **A coverage pass.** A second model looks at what came back and names what is
   missing, returning more queries rather than answers. Iterations are capped by
-  `retrieval.max_coverage_iterations`.
+  `retrieval.max_coverage_iterations`. Each pass keeps a candidate pool wider
+  than the final set (`retrieval.candidate_pool_multiplier`) and the passes are
+  merged and allocated together; merging only what each pass had already
+  selected meant a follow-up query, with no accumulated score behind it, could
+  never place anything.
 - **Five separate jobs, five separate calls.** Planning, coverage, reranking,
   organizing, and writing are distinct model calls with distinct prompts. No
   single call does more than one of them.
@@ -347,6 +367,14 @@ about IGF-1 in the middle of a video about something else. So:
   section actually used is down-weighted — not excluded — by
   `retrieval.reused_evidence_penalty`, and the organizer is told which
   subsections earlier sections already wrote.
+- **The organizer structures, it does not gatekeep.** It returns subsections,
+  an evidence assignment, and a list of items it considers off-topic. That last
+  list is advice: the writer's evidence is topped back up to
+  `generation.writer_evidence_limit` from what the organizer left out
+  (`generation.writer_backfill`). Without it the organizer quietly halves the
+  corpus — in one run it handed the pharmacokinetics section 10 of 45 items,
+  having excluded the passage carrying the compound's active life, and then
+  recorded in its own coverage note that no such figure was in the evidence.
 
 ### PED.md is context, not evidence
 
@@ -374,7 +402,15 @@ debug/metformin/mechanism/
 
 When a report omits something it should have contained, these answer which
 stage lost it: the planner never searched, retrieval never found, coverage never
-noticed, the organizer discarded, or the writer omitted.
+noticed, the organizer discarded, or the writer omitted. `retrieval_results.json`
+carries a `query_rankings` map — the top documents each individual query ranked —
+which is what makes "retrieval found it but selection dropped it" distinguishable
+from "retrieval never found it".
+
+The report stats block reports `distinct_documents`, `max_items_from_one_source`
+and `evidence_reaching_a_writer` alongside the evidence count, because a report
+can score 405 evidence items while reading 203 chunks and handing a writer 10 of
+45 — and every one of those numbers looked healthy from the outside.
 
 ### Configuration
 
