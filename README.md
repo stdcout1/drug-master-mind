@@ -145,22 +145,66 @@ changed `chunk_size` or embedding model invalidates everything. Adding one
 transcript costs one transcript.
 
 Atomic fact extraction is a second, much slower pass — it calls a local model
-once per chunk. It is cached per chunk and resumable, so run it incrementally:
+once per chunk — and it is **opt-in per run**:
 
 ```powershell
 python rag_pipeline.py ingest --facts --limit 25
 ```
 
+`--limit` caps how many sources a run does work on, skipping ones already
+current, so repeating that command walks forward through the corpus 25 sources
+at a time.
+
 Budget for it. On an RTX 4070 with `qwen3.5:4b`, extraction runs about 6 seconds
-per chunk and yields roughly 11 facts per chunk, so the current 12,453-chunk
-corpus is on the order of a day of wall time. Interrupting is safe: chunk-keyed
-caching means a rerun resumes where it stopped. A smaller model, or raising
-`OLLAMA_NUM_PARALLEL` and issuing concurrent requests, trades quality or memory
-for speed.
+per chunk and yields roughly 11 facts per chunk, so the current 14,804-chunk
+corpus is on the order of a day of wall time. `--facts` prints that estimate
+before it starts. Interrupting is safe: chunk-keyed caching means a rerun
+resumes where it stopped. A smaller model trades quality for speed; note that
+`extract_many` is a sequential loop, so raising `OLLAMA_NUM_PARALLEL` alone does
+nothing without also issuing the requests concurrently.
 
 Reports work with or without facts. When facts exist they are retrieved
 alongside chunks and each one carries the chunk ID, timestamps, and original
 spoken text it came from.
+
+### Adding more transcripts
+
+Transcribe them and re-ingest. There is no separate "add" command:
+
+```powershell
+python pipeline.py --device cuda --compute-type float16 --batch-size 8 `
+  --language en "<video or playlist URL>"
+python rag_pipeline.py ingest
+```
+
+`ingest` globs `transcripts/*.json`, hashes each file, and compares against the
+manifest: a new file is indexed, an unchanged one is skipped, an edited one is
+reindexed with its stale chunks removed first. Re-run it as often as you like.
+
+**It is cheap, and it should stay cheap.** A no-op ingest over the current
+854-source corpus takes about 12 seconds; only genuinely new chunks are
+embedded, and everything already indexed is served from the embedding cache. If
+an ingest ever runs for hours, something is wrong — almost certainly that fact
+extraction got switched on. Walking and re-chunking the entire corpus accounts
+for under five seconds of that; it is not worth optimising.
+
+Two consequences worth knowing before a large addition:
+
+- **New transcripts get chunks, not facts.** Extraction is a separate opt-in
+  pass (above). Reports work either way.
+- **Adding a transcript invalidates every existing report.** `bulk` decides what
+  is current from a corpus fingerprint that includes the full source list, so
+  one new transcript makes all of them stale and a rerun regenerates the lot.
+  That is deliberate — new evidence should un-skip compounds that were below the
+  floor and refresh reports that can now say more — but it means transcripts
+  should go in *before* a long bulk run, not during or after.
+
+If your transcripts do not come from `pipeline.py`, the loader needs one JSON
+object per file with `id` (becomes the source ID; falls back to the filename)
+and a non-empty `segments` list of `{id, start, end, text}`. Optionally `title`,
+`webpage_url`, `channel`, `upload_date`, and a `summary` block carrying `topics`
+and `drugs_mentioned`. A malformed file is reported and skipped rather than
+killing the run — check `errors` in the printed summary.
 
 ### Generate a report
 
@@ -418,9 +462,14 @@ command to continue from the saved audio, transcript, or summary chunks.
 
 ## Current limitations
 
-- Atomic fact extraction has been run over only a small slice of the corpus.
-  Reports currently retrieve chunks alone, which works but forgoes the
-  claim-level granularity facts provide.
+- Atomic fact extraction has been run over only three videos, yielding 1,502
+  facts. Those are retrieved alongside chunks and can make up a large share of a
+  section's evidence, but the other 327 transcripts contribute chunks only, so
+  claim-level granularity is available for a small and arbitrary slice of the
+  corpus. Those facts also predate the multi-source migration and the manifest
+  no longer marks their sources as extracted, so they carry the older provenance
+  shape until extraction is run again — at which point the chunk cache makes
+  redoing them free.
 - Entity linking leans on each transcript's `drugs_mentioned` summary field plus
   text matching. Those are unreviewed mention labels, so misspelled or ambiguous
   compound names still need aliases supplied by hand through `--alias` or a

@@ -52,6 +52,16 @@
 - Atomic fact extraction is expensive (hours for the full corpus) and cached per
   chunk. Keep it resumable: never invalidate the cache except through
   `facts.prompt_version`, and bump that whenever the extraction prompt changes.
+  Distinguish that from `FACT_PAYLOAD_VERSION`, which controls how a fact is
+  stored: bumping it rebuilds records from cache with no model calls, and it is
+  the right lever when the chunk payload changes shape.
+- Extraction must stay opt-in. `facts.enabled` defaults to false and
+  `ingest --facts` turns it on for one run, because a command whose job is
+  "add these transcripts" must never be able to start a day of GPU on its own.
+  A no-op ingest takes seconds; if it takes hours, extraction got switched on.
+- `--limit` caps the sources a run does work on, not the ones it walks past.
+  Counting files walked made repeated runs redo the same first N forever, which
+  silently broke incremental extraction.
 - Reports are written to `drafts/rag/`. Never write to `drafts/` directly: it
   holds hand-authored drafts, and the two routes must not be able to collide.
 - Bulk runs must stay resumable and must stay cheap to triage. The ledger is
