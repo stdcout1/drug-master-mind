@@ -80,3 +80,24 @@ extraction filter by source type (`ingest --facts --source-type wiki`), which
 skips chunks rather than dropping sources and leaves the manifest alone. Worth
 writing before spending the 20 hours, since it is the difference between 4 hours
 to the material that matters most and 17 hours of transcripts ahead of it.
+
+## Make the writer use the specific figures it is given
+
+**Status:** newly isolated, not investigated.
+
+Retrieval and selection now put the wiki monograph chunk carrying
+`Active life: 2-3 days` and `Anabolic/Androgenic ratio: 500/500` in front of the
+writer in 8 of 9 trenbolone sections, with the organizer assigning it in 5 of
+them. Whether the written prose uses those numbers varies between runs of the
+*same* configuration: one run wrote all four recovered facts, the next wrote
+none, at `generation.writer_temperature: 0.4`.
+
+This is the first genuinely writer-stage omission found in this investigation —
+everything earlier attributed to the writer turned out to be retrieval or the
+organizer. Worth looking at before more retrieval tuning, since retrieval is now
+delivering material the writer discards.
+
+Leads, cheapest first: lower `writer_temperature`; instruct the writer to
+prefer a specific figure over a paraphrase when the evidence carries one; check
+whether a 45-item evidence block at 900 chars each buries short header-block
+facts among long transcript passages.
