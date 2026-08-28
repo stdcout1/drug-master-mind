@@ -45,6 +45,10 @@ MANIFEST_VERSION = 4
 # 2: source_type and locator, added when ingestion became multi-source. Facts
 #    extracted before that carried both as empty strings.
 FACT_PAYLOAD_VERSION = 2
+
+# Measured on an RTX 4070 with qwen3.5:4b. Only used to warn about the size of a
+# run before it starts, so being off by a factor is harmless.
+SECONDS_PER_CHUNK_ESTIMATE = 6.0
 CHUNK_BM25_FILE = "chunks.bm25"
 FACT_BM25_FILE = "facts.bm25"
 
@@ -214,16 +218,26 @@ class Indexer:
             else None
         )
 
+        if extractor is not None:
+            self._announce_extraction(manifest, limit)
+
         sources: dict[str, dict[str, Any]] = {}
         all_chunks: list[Chunk] = []
         all_facts: list[Fact] = []
-        seen_paths = 0
+        # --limit caps the sources this run does *work* on, not the ones it walks
+        # past. Counting files walked made the limit stop at the same first N
+        # every time, so `--facts --limit 25` could never advance beyond the
+        # first 25 transcripts however often it was run.
+        worked = 0
+        budget_spent = False
 
         for loader in self.loaders(directory):
+            if budget_spent:
+                break
             for path, document, error in loader.iter_documents():
-                if limit is not None and seen_paths >= limit:
+                if limit is not None and worked >= limit:
+                    budget_spent = True
                     break
-                seen_paths += 1
                 self.stats.sources_seen += 1
                 if document is None:
                     self.stats.errors.append({"path": str(path), "error": error or "unknown"})
@@ -270,12 +284,14 @@ class Indexer:
                     "indexed_at": previous.get("indexed_at") if previous else None,
                 }
 
+                did_work = False
                 if chunks_current:
                     self.stats.sources_unchanged += 1
                 else:
                     self._index_chunks(document.source_id, chunks, replace=previous is not None)
                     record["indexed_at"] = datetime.now(UTC).isoformat()
                     self.stats.sources_indexed += 1
+                    did_work = True
 
                 if facts_current:
                     # Rebuilding a payload is bookkeeping, not extraction, so it
@@ -288,6 +304,7 @@ class Indexer:
                         self._index_facts(document.source_id, cached_facts, replace=True)
                         self.stats.facts_refreshed += len(cached_facts)
                 elif extractor is not None:
+                    did_work = True
                     facts = extractor.extract_many(chunks)
                     fact_cache.flush()
                     all_facts.extend(facts)
@@ -300,6 +317,7 @@ class Indexer:
                     )
 
                 sources[document.source_id] = record
+                worked += int(did_work)
                 if self.stats.sources_seen % 25 == 0:
                     self.log(
                         f"[ingest] {self.stats.sources_seen} sources, "
@@ -341,6 +359,30 @@ class Indexer:
         return self.stats
 
     # -- helpers ----------------------------------------------------------
+    def _announce_extraction(self, manifest: dict[str, Any], limit: int | None) -> None:
+        """Say what extraction is about to cost, before it starts costing it.
+
+        Extraction is one model call per chunk and runs into hours. A run that
+        long should not begin with a silent prompt and no output until the first
+        source finishes.
+        """
+        pending = [
+            record
+            for record in (manifest.get("sources") or {}).values()
+            if not record.get("facts_indexed")
+        ]
+        if limit is not None:
+            pending = pending[:limit]
+        chunks = sum(int(record.get("chunk_count", 0)) for record in pending)
+        if not chunks:
+            return
+        hours = chunks * SECONDS_PER_CHUNK_ESTIMATE / 3600
+        self.log(
+            f"[facts] extraction on: {len(pending)} sources, about {chunks} chunks, "
+            f"roughly {hours:.1f}h at one model call each. Cached chunks are skipped "
+            "and interrupting is safe -- a rerun resumes."
+        )
+
     def _cached_facts(self, cache: FactCache, chunks: list[Chunk]) -> list[Fact]:
         """Rebuild facts from the cache alone. Never calls a model."""
         facts: list[Fact] = []

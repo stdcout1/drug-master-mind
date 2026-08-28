@@ -122,6 +122,87 @@ def test_cache_is_invalidated_when_the_prompt_version_changes(config, embedder, 
     assert second_llm.call_count > 0
 
 
+def test_the_shipped_configuration_leaves_extraction_off():
+    """The default this pins cost a day of GPU when it was the other way round.
+
+    Extraction is one model call per chunk. With it enabled by default, an
+    ordinary `ingest` to add a transcript silently began a multi-hour run. The
+    test asserts the shipped files, not a fixture, because the fixture disables
+    facts anyway and so cannot notice the default flipping back.
+    """
+    from pathlib import Path
+
+    from dmm.config import DEFAULTS, load_config
+
+    assert DEFAULTS["facts"]["enabled"] is False
+    assert load_config(Path("config/pipeline.yaml")).get("facts.enabled") is False
+
+
+def test_extraction_runs_only_when_a_run_asks_for_it(config, embedder, workspace):
+    config.data["facts"]["enabled"] = False
+    config.data["facts"]["model"] = "test-model"
+    write_transcript(workspace / "transcripts", "v1", "Metformin talk", [COMPOUND_SENTENCE])
+
+    llm = fact_llm()
+    stats = ingest(config, embedder, llm=llm)
+    assert llm.call_count == 0, "an ordinary ingest must not extract"
+    assert stats.facts_total == 0
+
+    llm = fact_llm()
+    stats = ingest(config, embedder, llm=llm, extract_facts=True)
+    assert llm.call_count > 0, "--facts must still extract"
+    assert stats.facts_total == 3
+
+
+def test_limit_advances_across_runs_instead_of_redoing_the_same_sources(
+    config, embedder, workspace
+):
+    """The defect: --limit counted files walked, not sources worked on.
+
+    `--facts --limit 25` walked past the same first 25 transcripts every run and
+    stopped, so incremental extraction could never reach transcript 26 however
+    many times it was invoked.
+    """
+    enable_facts(config)
+    for index in range(6):
+        write_transcript(
+            workspace / "transcripts", f"v{index}", f"Talk {index}", [COMPOUND_SENTENCE]
+        )
+
+    extracted: set[str] = set()
+    for _ in range(3):
+        ingest(config, embedder, llm=fact_llm(), limit=2)
+        manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
+        extracted = {
+            source_id
+            for source_id, record in manifest["sources"].items()
+            if record.get("facts_indexed")
+        }
+
+    assert extracted == {f"v{i}" for i in range(6)}, (
+        f"three runs of limit=2 over six sources must finish them; got {sorted(extracted)}"
+    )
+
+
+def test_a_limited_run_does_not_forget_the_sources_it_skipped(config, embedder, workspace):
+    """A run that stops early must not conclude that the rest were deleted."""
+    config.data["facts"]["model"] = "test-model"
+    for index in range(4):
+        write_transcript(
+            workspace / "transcripts", f"v{index}", f"Talk {index}", [COMPOUND_SENTENCE]
+        )
+    ingest(config, embedder)  # index everything, no facts
+
+    # Now spend a budget of two on extraction. The other two are never reached.
+    stats = ingest(config, embedder, llm=fact_llm(), extract_facts=True, limit=2)
+    manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
+    assert len(manifest["sources"]) == 4, "an unvisited source must not be treated as deleted"
+    assert sum(
+        1 for record in manifest["sources"].values() if record.get("facts_indexed")
+    ) == 2
+    assert stats.facts_total == 6
+
+
 def test_a_stale_fact_payload_is_rebuilt_without_re_extraction(config, embedder, workspace):
     """A fact snapshots its chunk's provenance, so a chunk payload change strands it.
 

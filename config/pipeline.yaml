@@ -63,7 +63,12 @@ storage:
 facts:
   # Atomic fact extraction. Reports work with or without facts; when facts are
   # present they are retrieved alongside chunks and carry chunk provenance.
-  enabled: true
+  #
+  # Extraction is opt-in per run: `ingest --facts`. It costs one model call per
+  # chunk -- roughly a day over the current corpus -- and leaving it on by
+  # default meant an ordinary `ingest` to add a transcript silently started that
+  # run. Facts already extracted are indexed and retrieved regardless.
+  enabled: false
   model: qwen3.5:4b
   max_facts_per_chunk: 16
   num_predict: 2048

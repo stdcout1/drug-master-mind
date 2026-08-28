@@ -67,7 +67,11 @@ DEFAULTS: dict[str, Any] = {
         },
     },
     "facts": {
-        "enabled": True,
+        # Extraction is opt-in per run via `ingest --facts`. Left on by default
+        # it turned every ordinary ingest into a multi-hour model run, which is
+        # not a cost an "add these transcripts" command should be able to incur
+        # silently. Facts already indexed are retrieved either way.
+        "enabled": False,
         "model": "qwen3.5:4b",
         "max_facts_per_chunk": 16,
         "num_predict": 2048,
