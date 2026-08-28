@@ -140,9 +140,14 @@ bulk:
   abort_after_consecutive_failures: 5
   probe_top_k: 80
   # Measured excluding the compound's own catalog entry, which every compound
-  # trivially retrieves. The question is whether anything else discusses it.
+  # trivially retrieves, and excluding passages that do not name it, which dense
+  # search returns regardless. On the current corpus this passes 138 of 411
+  # compounds. Calibrated by generating at the boundary: green-tea-extract, at
+  # 11 items, produced a grounded report whose mechanism and hepatotoxicity
+  # warning both traced to real passages. Below 10 is untested.
   evidence_floor:
-    min_items: 12
+    min_items: 10
+    # Twelve passages from one long video is one source's opinion, not coverage.
     min_distinct_sources: 3
 
 debug:

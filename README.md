@@ -215,8 +215,20 @@ having land first.
 
 `--probe-only` writes `drafts/rag/bulk-probe.json` and generates nothing. That
 is what tuning the floor against the real corpus looks like; the triage pass
-over the full catalog takes about 45 minutes, the generation run takes tens of
+over the full catalog takes about 33 minutes, the generation run takes tens of
 hours.
+
+On the current corpus the floor passes **138 of 411 candidate compounds**, about
+21 hours of generation. It is calibrated, not guessed: `green-tea-extract` sits
+at 11 items, and generating it produced a grounded report whose COMT mechanism
+and hepatotoxicity warning both trace to real retrieved passages. Below 10 items
+is untested. The sensitivity is shallow either way — `min_items: 8` passes 158
+and `min_items: 15` passes 110 — so this is a dial, not a cliff.
+
+The ranking it produces is a decent sanity check on the corpus: `boldenone` 78,
+`halotestin` 78, `testosterone` 74, `tamoxifen` 72, `trenbolone` 66 at the top;
+`clenbuterol` at 20, carried almost entirely by the wiki, which is what the wiki
+was added for.
 
 **The run is resumable**, which matters at that length. The ledger at
 `drafts/rag/bulk-ledger.jsonl` is JSONL flushed after every compound, so a

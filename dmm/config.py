@@ -129,7 +129,7 @@ DEFAULTS: dict[str, Any] = {
         "debug": False,
         "abort_after_consecutive_failures": 5,
         "probe_top_k": 80,
-        "evidence_floor": {"min_items": 12, "min_distinct_sources": 3},
+        "evidence_floor": {"min_items": 10, "min_distinct_sources": 3},
     },
     "debug": {
         "save_intermediate_results": True,
