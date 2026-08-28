@@ -2,13 +2,51 @@
 
 These strings are the project's editorial policy. Retrieval decides what a
 section may say; this decides how it reads.
+
+``format_evidence`` is also where post-selection hydration happens. A chunk is
+indexed small because small chunks rank well, and the neighbouring source text
+stored beside it (``chunking.context_chars``) was, until now, carried through
+every stage and shown to nobody. That cost a real fact: the passage carrying
+trenbolone's hexahydrobenzocarbonate half-life sits directly beside the acetate
+and enanthate half-lives, in a subsection about half-lives across esters, and
+only the retrieved sentence was ever rendered. Rendering the stored context
+beside the passage costs no re-indexing and no second retrieval, because the
+text is already on the point.
 """
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
+from dmm.generation.grounding import KeyDetail, context_after, context_before, merged_context
 from dmm.retrieval.hybrid_retriever import Evidence
+
+# What the organizer decided about one evidence item. The distinction that
+# matters is between "not assigned" and "not useful": collapsing them into one
+# `excluded` list is what made the organizer's advice unreadable, since the
+# pipeline then had to hand back everything it rejected anyway.
+ASSIGNED = "assigned"
+RESERVE = "reserve"
+BELONGS_ELSEWHERE = "belongs_elsewhere"
+IRRELEVANT = "irrelevant"
+
+# Order a writer's evidence is filled in. Assigned material leads; genuinely
+# off-topic material still arrives, last, because an organizer that wrongly
+# rejects a passage must not be able to hide it.
+DISPOSITION_ORDER: tuple[str, ...] = (ASSIGNED, RESERVE, BELONGS_ELSEWHERE, IRRELEVANT)
+
+_DISPOSITION_TAG = {
+    ASSIGNED: "ASSIGNED",
+    RESERVE: "SUPPORTING",
+    BELONGS_ELSEWHERE: "ANOTHER SECTION'S MATERIAL",
+    IRRELEVANT: "LOW PRIORITY",
+}
+
+_DISPOSITION_LEGEND = """ASSIGNED is the material the structure above was built from. SUPPORTING is relevant \
+material the structure did not need; use it where it helps. ANOTHER SECTION'S MATERIAL belongs to a \
+different section of this document — draw on it only if it directly supports a subsection here, and \
+do not build a subsection out of it. LOW PRIORITY was judged off-topic; it is here so that judgement \
+can be wrong, not because it needs using."""
 
 # Given to every stage that sees PED.md. The distinction it draws is the single
 # most important guard in the pipeline: domain context expands what gets
@@ -42,6 +80,10 @@ that connection. Where it does not, describe the mechanism and stop.
 Prefer concrete explanation to generic clinical language. Use technical terminology where it earns \
 its place, and explain an unfamiliar mechanism the first time it appears.
 
+Where the evidence carries a specific figure — a value, a range, a unit, a ratio, a duration — write \
+the figure rather than a description of it. "A half-life of about eight days" says something; "a \
+long half-life" says almost nothing, and the reader cannot recover the first from the second.
+
 Do not moralize about performance-enhancing drug use. Do not assume that improving a conventional \
 health marker aligns with the reader's goals, or that the reader's goals are wrong.
 
@@ -73,9 +115,59 @@ schedule or a protocol.
 Do not mention this process. No references to evidence, passages, retrieval, transcripts, sources, \
 corpora, prompts, or what you were given. Write as though you simply know the subject."""
 
+# Sits above the evidence block, not inside it. The failure this addresses is
+# not that the writer lacked a figure — it had the figure, in one of forty-five
+# equally weighted lines — but that nothing told it which of the several hundred
+# numbers in that block the section would be wrong without.
+KEY_DETAIL_INSTRUCTIONS = """FACTUAL DETAILS THIS SECTION MUST CONTAIN
+
+Each of these was selected because losing it would damage the section. Work each one into the prose \
+naturally — you choose the wording and the placement, not whether to include it.
+
+Keep the specific value, range, unit, ratio, name, or distinction as given. "2-3 days" does not \
+become "a short active life". Do not add precision the detail does not carry, do not turn a \
+source-specific observation into a universal fact, and keep whatever hedging and attribution the \
+detail carries.
+
+The quoted text under each detail is the source wording it came from. It is there so you write the \
+same fact, not so you quote it.
+
+These are a floor, not a ceiling. Everything else in the evidence block remains available, and \
+nothing there is required."""
+
+
+def _clip(text: str, limit: int) -> str:
+    text = text.strip()
+    if limit <= 0 or not text:
+        return ""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def format_key_details(planned: Sequence[tuple[str, Sequence[KeyDetail]]]) -> str:
+    """Render the organizer's content commitments, grouped by subsection."""
+    blocks: list[str] = []
+    for title, details in planned:
+        if not details:
+            continue
+        lines = [f"### {title}" if title else "### (this section)"]
+        for detail in details:
+            lines.append(f"- {detail.detail}")
+            for span in detail.spans:
+                lines.append(f'    source wording: "{span.text}"')
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
 
 def format_evidence(
-    evidence: Sequence[Evidence], *, excerpt_chars: int, include_provenance: bool = False
+    evidence: Sequence[Evidence],
+    *,
+    excerpt_chars: int,
+    dispositions: Mapping[str, str] | None = None,
+    context_chars: int = 0,
+    context_budget: int = 0,
+    include_provenance: bool = False,
 ) -> str:
     """Render evidence for a generation prompt.
 
@@ -83,23 +175,85 @@ def format_evidence(
     public document does not cite speakers, and exposing IDs invites the model to
     write them into prose. Provenance is preserved in the dossier and debug
     artifacts instead.
+
+    ``context_chars`` hydrates each chunk with the neighbouring source text
+    already stored on its point. ``context_budget`` caps the total across the
+    block and is spent in the order items arrive, so the assigned material at
+    the front keeps its context and a long tail gives it up rather than the
+    prompt overflowing. Facts are never hydrated: a fact is already one
+    statement, and its stored context is the parent chunk's, not its own.
     """
     if not evidence:
         return "(no evidence retrieved)"
+    remaining = context_budget if context_budget > 0 else None
     lines: list[str] = []
+    if dispositions:
+        lines.append(_DISPOSITION_LEGEND)
+        lines.append("")
     for item in evidence:
-        text = item.text
-        if len(text) > excerpt_chars:
-            text = text[: excerpt_chars - 1].rstrip() + "…"
-        parts = [f"[{item.label}]"]
+        text = _clip(item.text, excerpt_chars)
+        head = f"[{item.label}]"
+        tag = _DISPOSITION_TAG.get(str((dispositions or {}).get(item.label, "")))
+        if tag:
+            head = f"{head} {tag}"
         category = item.payload.get("category")
         if item.kind == "fact" and category:
-            parts.append(f"({category})")
-        parts.append(text)
+            head = f"{head} ({category})"
         qualifier = item.payload.get("qualifier")
-        if qualifier:
-            parts.append(f"— stated with the qualification: {qualifier}")
+        suffix = f" — stated with the qualification: {qualifier}" if qualifier else ""
         if include_provenance:
-            parts.append(f"[source {item.payload.get('locator') or item.source_id}]")
-        lines.append(" ".join(parts))
+            suffix += f" [source {item.payload.get('locator') or item.source_id}]"
+
+        before = after = joined = ""
+        if context_chars > 0 and item.kind != "fact":
+            allowance = context_chars if remaining is None else min(context_chars, remaining)
+            before = _clip(context_before(item), allowance)
+            allowance = context_chars if remaining is None else min(context_chars, remaining - len(before))
+            after = _clip(context_after(item), allowance)
+            if not before and not after:
+                # An evidence record saved before the two halves were carried
+                # separately still holds them merged. Replaying an old
+                # `final_evidence.json` should not silently lose its context.
+                joined = _clip(merged_context(item), allowance)
+            if remaining is not None:
+                remaining = max(0, remaining - len(before) - len(after) - len(joined))
+
+        if not (before or after or joined):
+            lines.append(f"{head} {text}{suffix}")
+            continue
+        block = [head]
+        if before:
+            block.append(f"  NEARBY CONTEXT BEFORE: {before}")
+        block.append(f"  RETRIEVED PASSAGE: {text}{suffix}")
+        if after:
+            block.append(f"  NEARBY CONTEXT AFTER: {after}")
+        if joined:
+            block.append(f"  NEARBY CONTEXT: {joined}")
+        lines.append("\n".join(block))
     return "\n".join(lines)
+
+
+def hydration_summary(
+    evidence: Sequence[Evidence], dispositions: Mapping[str, str] | None = None
+) -> list[dict[str, Any]]:
+    """What each item contributed to a rendered block, for the debug artifacts.
+
+    Enough to answer "what did the writer actually see for E13" without storing
+    a second copy of forty-five passages that ``final_evidence.json`` already
+    holds in full.
+    """
+    return [
+        {
+            "evidence_id": item.label,
+            "kind": item.kind,
+            "doc_id": item.doc_id,
+            "chunk_id": item.payload.get("chunk_id"),
+            "source_id": item.source_id,
+            "locator": item.payload.get("locator", ""),
+            "disposition": (dispositions or {}).get(item.label, ""),
+            "text_chars": len(item.text),
+            "context_before_chars": len(context_before(item)),
+            "context_after_chars": len(context_after(item)),
+        }
+        for item in evidence
+    ]

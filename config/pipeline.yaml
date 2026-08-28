@@ -144,20 +144,81 @@ generation:
   planner_temperature: 0.3
   coverage_temperature: 0.3
   organizer_temperature: 0.2
-  writer_temperature: 0.4
+  # The writer is the only stage whose output varies between runs of an
+  # identical configuration, so it runs at zero: a figure that fails to reach
+  # the prose should fail the same way twice and be attributable. This is
+  # reproducibility, not the fix -- the claim plan below has to hold anyway.
+  writer_temperature: 0.0
+  # An integer here makes a rerun byte-identical. Null lets Ollama choose.
+  writer_seed: null
   planner_num_predict: 1200
   coverage_num_predict: 1000
-  organizer_num_predict: 2000
+  # The outline carries grounded details with verbatim spans now, several
+  # hundred more tokens of JSON than before. At 2000 a full section truncated
+  # mid-object and the whole outline degraded to one untitled block.
+  organizer_num_predict: 4000
   writer_num_predict: 2600
   # Evidence items handed to the organizer and writer for one section. Equal, so
   # nothing is cut by the difference between two limits.
   organizer_evidence_limit: 45
   writer_evidence_limit: 45
-  # The organizer's excluded_evidence_ids are advice about structure, not a
-  # deletion. Backfill tops the writer's evidence back up to the limit.
+  # The organizer sorts what it did not assign into reserve, belongs-elsewhere,
+  # and irrelevant, rather than one undifferentiated exclusion list. Those are
+  # advice about structure, not a deletion: backfill tops the writer's evidence
+  # back up to the limit, in that order, and the disposition becomes a label on
+  # the item rather than a gate in front of it.
   writer_backfill: true
+  # Which dispositions backfill may draw on, in order. All three by default. The
+  # organizer once put the chunk carrying the compound's active life in its
+  # exclusions and then wrote a coverage note saying no such figure existed;
+  # narrowing this to [reserve] restores its ability to do that, so narrow it
+  # only to measure the difference.
+  backfill_dispositions: [reserve, belongs_elsewhere, irrelevant]
   # Characters of each evidence item shown to the writer.
   evidence_excerpt_chars: 900
+  # Post-selection hydration: how much of the source text stored either side of
+  # a chunk (`chunking.context_chars`) is rendered with it. Small chunks rank
+  # well and read badly, and the fix is not a bigger chunk -- it is showing the
+  # neighbourhood once a chunk has already survived selection. The passage
+  # carrying trenbolone's hexahydrobenzocarbonate half-life sits directly beside
+  # the acetate and enanthate half-lives, in a subsection about half-lives
+  # across esters, and until now only the retrieved sentence was ever rendered.
+  #
+  # Budgets are total characters per block, spent in render order, so assigned
+  # material keeps its context and the tail gives it up rather than the prompt
+  # running past llm.context_window. The organizer's is tighter because it sees
+  # every item at once and the writer sees them ranked.
+  hydration:
+    organizer_context_chars: 250
+    organizer_context_budget: 14000
+    writer_context_chars: 400
+    writer_context_budget: 16000
+  # Grounded factual commitments. The organizer names the details a section
+  # would be wrong without and quotes the evidence that says them; the quotes
+  # are checked before the writer ever sees them.
+  claims:
+    max_per_subsection: 4
+    # Share of a detail's wording that must come from the evidence it cites,
+    # compared after light stemming so "aromatization" and "aromatize" are one
+    # word. This is the precision backstop behind span matching and numeric
+    # agreement: a detail citing a passage about accumulation cannot be phrased
+    # as "reaches steady state over a cycle", because the corpus contains
+    # neither "steady" nor "state" and it scores 12%.
+    #
+    # Set from the measured gap, not by taste. Three real paraphrases on the
+    # same section scored 31%, 44% and 56%, and a threshold of 0.5 threw all
+    # three away -- a paraphrase uses different words, which is what makes it a
+    # paraphrase. Rejections are recorded in outline.json rather than swallowed,
+    # so raising this is a visible trade rather than a silent one.
+    min_term_overlap: 0.25
+  # When a promoted detail does not survive into the prose, revise the section
+  # rather than regenerate it: one call, given the prose it already wrote and
+  # the details it dropped. Fires only on a miss, so a clean section costs
+  # nothing. Turn it off once measurement shows it never fires.
+  claim_repair:
+    enabled: true
+    max_attempts: 1
+    num_predict: 2600
 
 report:
   sections_file: config/report_sections.yaml

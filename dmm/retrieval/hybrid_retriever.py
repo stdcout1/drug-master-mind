@@ -102,6 +102,12 @@ class Evidence:
             "locator": payload.get("locator", ""),
             "chunk_id": payload.get("chunk_id"),
             "source_text": payload.get("source_text") or payload.get("text"),
+            # Both halves and the merged view. The merged one is what the
+            # dossier has always carried; the halves are what a downstream stage
+            # needs to render a chunk with the source text on either side of it,
+            # and what makes this record enough to replay generation from.
+            "context_before": payload.get("context_before", ""),
+            "context_after": payload.get("context_after", ""),
             "context": payload.get("context")
             or " ".join(
                 part
@@ -124,6 +130,36 @@ class Evidence:
         record["channels"] = self.channels
         record["score"] = round(self.score, 6)
         return record
+
+    @classmethod
+    def from_provenance(cls, record: dict[str, Any]) -> "Evidence":
+        """Rebuild an item from a saved ``provenance()`` record.
+
+        This is what makes a frozen replay possible: organizing and writing can
+        be re-run over the exact evidence set a previous run selected, so a
+        change to either stage is measured against a fixed input rather than
+        against retrieval's own variation. Everything except the fields
+        ``provenance()`` promotes to the top level goes back into the payload,
+        so locators, timestamps and hashes survive the round trip.
+        """
+        payload = {
+            key: value
+            for key, value in record.items()
+            if key not in {"evidence_id", "kind", "doc_id", "text", "matched_queries",
+                           "channels", "score"}
+        }
+        payload.setdefault("text", record.get("source_text") or record.get("text", ""))
+        item = cls(
+            doc_id=str(record.get("doc_id", "")),
+            kind=str(record.get("kind", "chunk")),
+            text=str(record.get("text", "")),
+            score=float(record.get("score", 0.0) or 0.0),
+            matched_queries=list(record.get("matched_queries") or []),
+            channels=list(record.get("channels") or []),
+            payload=payload,
+        )
+        item.label = str(record.get("evidence_id", ""))
+        return item
 
     def digest(self, limit: int = 220) -> str:
         text = self.text if len(self.text) <= limit else self.text[: limit - 1].rstrip() + "…"

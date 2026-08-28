@@ -18,12 +18,75 @@ class ModelError(RuntimeError):
     """A local model failed to produce usable output."""
 
 
-def extract_json_object(content: str) -> dict[str, Any] | None:
+def salvage_json_object(content: str) -> dict[str, Any] | None:
+    """Recover the complete prefix of a JSON object that was cut off mid-write.
+
+    A response that hits ``num_predict`` stops mid-token, and a truncated object
+    is not an object: strict parsing returns nothing at all. That is a bad trade
+    for this pipeline, where the last thing an organizer writes is its fourth
+    subsection and the first thing is its first. Losing the tail costs one
+    subsection; losing the object costs the outline, and the section is then
+    written as a single untitled block.
+
+    So the prefix is closed off at the last point where the structure was
+    consistent -- after a completed nested value, or before the comma that was
+    going to introduce the next one -- and the open brackets are closed.
+    """
+    start = content.find("{")
+    if start < 0:
+        return None
+    stack: list[str] = []
+    in_string = escaped = False
+    safe: tuple[int, tuple[str, ...]] | None = None
+    for index in range(start, len(content)):
+        character = content[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character in "{[":
+            stack.append("}" if character == "{" else "]")
+        elif character in "}]":
+            if not stack or stack[-1] != character:
+                return None
+            stack.pop()
+            if not stack:
+                # The object was complete after all; strict parsing had it.
+                return None
+            safe = (index + 1, tuple(stack))
+        elif character == "," and stack:
+            safe = (index, tuple(stack))
+    if safe is None:
+        return None
+    cut, open_brackets = safe
+    try:
+        value = json.loads(content[start:cut] + "".join(reversed(open_brackets)))
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def extract_json_object(content: str, *, salvage: bool = False) -> dict[str, Any] | None:
     """Return the first complete JSON object in ``content``.
 
     Small local models routinely wrap JSON in prose or a code fence even when
     asked not to, so a strict ``json.loads`` of the whole response throws away
     otherwise valid answers.
+
+    Scanning inward has a failure mode of its own once responses get long
+    enough to truncate. A cut-off outline does not decode, but its first
+    subsection does, so this happily returned one subsection object as if it
+    were the whole answer -- an outline with no `subsections` key, which reads
+    downstream as "the organizer produced nothing" and writes the section as a
+    single untitled block. With ``salvage`` set, a candidate that fails to
+    decode is repaired in place before the scan moves inward, so an outer object
+    that lost its tail still beats a complete fragment from inside it.
     """
     decoder = json.JSONDecoder()
     for index, character in enumerate(content):
@@ -32,10 +95,46 @@ def extract_json_object(content: str) -> dict[str, Any] | None:
         try:
             value, _ = decoder.raw_decode(content[index:])
         except json.JSONDecodeError:
+            if salvage:
+                repaired = salvage_json_object(content[index:])
+                if repaired is not None:
+                    return repaired
             continue
         if isinstance(value, dict):
             return value
     return None
+
+
+def _answers(value: dict[str, Any], schema: dict[str, Any]) -> bool:
+    """Does this object carry the keys the schema asked for?
+
+    Used to tell a real answer from a fragment scanned out of the middle of a
+    truncated one. A fragment satisfies ``isinstance(value, dict)`` and nothing
+    else, and passing it on is how a subsection object once stood in for a whole
+    outline.
+    """
+    required = [key for key in (schema.get("required") or []) if isinstance(key, str)]
+    return not required or any(key in value for key in required)
+
+
+def _options(
+    temperature: float, num_ctx: int, num_predict: int, seed: int | None
+) -> dict[str, Any]:
+    """Ollama sampling options.
+
+    ``seed`` is omitted rather than passed as null when unset, because Ollama
+    reads its presence as a request for deterministic sampling. Setting it makes
+    a run reproducible, which is what turns "the writer dropped a figure" from
+    an anecdote into something that can be re-observed.
+    """
+    options: dict[str, Any] = {
+        "temperature": temperature,
+        "num_ctx": num_ctx,
+        "num_predict": num_predict,
+    }
+    if seed is not None:
+        options["seed"] = int(seed)
+    return options
 
 
 class LocalLLM:
@@ -57,6 +156,9 @@ class LocalLLM:
         self._client = Client(host=host, timeout=request_timeout)
         self._supports_think: dict[str, bool] = {}
         self.call_count = 0
+        # Responses recovered from a truncated object. Nonzero means num_predict
+        # is too tight for the role, and an outline lost its tail.
+        self.salvaged_json_count = 0
 
     @classmethod
     def from_config(cls, config) -> "LocalLLM":
@@ -118,13 +220,10 @@ class LocalLLM:
         temperature: float = 0.2,
         num_predict: int = 1024,
         num_ctx: int | None = None,
+        seed: int | None = None,
     ) -> str:
         """Free-text generation."""
-        options = {
-            "temperature": temperature,
-            "num_ctx": num_ctx or self.context_window,
-            "num_predict": num_predict,
-        }
+        options = _options(temperature, num_ctx or self.context_window, num_predict, seed)
         last: Exception | None = None
         for attempt in range(1, self.attempts + 1):
             try:
@@ -148,6 +247,7 @@ class LocalLLM:
         temperature: float = 0.2,
         num_predict: int = 1024,
         num_ctx: int | None = None,
+        seed: int | None = None,
         default: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """JSON generation constrained by ``schema``.
@@ -157,16 +257,23 @@ class LocalLLM:
         of aborting a whole report. Callers that cannot proceed without a result
         pass ``default=None``.
         """
-        options = {
-            "temperature": temperature,
-            "num_ctx": num_ctx or self.context_window,
-            "num_predict": num_predict,
-        }
+        options = _options(temperature, num_ctx or self.context_window, num_predict, seed)
         last: Exception | None = None
         for attempt in range(1, self.attempts + 1):
             try:
                 text = self._chat(model, prompt, system=system, options=options, response_format=schema)
                 parsed = extract_json_object(text)
+                if parsed is not None and _answers(parsed, schema):
+                    return parsed
+                # A response that neither decoded nor carried the keys the schema
+                # asked for has most likely been cut off. Repairing it is better
+                # than the empty default, but a fresh attempt that fits is better
+                # than either, so this waits until the retries are spent.
+                if attempt == self.attempts:
+                    repaired = extract_json_object(text, salvage=True)
+                    if repaired is not None and repaired is not parsed:
+                        self.salvaged_json_count += 1
+                        return repaired
                 if parsed is not None:
                     return parsed
                 last = ModelError(f"no JSON object in response: {text[:200]!r}")

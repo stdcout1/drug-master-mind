@@ -4,6 +4,13 @@ The writer's inputs are deliberately narrow: the outline for this section, the
 evidence the organizer assigned to it, the titles of the other sections so it can
 cross-reference instead of repeating, and the audience context. It does not see
 the corpus, the retrieval plan, or the other sections' prose.
+
+Its evidence arrives at two levels of salience. The organizer's grounded key
+details come first, as a short explicit list of facts the section has committed
+to. The full evidence block follows, still topped up to the configured limit
+from everything retrieval found. The first is small and mandatory; the second is
+broad and optional, and it stays broad because an organizer that can quietly
+narrow it is an organizer that can hide the answer.
 """
 
 from __future__ import annotations
@@ -15,10 +22,15 @@ from typing import Any, Sequence
 from dmm.config import SectionSpec
 from dmm.generation.organizer import Outline
 from dmm.generation.prompts import (
+    ASSIGNED,
+    DISPOSITION_ORDER,
+    KEY_DETAIL_INSTRUCTIONS,
     PED_CONTEXT_GUARD,
+    RESERVE,
     WRITER_INSTRUCTIONS,
     WRITER_SYSTEM,
     format_evidence,
+    format_key_details,
 )
 from dmm.models.ollama_client import LocalLLM, ModelError
 from dmm.retrieval.hybrid_retriever import Evidence
@@ -33,7 +45,7 @@ WHAT THIS SECTION IS FOR:
 STRUCTURE TO FOLLOW (write these subsections, in this order, using `###` headings):
 {outline}
 
-{tensions}THE OTHER SECTIONS OF THIS DOCUMENT (do not write their content here; refer to them by name \
+{key_details}{tensions}THE OTHER SECTIONS OF THIS DOCUMENT (do not write their content here; refer to them by name \
 when a reader needs to be pointed there):
 {other_sections}
 
@@ -51,6 +63,10 @@ EVIDENCE
 
 Everything factual you write must come from the evidence below. Where the evidence is thin for a \
 subsection, write less. Where it is absent, do not write the subsection at all.
+
+Some items are shown with NEARBY CONTEXT BEFORE and NEARBY CONTEXT AFTER. That is the source text \
+immediately around the retrieved passage, from the same document, and you may use it exactly as you \
+would the passage itself.
 
 {ped_guard}
 
@@ -79,6 +95,11 @@ class WrittenSection:
     model: str = ""
     word_count: int = 0
     problem: str | None = None
+    # What the writer was actually handed, in the order it was handed. Kept so a
+    # missing fact can be traced to the stage that lost it without re-running.
+    evidence: list[Evidence] = field(default_factory=list, repr=False)
+    dispositions: dict[str, str] = field(default_factory=dict, repr=False)
+    evidence_block: str = field(default="", repr=False)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -121,11 +142,58 @@ def clean_section_markdown(text: str, heading: str, *, strip_markers: bool) -> s
     return body.strip()
 
 
+def select_writer_evidence(
+    evidence: Sequence[Evidence], outline: Outline, *, limit: int, backfill: Sequence[str]
+) -> tuple[list[Evidence], dict[str, str]]:
+    """The writer's evidence, assigned material first, then backfill by disposition.
+
+    The organizer decides structure, not what the section is allowed to know.
+    Left as a gatekeeper it starves the writer -- one trenbolone run handed the
+    pharmacokinetics section 10 of 45 items, having excluded the chunk that
+    carried the active-life figure, and then recorded in its own coverage note
+    that no such figure was available. So its dispositions set the order and the
+    label the writer sees, not the membership: `reserve` comes back first,
+    `irrelevant` last, and both come back.
+    """
+    by_label = {item.label: item for item in evidence}
+    assigned = set(outline.used_evidence_ids())
+    # Assignment wins over whatever the organizer filed an item under, and an
+    # item it never mentioned is held in reserve rather than treated as rejected.
+    dispositions = {
+        item.label: (
+            ASSIGNED
+            if item.label in assigned
+            else outline.evidence_dispositions.get(item.label, RESERVE)
+        )
+        for item in evidence
+    }
+
+    selected_labels = outline.used_evidence_ids() or [item.label for item in evidence]
+    selected = [by_label[label] for label in selected_labels if label in by_label][:limit]
+    placed = {item.label for item in selected}
+
+    eligible = [name for name in DISPOSITION_ORDER if name in set(backfill)]
+    for disposition in eligible:
+        for item in evidence:
+            if len(selected) >= limit:
+                break
+            if item.label in placed or dispositions.get(item.label) != disposition:
+                continue
+            selected.append(item)
+            placed.add(item.label)
+    return selected, {item.label: dispositions[item.label] for item in selected}
+
+
 class SectionWriter:
     def __init__(self, llm: LocalLLM, config) -> None:
         self.llm = llm
         self.config = config
         self.model = str(config.get("generation.writer_model"))
+
+    @property
+    def seed(self) -> int | None:
+        value = self.config.get("generation.writer_seed")
+        return None if value is None else int(value)
 
     def write(
         self,
@@ -138,32 +206,15 @@ class SectionWriter:
         already_covered: Sequence[str],
         ped_context: str,
     ) -> WrittenSection:
-        by_label = {item.label: item for item in evidence}
-        selected_labels = outline.used_evidence_ids() or [item.label for item in evidence]
         limit = int(self.config.get("generation.writer_evidence_limit", 45))
-        selected = [by_label[label] for label in selected_labels if label in by_label][:limit]
-
-        if self.config.get("generation.writer_backfill", True) and len(selected) < limit:
-            # The organizer decides structure, not what the section is allowed to
-            # know. Left as a gatekeeper it starves the writer -- one trenbolone
-            # run handed the pharmacokinetics section 10 of 45 items, having
-            # excluded the chunk that carried the active-life figure, and then
-            # recorded in its own coverage note that no such figure was
-            # available. Its exclusions stay advisory: items it neither placed
-            # nor rejected come back first, then the ones it rejected, both in
-            # retrieval order.
-            placed = {item.label for item in selected}
-            rejected = set(outline.excluded_evidence_ids)
-            for pass_over_rejects in (False, True):
-                for item in evidence:
-                    if len(selected) >= limit:
-                        break
-                    if item.label in placed:
-                        continue
-                    if (item.label in rejected) is not pass_over_rejects:
-                        continue
-                    selected.append(item)
-                    placed.add(item.label)
+        backfill = (
+            list(self.config.get("generation.backfill_dispositions") or DISPOSITION_ORDER)
+            if self.config.get("generation.writer_backfill", True)
+            else []
+        )
+        selected, dispositions = select_writer_evidence(
+            evidence, outline, limit=limit, backfill=backfill
+        )
 
         if not selected:
             return WrittenSection(
@@ -179,6 +230,11 @@ class SectionWriter:
             for subsection in outline.subsections
             if subsection.title
         ) or "(no subsections; write continuous prose covering the objective)"
+
+        planned = outline.planned_details()
+        key_details = ""
+        if planned:
+            key_details = KEY_DETAIL_INSTRUCTIONS + "\n\n" + format_key_details(planned) + "\n\n"
 
         tensions = ""
         if outline.tensions:
@@ -196,21 +252,28 @@ class SectionWriter:
                 + "\n\n"
             )
 
+        evidence_block = format_evidence(
+            selected,
+            excerpt_chars=int(self.config.get("generation.evidence_excerpt_chars", 900)),
+            dispositions=dispositions,
+            context_chars=int(self.config.get("generation.hydration.writer_context_chars", 400)),
+            context_budget=int(
+                self.config.get("generation.hydration.writer_context_budget", 16000)
+            ),
+        )
         prompt = WRITER_PROMPT.format(
             drug=drug,
             heading=section.heading,
             objective=section.objective,
             outline=outline_text,
+            key_details=key_details,
             tensions=tensions,
             other_sections="\n".join(f"- {title}" for title in other_sections) or "(none)",
             already_covered=covered,
             instructions=WRITER_INSTRUCTIONS,
             ped_guard=PED_CONTEXT_GUARD,
             ped_context=ped_context,
-            evidence=format_evidence(
-                selected,
-                excerpt_chars=int(self.config.get("generation.evidence_excerpt_chars", 900)),
-            ),
+            evidence=evidence_block,
         )
 
         try:
@@ -218,8 +281,9 @@ class SectionWriter:
                 self.model,
                 prompt,
                 system=WRITER_SYSTEM,
-                temperature=float(self.config.get("generation.writer_temperature", 0.4)),
+                temperature=float(self.config.get("generation.writer_temperature", 0.0)),
                 num_predict=int(self.config.get("generation.writer_num_predict", 2600)),
+                seed=self.seed,
             )
         except ModelError as exc:
             return WrittenSection(
@@ -227,6 +291,9 @@ class SectionWriter:
                 heading=section.heading,
                 markdown="",
                 model=self.model,
+                evidence=list(selected),
+                dispositions=dispositions,
+                evidence_block=evidence_block,
                 problem=f"writer failed: {exc}",
             )
 
@@ -244,5 +311,8 @@ class SectionWriter:
             evidence_ids=[item.label for item in selected],
             model=self.model,
             word_count=len(body.split()),
+            evidence=list(selected),
+            dispositions=dispositions,
+            evidence_block=evidence_block,
             problem=None if body else "writer returned an empty section",
         )

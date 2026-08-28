@@ -121,17 +121,58 @@ DEFAULTS: dict[str, Any] = {
         "planner_temperature": 0.3,
         "coverage_temperature": 0.3,
         "organizer_temperature": 0.2,
-        "writer_temperature": 0.4,
+        # The writer is the one stage whose output varies between runs of an
+        # identical configuration. Zero, so a lost figure is reproducible and
+        # can be attributed rather than re-rolled. Reproducibility, not the fix:
+        # the plan-and-check path below has to hold at any temperature.
+        "writer_temperature": 0.0,
+        # Set an integer for a byte-identical rerun. Null leaves Ollama to pick.
+        "writer_seed": None,
         "planner_num_predict": 1200,
         "coverage_num_predict": 1000,
-        "organizer_num_predict": 2000,
+        # The outline now carries grounded details with verbatim spans, which
+        # is several hundred more tokens of JSON. At 2000 a full section
+        # truncated mid-object, and a truncated object is not an object: the
+        # whole outline fell back to a single untitled block.
+        "organizer_num_predict": 4000,
         "writer_num_predict": 2600,
         "organizer_evidence_limit": 45,
         "writer_evidence_limit": 45,
         # The organizer decides structure; its exclusions are advice, not
         # deletions. Backfill tops the writer's evidence back up to the limit.
         "writer_backfill": True,
+        # Which of the organizer's dispositions are eligible for that backfill,
+        # in order. Everything, by default: an organizer that can drop a passage
+        # from the writer's evidence is an organizer that can hide the answer,
+        # and it has done exactly that. Narrow this to measure the alternative.
+        "backfill_dispositions": ["reserve", "belongs_elsewhere", "irrelevant"],
         "evidence_excerpt_chars": 900,
+        # Post-selection hydration. A chunk is indexed small because small
+        # chunks rank well; the source text stored either side of it
+        # (`chunking.context_chars`) is what makes it readable once it has been
+        # selected. Budgets are total characters across a whole block, spent in
+        # the order items are rendered, so assigned material keeps its context
+        # and a long tail gives it up instead of the prompt overflowing.
+        "hydration": {
+            "organizer_context_chars": 250,
+            "organizer_context_budget": 14000,
+            "writer_context_chars": 400,
+            "writer_context_budget": 16000,
+        },
+        # Grounded factual commitments the organizer promotes into the plan.
+        "claims": {
+            "max_per_subsection": 4,
+            # Share of a promoted detail's wording that must come from the
+            # evidence it cites. A backstop behind span matching and numeric
+            # agreement, set from the measured gap between an overreach (12%)
+            # and three real paraphrases (31%, 44%, 56%). Raising it discards
+            # paraphrases, which is what a paraphrase looks like to a bag of
+            # words. See DEFAULT_TERM_OVERLAP in dmm/generation/grounding.py.
+            "min_term_overlap": 0.25,
+        },
+        # When a promoted detail does not survive into the prose, revise the
+        # section rather than regenerate it. Fires only on a miss.
+        "claim_repair": {"enabled": True, "max_attempts": 1, "num_predict": 2600},
     },
     "report": {
         "sections_file": "config/report_sections.yaml",

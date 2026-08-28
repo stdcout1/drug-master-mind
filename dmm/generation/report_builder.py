@@ -27,8 +27,14 @@ from typing import Any, Callable, Collection, Sequence
 
 from dmm.config import Config, SectionSpec
 from dmm.debug import DebugWriter, slugify
+from dmm.generation.claim_check import ClaimRepairer, coverage_report
 from dmm.generation.organizer import ContentOrganizer, Outline
-from dmm.generation.section_writer import SectionWriter, WrittenSection
+from dmm.generation.prompts import hydration_summary
+from dmm.generation.section_writer import (
+    SectionWriter,
+    WrittenSection,
+    clean_section_markdown,
+)
 from dmm.models.embeddings import Embedder
 from dmm.models.ollama_client import LocalLLM
 from dmm.retrieval.coverage import CoverageChecker, CoverageResult, evidence_digest
@@ -48,6 +54,7 @@ class SectionResult:
     outline: Outline | None = None
     written: WrittenSection | None = None
     retrieval_runs: list[RetrievalRun] = field(default_factory=list)
+    claim_coverage: dict[str, Any] | None = None
 
     @property
     def markdown(self) -> str:
@@ -64,6 +71,7 @@ class SectionResult:
             "coverage": [result.as_dict() for result in self.coverage],
             "outline": self.outline.as_dict() if self.outline else None,
             "written": self.written.as_dict() if self.written else None,
+            "claim_coverage": self.claim_coverage,
             "evidence": [item.provenance() for item in self.evidence],
         }
 
@@ -83,6 +91,14 @@ class Report:
         return sha256(self.markdown.encode("utf-8")).hexdigest()
 
 
+def _claim_note(record: dict[str, Any]) -> str:
+    counts = (record.get("after") or record.get("before") or {}).get("by_status") or {}
+    planned = sum(counts.values())
+    if not planned:
+        return ""
+    return f", {planned - counts.get('missing', 0)}/{planned} planned details represented"
+
+
 def _title_case(drug: str) -> str:
     return drug if any(character.isupper() for character in drug) else drug.title()
 
@@ -92,7 +108,7 @@ class ReportBuilder:
         self,
         config: Config,
         *,
-        retriever: HybridRetriever,
+        retriever: HybridRetriever | None,
         llm: LocalLLM,
         embedder: Embedder | None = None,
         debug: DebugWriter | None = None,
@@ -108,6 +124,7 @@ class ReportBuilder:
         self.reranker = Reranker(llm, config)
         self.organizer = ContentOrganizer(llm, config)
         self.writer = SectionWriter(llm, config)
+        self.repairer = ClaimRepairer(llm, config)
         self.debug = debug or DebugWriter(
             config.resolve("debug.dir", "debug"),
             enabled=bool(config.get("debug.save_intermediate_results", True)),
@@ -215,6 +232,44 @@ class ReportBuilder:
             },
         )
 
+        outline, written, claim_record = self.compose_section(
+            drug=drug,
+            section=section,
+            evidence=evidence,
+            other_sections=other_sections,
+            already_covered=already_covered,
+        )
+
+        return SectionResult(
+            section=section,
+            plan=plan,
+            coverage=coverage_results,
+            evidence=evidence,
+            outline=outline,
+            written=written,
+            retrieval_runs=runs,
+            claim_coverage=claim_record,
+        )
+
+    # -- organize and write, over a fixed evidence set ---------------------
+    def compose_section(
+        self,
+        *,
+        drug: str,
+        section: SectionSpec,
+        evidence: Sequence[Evidence],
+        other_sections: Sequence[str],
+        already_covered: Sequence[str] = (),
+    ) -> tuple[Outline, WrittenSection, dict[str, Any]]:
+        """Organize, write, and check one section over evidence already chosen.
+
+        Split out from ``build_section`` so these three stages can be re-run
+        against a saved ``final_evidence.json`` without retrieval. Retrieval is
+        deterministic but the corpus and the coverage loop are not frozen in
+        time, and a change to organizing or writing that is measured against a
+        moving evidence set is not measured at all.
+        """
+        debug = self.debug
         outline = self.organizer.organize(
             drug=drug,
             section=section,
@@ -234,22 +289,63 @@ class ReportBuilder:
             already_covered=already_covered,
             ped_context=self.ped_context,
         )
+        # What the writer was handed, at the fidelity it was handed it. The
+        # summary answers "was E13 assigned, and did it arrive with the source
+        # text either side of it"; the rendered block answers "what did that
+        # look like", which no other artifact can.
+        debug.write_json(
+            drug,
+            section.id,
+            "writer_evidence",
+            {
+                "evidence_ids": written.evidence_ids,
+                "items": hydration_summary(written.evidence, written.dispositions),
+            },
+        )
+        debug.write_text(drug, section.id, "writer_evidence.txt", written.evidence_block)
+
+        claim_record = self._settle_claims(
+            drug=drug, section=section, outline=outline, written=written
+        )
+        debug.write_json(drug, section.id, "claim_coverage", claim_record)
         debug.write_text(drug, section.id, "section.md", written.markdown + "\n")
         self.log(
             f"  [write] {section.heading}: {written.word_count} words, "
             f"{len(written.subsection_titles)} subsections"
+            + _claim_note(claim_record)
             + (f" ({written.problem})" if written.problem else "")
         )
+        return outline, written, claim_record
 
-        return SectionResult(
+    def _settle_claims(
+        self, *, drug: str, section: SectionSpec, outline: Outline, written: WrittenSection
+    ) -> dict[str, Any]:
+        """Check the promoted details against the prose, and repair a miss.
+
+        Only details the organizer deliberately promoted are checked. The other
+        forty-odd evidence items are supporting material and are meant to be
+        usable rather than mandatory: requiring all of them is how a report turns
+        into a fact dump and how a header block's molecular weight ends up in
+        every section that retrieved it.
+        """
+        strip = not bool(self.config.get("report.inline_evidence_ids", False))
+        markdown, record = self.repairer.repair(
+            drug=drug,
             section=section,
-            plan=plan,
-            coverage=coverage_results,
-            evidence=evidence,
+            markdown=written.markdown,
             outline=outline,
-            written=written,
-            retrieval_runs=runs,
+            clean=lambda raw: clean_section_markdown(raw, section.heading, strip_markers=strip),
         )
+        coverage = record.pop("coverage", [])
+        if markdown != written.markdown:
+            written.markdown = markdown
+            written.subsection_titles = [
+                line.lstrip("#").strip()
+                for line in markdown.split("\n")
+                if line.strip().startswith("###")
+            ]
+            written.word_count = len(markdown.split())
+        return record if record.get("before") else coverage_report(coverage)
 
     # -- whole report ------------------------------------------------------
     def build(self, drug: str, aliases: Sequence[str] = (), *, slug: str | None = None) -> Report:
@@ -333,6 +429,20 @@ class ReportBuilder:
                     for result in results
                 ),
                 "llm_calls": self.llm.call_count,
+                # Nonzero means a structured response was cut off and read back
+                # from its complete prefix. The section survived; a num_predict
+                # for that role is too tight.
+                "salvaged_json_responses": getattr(self.llm, "salvaged_json_count", 0),
+                "planned_details": sum(
+                    (result.claim_coverage or {}).get("before", {}).get("planned_details", 0)
+                    for result in results
+                ),
+                "planned_details_missing": sum(
+                    ((result.claim_coverage or {}).get("after")
+                     or (result.claim_coverage or {}).get("before")
+                     or {}).get("by_status", {}).get("missing", 0)
+                    for result in results
+                ),
                 "embedding_api_calls": self.embedder.api_call_count if self.embedder else None,
             },
         )

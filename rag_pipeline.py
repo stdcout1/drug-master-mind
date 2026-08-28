@@ -28,7 +28,7 @@ from dmm.generation.report_builder import ReportBuilder
 from dmm.ingestion.indexer import Indexer, load_indexes, load_manifest
 from dmm.models.embeddings import Embedder
 from dmm.models.ollama_client import LocalLLM
-from dmm.retrieval.hybrid_retriever import HybridRetriever
+from dmm.retrieval.hybrid_retriever import Evidence, HybridRetriever
 from dmm.retrieval.store import chunk_store, fact_store, open_client
 
 
@@ -224,6 +224,86 @@ def command_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_replay(args: argparse.Namespace) -> int:
+    """Re-organize and re-write one section over its saved evidence set.
+
+    Retrieval is deterministic, but the corpus, the planner and the coverage
+    loop are not frozen in time. Comparing two organizer or writer prompts
+    across two full runs therefore measures those changes plus whatever else
+    moved. This replays from ``final_evidence.json``: same forty-five items,
+    same order, same provenance, no embedding and no search.
+    """
+    config = build_config(args)
+    slug = args.slug or slugify(args.drug)
+    directory = config.resolve("debug.dir", "debug") / slugify(args.drug) / slugify(args.section)
+    source = directory / "final_evidence.json"
+    if not source.is_file():
+        print(
+            f"[error] no saved evidence at {source}. Generate the section once with "
+            "`report` and debug artifacts enabled first.",
+            file=sys.stderr,
+        )
+        return 1
+
+    sections = {section.id: section for section in config.sections()}
+    section = sections.get(args.section)
+    if section is None:
+        print(f"[error] unknown section id {args.section!r}: {sorted(sections)}", file=sys.stderr)
+        return 1
+
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    evidence = [
+        Evidence.from_provenance(record) for record in payload.get("evidence") or []
+    ]
+    if not evidence:
+        print(f"[error] {source} holds no evidence", file=sys.stderr)
+        return 1
+
+    llm = LocalLLM.from_config(config)
+    preflight(config, llm)
+    builder = ReportBuilder(
+        config,
+        retriever=None,
+        llm=llm,
+        debug=DebugWriter(config.resolve("debug.dir", "debug"), enabled=not args.no_debug),
+    )
+    print(f"[replay] {args.drug} / {section.id}: {len(evidence)} evidence items, no retrieval")
+    outline, written, claims = builder.compose_section(
+        drug=args.drug,
+        section=section,
+        evidence=evidence,
+        other_sections=[
+            other.heading for other in config.sections() if other.id != section.id
+        ],
+        already_covered=[item for item in (args.covered or [])],
+    )
+    if args.out:
+        path = Path(args.out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"## {section.heading}\n\n{written.markdown}\n", encoding="utf-8")
+        print(f"[done] wrote {path}")
+
+    counts = (claims.get("after") or claims.get("before") or {}).get("by_status") or {}
+    print(
+        json.dumps(
+            {
+                "slug": slug,
+                "subsections": [item.title for item in outline.subsections],
+                "assigned": len(outline.ids_with("assigned")),
+                "planned_details": sum(counts.values()),
+                "detail_status": counts,
+                "rejected_details": len(outline.rejected_details),
+                "evidence_reaching_the_writer": len(written.evidence_ids),
+                "words": written.word_count,
+            },
+            indent=2,
+        )
+    )
+    if not args.no_debug:
+        print(f"[done] artifacts under {directory}")
+    return 0
+
+
 def command_bulk(args: argparse.Namespace) -> int:
     """Generate reports for every catalog compound the corpus can support."""
     config = build_config(args)
@@ -401,6 +481,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     report.add_argument("--sections", help="comma-separated section ids to generate")
     report.add_argument("--no-debug", action="store_true", help="do not write debug artifacts")
     report.set_defaults(handler=command_report)
+
+    replay = sub.add_parser(
+        "replay",
+        help="re-organize and re-write one section over its saved final_evidence.json",
+        description=(
+            "Runs the organizer, the writer and the planned-detail check over the evidence "
+            "set a previous run selected, with no retrieval and no embedding. This is how a "
+            "change to organizing or writing is measured without retrieval variation being "
+            "attributed to it."
+        ),
+    )
+    replay.add_argument("drug")
+    replay.add_argument("section", help="section id, as in config/report_sections.yaml")
+    replay.add_argument("--slug", help="output slug (default: slugified drug name)")
+    replay.add_argument(
+        "--covered",
+        action="append",
+        default=[],
+        help="repeatable: a subsection an earlier section already wrote",
+    )
+    replay.add_argument("--out", help="also write the section markdown to this path")
+    replay.add_argument("--no-debug", action="store_true", help="do not write debug artifacts")
+    replay.set_defaults(handler=command_replay)
 
     bulk = sub.add_parser("bulk", help="generate reports for every catalog compound")
     bulk.add_argument("--slug", action="append", default=[], help="restrict to these slugs")
