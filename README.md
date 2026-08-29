@@ -223,6 +223,11 @@ configuration value. Configured model names are checked against what Ollama has
 installed before the run starts, so a typo surfaces immediately rather than
 partway through the first section.
 
+The same command also produces the structured frontmatter — esters, reported
+human dosing, routes, formulations, pharmacokinetic figures, monitoring markers.
+That is a separate retrieval and three more model calls, not a second command;
+see **Structured metadata** below.
+
 Two files are written:
 
 - `drafts/rag/<slug>.md` — the draft. It names no video and no speaker.
@@ -230,7 +235,15 @@ Two files are written:
   gaps found, the outline, and each evidence item with its source ID, chunk ID,
   source type, URL, and locator, plus the source file's SHA-256 and the draft's
   own SHA-256. Transcript evidence additionally carries its video ID, timestamp
-  range, and transcript path.
+  range, and transcript path. `structured_metadata` holds the frontmatter's
+  evidence, so every `evidence_refs` entry resolves to a real passage.
+
+`FORMAT.md` is the parsing contract for both files: every key, every value each
+key may take, which vocabularies are closed and which may grow, and what each
+value does and does not assert. It is written to be enough on its own to build a
+consumer against, since the consumer does not live in this repository, and
+`tests/test_format_doc.py` compares its vocabulary lists against the constants
+and configuration they describe so it cannot fall behind them.
 
 Regenerating a report overwrites both in place, so a draft you want to keep
 should be moved or committed before the next run.
@@ -286,6 +299,22 @@ will be rewritten. Move it out of `drafts/rag/` if you mean to keep it.) One
 compound raising is isolated to that compound; five consecutive failures abort
 the run, on the theory that Ollama died rather than that 400 compounds are
 individually broken.
+
+**The ledger records what metadata each compound produced**, so a run of
+hundreds is triageable for the frontmatter without opening a single report. Each
+written entry carries `metadata_items`, `metadata_rejected`, a `metadata_fields`
+breakdown and `metadata_error`, and the run's summary adds `metadata_items`,
+`compounds_with_esters`, `compounds_with_dosing` and `metadata_failed`. The
+breakdown is the useful part: "14 items" and "14 items, none of them esters" are
+different outcomes and only one is worth investigating. A large
+`metadata_rejected` beside a healthy count is grounding doing its job; both at
+zero across many compounds is retrieval or vocabulary failing, which is a
+different problem with a different fix.
+
+A metadata failure is isolated one level below a compound failure: the report is
+still written and still counted as written, and `metadata_failed` counts it
+separately — otherwise two hundred drafts with empty frontmatter look like two
+hundred good ones.
 
 Flags: `--slug` (repeatable), `--category`, `--limit`, `--force`,
 `--min-evidence` to override the floor for one run, `--probe-only`.
@@ -523,6 +552,199 @@ slightly shallower per mechanism than the one it replaced (7,867 words against
 8,286; five mentions of aromatase against ten). That depth came from a single
 video holding 24 of 45 slots in a section.
 
+### Structured metadata
+
+The report's frontmatter is the contract a frontend and a backend parse. Until
+schema 4 it carried a name, an alias list and three empty placeholders;
+everything else a consumer wanted lived in the prose, so "does this compound
+have an acetate ester" meant fuzzy-matching the body text and "what did each
+separate source report as a dose" was unanswerable.
+
+```yaml
+---
+schema_version: 4
+name: Trenbolone
+generic_name: trenbolone
+aliases: [Tren, Parabolan]
+drug_classes: []
+cas_number: ''
+atc_code: ''
+routes: [intramuscular]
+forms: [injectable_oil]
+esters:
+  - id: acetate
+    name: Acetate
+    aliases: []
+    evidence_refs: [E4, E13]
+reported_dosing:
+  - context: performance_use_report
+    reported_text: For men, the sustainable and tolerable dose is 50 to 75 milligrams weekly
+    dose: {min: 50, max: 75, unit: mg}
+    frequency: {count: 1, period: week}
+    normalized:
+      amount_per_week: {min: 50, max: 75, unit: mg/week, derived: true}
+    ester: acetate
+    routes: [intramuscular, subcutaneous]
+    nuance: ["the deleterious dose is over 75 milligrams weekly"]
+    evidence_refs: [E17]
+pharmacokinetics:
+  - {parameter: active_life, min: 2, max: 3, unit: day, evidence_refs: [E1]}
+monitoring:
+  - {marker: hematocrit, category: hematology, evidence_refs: [E91]}
+reported_concentrations: []
+risk_domains: []
+lab_interferences: []
+source_disagreements: []
+---
+```
+
+**It is a sixth operation, with its own retrieval.** The section writer keeps
+writing prose and is not involved. The reason it retrieves separately rather
+than reading the finished Markdown is the ester case: a trenbolone report can be
+entirely correct while mentioning only the acetate, because that is what the
+passages its sections were handed happened to discuss. The corpus documents the
+enanthate and the hexahydrobenzylcarbonate as well. Scraping the prose finds one
+of three. Asking retrieval directly, with queries named after the thing being
+looked for, finds all three. The same argument applies to dosing: five sources
+reporting five different ranges is five entries here, where the prose reasonably
+picked one range to discuss.
+
+`config/metadata_objectives.yaml` holds the three objectives — `identity`,
+`dosing`, `pharmacology` — as deterministic `{drug}` query templates, expanded
+over the compound and its first few aliases the way `seed_queries` are. The
+catalog already records "Trenbolone Acetate" and "Tren Hex" as aliases, so those
+names are issued as queries in their own right. Each objective calls the
+existing hybrid retriever with its own query list and its own `limit` and
+overrides none of the tuning: `span_reserve`, `max_items_per_source`,
+`fusion_mode`, the channel weights and hydration all come off the retriever
+exactly as a section's retrieval leaves them. Recall here comes from asking more
+questions, not from loosening anything, which is what makes it structurally
+unable to change what a section retrieves.
+
+**Nothing is published because it parsed.** Every item cites evidence and quotes
+it, and `dmm/generation/metadata_grounding.py` applies the same gates
+`dmm/generation/grounding.py` applies to a promoted claim — the span has to be
+in the cited evidence, the numbers have to be in it, the terminology has to be
+in it — plus what a structured item needs and a sentence does not: the unit has
+to appear in the evidence, an ester name has to, a PK parameter's own wording
+has to (a passage reading `Active life: 2-3 days` supports `active_life` and
+says nothing about a terminal half-life), and a dose has to describe humans.
+Refusals are recorded in `metadata_rejected.json`, never swallowed.
+
+**A dose is checked against the phrase the model quoted, not the whole passage.**
+A 1,400-character chunk contains many numbers, and "is this figure somewhere in
+the passage" passes almost anything. Four guards, every one of them added after
+watching it fail on a real trenbolone run:
+
+| the span said | it was published as | the guard |
+|---|---|---|
+| "the clinical dose is 50 milligrams every 10 to 14 days" | `100 mg` weekly | the numbers must be in the quoted span |
+| "50 mg three times per week … 25 milligrams per week" | `75 mg/week` | one amount per entry: two amounts in the unit means the pairing is ambiguous |
+| "if you're 270 or 300 pounds, the same amount in your weekly dose" | `270–300 mg` | the figure must be written *against* the unit; those are body weights |
+| "one milligram per one pound of body weight" | `1 mg/week` | a per-weight span may not be recorded as an absolute amount |
+| "my favorite sleep stack is 100 to 200 milligrams of 5-HT" | `700–1400 mg/week` of trenbolone | an amount the span attributes to a named substance must be attributed to *this* compound |
+
+The last two are the ones that matter most. `one milligram per one pound`
+recorded as `1 mg` is wrong by a factor of the reader's own body weight — for a
+200-pound reader the source said 200 mg and the report said 1 — and the unit is
+not inferred, because that means guessing between `mg/lb` and `mg/kg`. The 5-HTP
+case is worse still: retrieval returns passages *about* trenbolone, and one
+discussing trenbolone-induced insomnia mentioned a sleep-stack dose of something
+else entirely. Every other check passed. Only spans that positively name a
+substance are checked, since most doses ("50 to 75 milligrams weekly") name none
+and correctly inherit whatever the passage is about.
+
+A duration is deliberately held to the looser, passage-wide standard, since "for
+twelve weeks" is routinely the clause next to the amount rather than inside it —
+and a duration that fails is dropped rather than costing the entry.
+
+**Routes are a list, and they come from wherever the corpus states them.** A
+source saying "50 to 75 milligrams intramuscularly or subcutaneously weekly"
+named two routes, and a singular field could hold one of them; it held neither,
+because `intramuscular/subcutaneous` matched no vocabulary key. Routes also
+reach the top-level `routes` from the dosing pass, since that is the pass whose
+passages actually say them — the identity objective reads identity and
+formulation material, and the first trenbolone run published `routes: []` while
+every one of its dose entries named a route. `injection` is a deliberately
+coarser member of that vocabulary meaning "a passage said this is injected and
+did not say where"; it is a weaker claim than `intramuscular` and should be read
+as one, but it is what the source said and dropping it lost that the compound is
+parenteral at all.
+
+**Per-body-weight doses are reported, not refused.** `mg/kg`, `mcg/kg`, `g/kg`,
+`IU/kg` and the `/lb` equivalents carry `basis: body_weight`, and pounds are
+never converted to kilograms. They normalize to a weekly figure that stays
+per-weight — `5 mg/kg/day` becomes `35 mg/kg/week` — and the weight itself is
+never resolved, because turning `5 mg/kg` into `400 mg` needs a body mass and
+the only place one could come from is an assumption about the reader. `basis` is
+what stops a consumer adding a per-kilogram figure to an absolute one.
+
+Removing that unit ban removed one of the three refusals that kept animal dosing
+out, so the remaining two were tightened to compensate: for a per-body-weight
+dose an animal term **anywhere in the cited evidence** is disqualifying, not
+only one in the quoted span.
+
+**Reported and derived stay apart.** The model extracts an amount, a unit and a
+frequency; ordinary code multiplies. `50 mg every other day` is 3.5
+administrations a week and so `175 mg/week`, emitted under `normalized` with
+`derived: true` so a frontend can show both without implying a source wrote the
+second. The unit's scale is never converted — `100 mcg/day` becomes `700
+mcg/week`, not `0.7 mg/week` — because rewriting the unit to look tidier assumes
+every compound is dosed in mass units and moves the figure further from what
+anybody said. Normalization is skipped entirely when the frequency is missing,
+which is common and correct: `500 mg` with no stated schedule stays `500 mg`.
+
+**The eight dose contexts** are `approved_human`, `off_label_human`,
+`clinical_trial`, `case_report`, `observational`, `performance_use_report`,
+`community_report`, `author_opinion`. They are constants in
+`dmm/generation/metadata.py` rather than configuration, because a consumer
+switching on them must not meet a ninth value one morning. Context is read from
+the evidence and not from the source type — a transcript can quote a clinical
+study and a wiki can summarise prescribing information — and an item whose
+context cannot be supported is rejected rather than guessed.
+
+**Animal dosing has no route in, by construction.** Animal literature is
+legitimate evidence and stays in the corpus and in the report: a rat study is
+good support for a toxicology or renal mechanism, and nothing here removes it.
+It is not a reported human dose, and two independent things stop it becoming
+one. No context value describes an animal experiment, so there is nowhere to put
+it; and a dosing entry is refused when its span carries an animal term, and
+refused again when nothing in its evidence indicates a human.
+
+**A dose of zero is not a dose.** "For women the sustainable and tolerable dose
+is zero milligrams weekly" is a real thing a source said and worth having, but
+rendering it as `0 mg/week` puts it in a list a frontend displays as things
+people took.
+
+**Optionality is the default.** Every top-level array is always present and may
+be empty; inside an object an unsupported field is omitted rather than nulled.
+`esters: []` is the correct answer for metformin, for a peptide and for an oral
+tablet, and there is no `none`, `oral` or `n/a` placeholder anywhere. An empty
+list always means *this document records no such metadata* — never *this
+compound has none*, and an absent monitoring marker means the corpus gave no
+reason to watch it, not that nothing happens to it.
+
+For a consuming frontend: render the dosing section as **Reported Dosing**, and
+never as a recommended, suggested, optimal or ideal dose — these are records of
+what sources said. Hide the ester panel when `esters` is empty rather than
+rendering an empty one, and when `reported_dosing` is empty either hide the
+section or say "No reported human dosing information is currently indexed",
+which is a statement about the index and not about the compound.
+
+Two fields change how a figure must be displayed. `basis: body_weight` means the
+number is per kilogram or per pound and is not a dose until a body mass is
+applied — show it as "1 mg/lb", never as "1 mg", and never sort or compare it
+against an absolute figure. `derived: true` on `normalized.amount_per_week`
+means this pipeline computed that number and no source wrote it; show it beside
+the reported figure rather than instead of it. `routes` is a list because
+sources name more than one, and `injection` in it is the weaker claim "a source
+said this is injected without saying where".
+
+`dmm/report_frontmatter.py` is the reference reader. `read()` normalises schema
+3 and schema 4 into the same dictionary, so a consumer never branches on the
+version and no existing report has to be regenerated before the application
+works: a schema-3 document simply reads back with every structured field empty.
+
 ### PED.md is context, not evidence
 
 `PED.md` is passed to the planner, coverage checker, organizer, and writer as
@@ -551,6 +773,26 @@ debug/metformin/mechanism/
   claim_coverage.json      each promoted detail, and whether the prose kept it
   section.md               the written section
 ```
+
+The metadata stage writes one directory of its own, beside the nine sections:
+
+```text
+debug/trenbolone/metadata/
+  retrieval_plan.json      the three objectives and the queries each expanded to
+  retrieval_results.json   what each objective retrieved, per channel
+  final_evidence.json      the labelled union E1..En, with full provenance
+  metadata_raw.json        what each extraction pass emitted, before grounding
+  metadata_grounded.json   what survived, with its spans and evidence refs
+  metadata_rejected.json   what did not, and the reason
+```
+
+Those four answer "why is the enanthate missing" in the same way the section
+artifacts answer it for a paragraph: never retrieved (`retrieval_results`),
+retrieved and not extracted (`final_evidence` against `metadata_raw`), extracted
+and refused by grounding (`metadata_rejected`), or present (`metadata_grounded`
+→ the frontmatter). Reading them is how the alias defect described above was
+found: `metadata_grounded.json` showed three esters merged into one entry that
+`metadata_raw.json` proved the extractor had emitted that way.
 
 When a report omits something it should have contained, these answer which
 stage lost it: the planner never searched, retrieval never found, coverage never
@@ -589,6 +831,24 @@ configured — the organizer derives it per compound from the evidence retrieved
 so two compounds with different corpus coverage get different internal
 structure.
 
+`config/metadata_objectives.yaml` holds the structured-metadata queries and the
+spelling policy behind them: ester names and their variants, route and form
+synonyms, unit spellings, monitoring markers and their categories, and the
+human/animal term lists the dosing gate reads. Everything in it answers "how
+might a source have written this", never "what is true of this compound" —
+listing an ester there does not mean any compound has one. The vocabularies that
+are a consumer contract, notably the eight dose contexts and the PK parameter
+names, are deliberately *not* there; they are constants in
+`dmm/generation/metadata.py`, so a YAML edit cannot introduce a ninth value a
+frontend has never seen.
+
+The metadata model, its temperature and its `num_predict` sit under
+`generation.*` beside the other four roles, and `metadata.*` holds the stage's
+own limits. Note that `corpus_fingerprint` covers only the four original
+`generation.*_model` names and the whole `retrieval` block, so none of these keys
+un-skip an already-written bulk report; regenerating for metadata means
+`bulk --force`.
+
 ### Tests
 
 ```powershell
@@ -620,6 +880,26 @@ belongs-elsewhere evidence still reaches the writer without becoming a
 commitment, and that PED.md cannot ground a claim. It also pins the overlap
 floor's calibration against the four cases it was measured on, so tightening it
 back into a paraphrase detector fails loudly.
+
+`tests/test_metadata.py` covers the structured-metadata path, and is mostly
+about refusal, because a wrong number in machine-read frontmatter is worse than
+a vague sentence in prose — nothing downstream will hedge it. It asserts that an
+ester the evidence does not name is rejected, that an unfamiliar ester name
+needs two sources before it is promoted, that a clinical-trial dose is not
+relabelled as performance use, that a missing frequency stays missing, that
+conflicting ranges are neither merged nor averaged, and that the weekly figure
+is arithmetic rather than something a model said. Four of its tests exist
+because the failure happened on a real trenbolone run: three esters filed as
+aliases of one, a dose attributed to an ester called `nitrate` on the strength
+of the word appearing nearby, PK figures dropped when the extractor left the
+numbers in the span, and markers rejected for vocabulary the corpus plainly
+uses. The animal rule is asserted from both directions — no dosing entry, and
+the passage still present in the sections' evidence.
+
+`tests/test_frontmatter.py` pins the consumer contract: a schema-3 report still
+parses and reads back with the new fields empty, an empty array never becomes a
+placeholder, and a compound name containing a quotation mark still produces
+valid YAML — which the hand-built frontmatter block it replaced did not.
 
 `tests/test_needle_recall.py` holds the two integration tests that motivated
 the redesign, one for each way a passage goes missing.
@@ -716,6 +996,35 @@ command to continue from the saved audio, transcript, or summary chunks.
   writer through backfill, so nothing is lost, but
   `generation.backfill_dispositions` is the knob if that judgement turns out to
   be worth acting on rather than only labelling.
+- Structured metadata covers seven fields. `reported_concentrations`,
+  `risk_domains`, `lab_interferences` and `source_disagreements` render as empty
+  arrays and have no extractor yet, so the frontmatter contract is complete but
+  four of its keys are always empty; `TODO.md` carries what each buys. Reports
+  written before schema 4 keep their schema-3 frontmatter until they are
+  regenerated, because `corpus_fingerprint` deliberately does not cover any of
+  the new configuration — `dmm/report_frontmatter.py` reads both, so nothing is
+  broken in the meantime.
+- Per-body-weight doses are represented, but when a passage states a rule and
+  then works it out — "one milligram per pound, so at 225 pounds that is 225
+  milligrams a week" — the extractor tends to record the worked example rather
+  than the rule. Both are things the source said, so nothing published is false,
+  but the entry is less general than the claim behind it. See `TODO.md`.
+- `routes` and `forms` carry a compound-locality check, and it is a
+  narrow one. A span that names the compound passes; a span that names a
+  *different* compound from `catalog/compounds.json` in the same clause as the
+  route or form word is refused; everything else is not judged. So "injectable
+  testosterone" no longer supports a route on a trenbolone report, and "potent
+  injectable steroid" and "Use: Oral biguanide" still do. Three things it does
+  not catch, each failing open: a substance the catalog has no record of, a name
+  shorter than six characters (`test`, `eq`, `gh` are ordinary words as often as
+  they are names), and a claim in a different clause from the term. A term
+  supported by several spans needs only one clean one, which is why trenbolone's
+  `injection` survives on "use daily injections" while the "inject nandrolone
+  decanoate" span beside it carries nothing.
+- A dose written as a fraction in words is refused: "half a milligram" does not
+  ground `0.5`, and `numeric_values` must not learn that "half" is a number,
+  because this corpus says "half-life" on nearly every page and `0.5` would then
+  be groundable almost anywhere.
 - Entity linking leans on each transcript's `drugs_mentioned` summary field plus
   text matching. Those are unreviewed mention labels, so misspelled or ambiguous
   compound names still need aliases supplied by hand through `--alias` or a

@@ -173,6 +173,44 @@ DEFAULTS: dict[str, Any] = {
         # When a promoted detail does not survive into the prose, revise the
         # section rather than regenerate it. Fires only on a miss.
         "claim_repair": {"enabled": True, "max_attempts": 1, "num_predict": 2600},
+        # The structured-metadata stage. Low temperature because there is nothing
+        # here to be creative about: the answer is a transcription of what the
+        # passages say into fields.
+        "metadata_model": "qwen3.5:9b",
+        "metadata_temperature": 0.1,
+        # The dosing pass is the large response -- a dozen entries, each with a
+        # dose, a frequency, nuance lines and quoted spans. A truncated one is
+        # read back from its complete prefix and reports through
+        # `salvaged_json_responses`; a nonzero count means raise this.
+        "metadata_num_predict": 3000,
+    },
+    "metadata": {
+        "enabled": True,
+        # Query templates and corpus spelling policy. Kept out of this file for
+        # the same reason wiki page policy is: it is an editorial list about a
+        # corpus, not a tunable.
+        "objectives_file": "config/metadata_objectives.yaml",
+        # Per objective. Larger than a section's 45 because this path is
+        # recall-oriented by design: an ester that is retrieved and rejected
+        # costs a line in metadata_rejected.json, and one that is never
+        # retrieved cannot be recovered at any later stage.
+        "retrieval_limit": 60,
+        # A safety cap on the labelled union, not a cost control: prompt size is
+        # bounded by `pass_evidence_limit` below, and an item that no pass can
+        # cite is an item no pass can be grounded against.
+        "evidence_limit": 180,
+        # What one extraction pass is shown, from its own objective's results.
+        "pass_evidence_limit": 45,
+        "max_queries_per_objective": 40,
+        "hydration": {"context_chars": 250, "context_budget": 12000},
+        "esters": {
+            # An ester name the vocabulary does not know is promoted only when
+            # this many distinct sources write it. One source cannot separate a
+            # real ester from a mis-transcription; the corpus contains at least
+            # one garbled example.
+            "min_sources_for_unlisted": 2,
+        },
+        "dosing": {"max_entries": 24, "reported_text_chars": 240},
     },
     "report": {
         "sections_file": "config/report_sections.yaml",

@@ -1,0 +1,432 @@
+# What the structured-metadata stage searches for, and how this corpus spells
+# things.
+#
+# Two kinds of list live here, and neither one is ever an answer.
+#
+# `objectives` are deterministic retrieval queries. They are templates rather
+# than a planner's output because a planner given only a compound name will not
+# search for "trenbolone hexahydrobenzylcarbonate", and finding the ester forms
+# the prose never mentioned is the entire reason this path exists. `{drug}` is
+# substituted with the compound and its first few aliases, exactly as
+# `seed_queries` in config/report_sections.yaml are.
+#
+# Everything below `objectives` is spelling policy: how a transcript, a wiki
+# page or a catalog record might write a thing that is already in the corpus.
+# Listing an ester here does NOT mean any compound has it, and listing a marker
+# does NOT mean anything affects it. These lists decide what a grounding check
+# recognises; the corpus decides what is true. Nothing is ever emitted into a
+# report because it appears in this file.
+#
+# The closed vocabularies that are a consumer contract -- the eight dose
+# contexts, the PK parameter names, the risk domains -- are NOT here. They are
+# constants in dmm/generation/metadata.py, because a frontend switching on them
+# must not find a ninth value one morning because somebody edited a YAML file.
+
+objectives:
+  - id: identity
+    description: >-
+      Ester forms of the parent compound, the routes it is given by, and the
+      formulations it comes in.
+    queries:
+      - "{drug} ester"
+      - "{drug} esters"
+      - "{drug} ester forms"
+      - "{drug} available forms"
+      - "{drug} acetate"
+      - "{drug} propionate"
+      - "{drug} phenylpropionate"
+      - "{drug} enanthate"
+      - "{drug} cypionate"
+      - "{drug} decanoate"
+      - "{drug} undecanoate"
+      - "{drug} undecylenate"
+      - "{drug} hexahydrobenzylcarbonate"
+      - "{drug} formulation"
+      - "{drug} injectable"
+      - "{drug} injection"
+      - "{drug} oral"
+      - "{drug} tablet"
+      - "{drug} capsule"
+      - "{drug} concentration"
+      - "{drug} mg per ml"
+      - "{drug} intramuscular"
+      - "{drug} subcutaneous"
+      - "{drug} route of administration"
+
+  - id: dosing
+    description: >-
+      Doses that sources report humans taking, in every context from an approved
+      prescription to a forum account.
+    queries:
+      - "{drug} dose"
+      - "{drug} dosage"
+      - "{drug} dosing"
+      - "{drug} dose range"
+      - "{drug} mg per week"
+      - "{drug} mg per day"
+      - "{drug} mcg per day"
+      - "{drug} weekly dose"
+      - "{drug} daily dose"
+      - "{drug} every other day"
+      - "{drug} injection frequency"
+      - "{drug} cycle dose"
+      - "{drug} beginner dose"
+      - "{drug} advanced dose"
+      - "{drug} starting dose"
+      - "{drug} titration"
+      - "{drug} clinical dose"
+      - "{drug} trial dose"
+      - "{drug} therapeutic dose"
+      - "{drug} prescribed dose"
+      - "{drug} how much do people take"
+      - "{drug} users take"
+      - "{drug} typical dose"
+      - "{drug} duration of use"
+
+  - id: pharmacology
+    description: >-
+      Named pharmacokinetic figures, and the markers sources give a reason to
+      watch for this compound specifically.
+    queries:
+      - "{drug} half life"
+      - "{drug} terminal half life"
+      - "{drug} active life"
+      - "{drug} ester release"
+      - "{drug} release duration"
+      - "{drug} duration of action"
+      - "{drug} time to peak"
+      - "{drug} peak concentration"
+      - "{drug} clearance"
+      - "{drug} bioavailability"
+      - "{drug} detection time"
+      - "{drug} bloodwork"
+      - "{drug} monitoring"
+      - "{drug} hematocrit"
+      - "{drug} hemoglobin"
+      - "{drug} blood pressure"
+      - "{drug} lipids"
+      - "{drug} hdl"
+      - "{drug} ldl"
+      - "{drug} liver enzymes"
+      - "{drug} ast alt"
+      - "{drug} creatinine"
+      - "{drug} kidney markers"
+      - "{drug} estradiol"
+      - "{drug} prolactin"
+      - "{drug} igf-1"
+
+esters:
+  # canonical id -> the name a reader sees. An id is only ever derived from a
+  # name the corpus wrote; this table decides which derived ids are recognised
+  # without corroboration, not which esters exist.
+  #
+  # A name that normalizes to something not listed here is not refused outright.
+  # It has to appear across `metadata.esters.min_sources_for_unlisted` distinct
+  # sources first, which is what separates a real ester this list has not met
+  # from a single mis-transcription. Whisper renders these names badly and the
+  # corpus contains at least one garbled example.
+  vocabulary:
+    acetate: Acetate
+    propionate: Propionate
+    phenylpropionate: Phenylpropionate
+    isocaproate: Isocaproate
+    caproate: Caproate
+    heptanoate: Heptanoate
+    enanthate: Enanthate
+    cypionate: Cypionate
+    decanoate: Decanoate
+    undecanoate: Undecanoate
+    undecylenate: Undecylenate
+    hexahydrobenzylcarbonate: Hexahydrobenzylcarbonate
+    laurate: Laurate
+    valerate: Valerate
+    butyrate: Butyrate
+    benzoate: Benzoate
+    hemisuccinate: Hemisuccinate
+    dipropionate: Dipropionate
+    acetonide: Acetonide
+
+  # Spelling variants that are the same chemical entity. Keys are compared with
+  # spacing, case and punctuation removed, so "hexahydrobenzyl carbonate" needs
+  # no entry -- it already normalizes onto the canonical id.
+  #
+  # Only exact synonyms belong here. There is no fuzzy matching anywhere in this
+  # feature, deliberately: one letter separates a transcription error from a
+  # different ester, and code cannot tell those two apart.
+  variants:
+    hexahydrobenzocarbonate: hexahydrobenzylcarbonate
+    cyclohexylmethylcarbonate: hexahydrobenzylcarbonate
+    hexahydrobenzylcarbonat: hexahydrobenzylcarbonate
+    cipionate: cypionate
+    phenpropionate: phenylpropionate
+    oenanthate: enanthate
+    undecyclenate: undecylenate
+
+routes:
+  # `intermuscular` is not a word. Whisper produces it for "intramuscular" often
+  # enough that leaving it out silently dropped real route information -- the
+  # trenbolone dosing passages are written that way.
+  intramuscular: [intramuscular, intramuscularly, im, intra muscular, im injection,
+                  intermuscular, intermuscularly]
+  subcutaneous: [subcutaneous, subcutaneously, subq, sub q, sub-q, subcut]
+  # Deliberately coarser than the two above: it means "a passage said this is
+  # injected and did not say where". Less than intramuscular, more than nothing,
+  # and it is what the source actually said. A consumer should treat it as the
+  # weaker claim it is rather than as a peer of the specific routes.
+  injection: [injectable, injected, injection, injections, parenteral, shot, shots,
+              pinning, pin it]
+  oral: [oral, orally, by mouth, per os, taken orally]
+  sublingual: [sublingual, sublingually, under the tongue]
+  buccal: [buccal, buccally]
+  transdermal: [transdermal, topical, topically, applied to the skin]
+  intranasal: [intranasal, nasal, nasal spray, intranasally]
+  intravenous: [intravenous, intravenously, iv infusion]
+  inhaled: [inhaled, inhalation, nebulised, nebulized]
+
+forms:
+  tablet: [tablet, tablets, tabs, pill, pills]
+  capsule: [capsule, capsules, caps]
+  injectable_oil: [oil based, oil-based, in oil, injectable oil, oil solution, sesame oil, grapeseed oil]
+  injectable_solution: [injectable solution, aqueous solution, water based, water-based]
+  injectable_suspension: [suspension, aqueous suspension]
+  lyophilized_powder: [lyophilized, lyophilised, freeze dried, freeze-dried, reconstitute, reconstituted]
+  oral_solution: [oral solution, oral liquid, syrup, elixir]
+  oral_suspension: [oral suspension]
+  transdermal_gel: [gel, transdermal gel]
+  transdermal_patch: [patch, patches, transdermal patch]
+  transdermal_cream: [cream, ointment]
+  nasal_spray: [nasal spray]
+  troche: [troche, troches, lozenge]
+  pellet: [pellet, pellets, implant]
+
+dose_units:
+  mcg: [mcg, mcgs, microgram, micrograms, ug, µg]
+  mg: [mg, mgs, milligram, milligrams, milligramme, milligrammes]
+  g: [g, gram, grams, gm]
+  IU: [iu, ius, international unit, international units]
+  # Per body weight. A source that states a dose this way stated a dose, and the
+  # figure is reported as written -- pounds are not converted to kilograms, for
+  # the same reason micrograms are not converted to milligrams.
+  mcg/kg: [mcg/kg, mcg per kg, micrograms per kilogram, microgram per kilogram, mcg/kg/day]
+  mg/kg: [mg/kg, mg per kg, milligrams per kilogram, milligram per kilogram, mg/kg/day,
+          milligrams per kilo, mg per kilogram, mg per kilo]
+  g/kg: [g/kg, grams per kilogram, gram per kilogram]
+  IU/kg: [iu/kg, international units per kilogram]
+  mcg/lb: [mcg/lb, micrograms per pound, microgram per pound]
+  mg/lb: [mg/lb, mg per lb, milligrams per pound, milligram per pound,
+          milligram per one pound, milligrams per pound of body weight]
+  g/lb: [g/lb, grams per pound, gram per pound]
+  IU/lb: [iu/lb, international units per pound]
+
+duration_units:
+  day: [day, days]
+  week: [week, weeks, wk, wks]
+  month: [month, months]
+
+pk_parameters:
+  half_life: [half life, half-life, halflife]
+  terminal_half_life: [terminal half life, terminal half-life, elimination half life, elimination half-life]
+  active_life: [active life, active-life]
+  release_duration: [release duration, release time, releases over, slow release, sustained release]
+  duration_of_action: [duration of action, duration of effect, lasts for]
+  time_to_peak: [time to peak, peak concentration, peaks at, tmax, t max]
+  clearance: [clearance, cleared, clears out]
+  bioavailability: [bioavailability, bioavailable, orally bioavailable]
+
+pk_units:
+  hour: [hour, hours, hr, hrs]
+  day: [day, days]
+  week: [week, weeks]
+  month: [month, months]
+  percent: [percent, per cent, "%"]
+  L/h: [l/h, liters per hour, litres per hour]
+  mL/min: [ml/min, millilitres per minute, milliliters per minute]
+
+# Markers a source may give a reason to watch. Presence here means "this code
+# recognises the name"; a marker reaching a report's `monitoring` list means a
+# cited passage gave a reason to watch it for that compound. A marker absent
+# from a report means the indexed corpus did not, which is a statement about the
+# corpus and never about the compound.
+monitoring_markers:
+  hematocrit: [hematocrit, haematocrit, hct]
+  hemoglobin: [hemoglobin, haemoglobin, hgb]
+  red_blood_cells: [red blood cell, red blood cells, red blood cell count, rbc, erythrocytes]
+  platelets: [platelets, platelet count]
+  ferritin: [ferritin]
+  blood_pressure: [blood pressure, systolic, diastolic]
+  heart_rate: [heart rate, resting heart rate, pulse]
+  hdl: [hdl, hdl cholesterol]
+  ldl: [ldl, ldl cholesterol]
+  total_cholesterol: [total cholesterol]
+  triglycerides: [triglycerides, trigs]
+  apob: [apob, apolipoprotein b]
+  lipoprotein_a: [lipoprotein a, lp(a)]
+  ast: [ast, aspartate aminotransferase]
+  alt: [alt, alanine aminotransferase]
+  alp: [alp, alkaline phosphatase]
+  ggt: [ggt, gamma glutamyl transferase]
+  bilirubin: [bilirubin]
+  creatinine: [creatinine]
+  cystatin_c: [cystatin c, cystatin-c]
+  egfr: [egfr, estimated glomerular filtration rate]
+  uacr: [uacr, urine albumin creatinine ratio, albumin to creatinine ratio]
+  bun: [bun, blood urea nitrogen]
+  estradiol: [estradiol, oestradiol, e2]
+  testosterone: [testosterone, total testosterone]
+  free_testosterone: [free testosterone]
+  shbg: [shbg, sex hormone binding globulin]
+  lh: [lh, luteinizing hormone]
+  fsh: [fsh, follicle stimulating hormone]
+  prolactin: [prolactin]
+  igf_1: [igf-1, igf 1, igf1, insulin like growth factor]
+  tsh: [tsh, thyroid stimulating hormone]
+  cortisol: [cortisol]
+  fasting_glucose: [fasting glucose, fasting blood glucose, fasting blood sugar]
+  blood_glucose: [blood glucose, blood sugar, serum glucose]
+  fasting_insulin: [fasting insulin]
+  hba1c: [hba1c, a1c, glycated hemoglobin, glycated haemoglobin, hemoglobin a1c]
+  uric_acid: [uric acid, urate]
+  crp: [crp, c reactive protein, c-reactive protein]
+  psa: [psa, prostate specific antigen]
+  semen_analysis: [semen analysis, sperm count, sperm concentration]
+
+marker_categories:
+  hematocrit: hematology
+  hemoglobin: hematology
+  red_blood_cells: hematology
+  platelets: hematology
+  ferritin: hematology
+  blood_pressure: cardiovascular
+  heart_rate: cardiovascular
+  hdl: lipids
+  ldl: lipids
+  total_cholesterol: lipids
+  triglycerides: lipids
+  apob: lipids
+  lipoprotein_a: lipids
+  ast: hepatic
+  alt: hepatic
+  alp: hepatic
+  ggt: hepatic
+  bilirubin: hepatic
+  creatinine: renal
+  cystatin_c: renal
+  egfr: renal
+  uacr: renal
+  bun: renal
+  estradiol: endocrine
+  testosterone: endocrine
+  free_testosterone: endocrine
+  shbg: endocrine
+  lh: endocrine
+  fsh: endocrine
+  prolactin: endocrine
+  igf_1: endocrine
+  tsh: endocrine
+  cortisol: endocrine
+  fasting_glucose: glucose_metabolism
+  blood_glucose: glucose_metabolism
+  fasting_insulin: glucose_metabolism
+  hba1c: glucose_metabolism
+  uric_acid: renal
+  crp: inflammation
+  psa: reproductive
+  semen_analysis: reproductive
+
+# One half of the human-applicability gate on `reported_dosing`. A dose is only
+# a reported human dose when the evidence around it indicates a human took it.
+# This list is a necessary condition and not a sufficient one -- the animal
+# check below runs first and is the one that does the real work.
+human_terms:
+  - human
+  - humans
+  - man
+  - men
+  - woman
+  - women
+  - male
+  - males
+  - female
+  - females
+  - patient
+  - patients
+  - participant
+  - participants
+  - subject
+  - subjects
+  - volunteer
+  - volunteers
+  - user
+  - users
+  - people
+  - person
+  - adult
+  - adults
+  - bodybuilder
+  - bodybuilders
+  - athlete
+  - athletes
+  - lifter
+  - lifters
+  - guy
+  - guys
+  - clinical trial
+  - prescribed
+  - prescription
+  - my clients
+  - i took
+  - i run
+  - i use
+
+# The other half, and the strict one. A dose whose supporting span carries any
+# of these is refused outright: the evidence stays in the corpus and remains
+# perfectly good support for a mechanism, toxicology, renal or hepatic
+# discussion, but `5 mg/kg/day in rats` is not a human dose and has no route
+# into `reported_dosing`.
+animal_terms:
+  - rat
+  - rats
+  - mouse
+  - mice
+  - murine
+  - rodent
+  - rodents
+  - hamster
+  - hamsters
+  - guinea pig
+  - rabbit
+  - rabbits
+  - dog
+  - dogs
+  - canine
+  - cat
+  - cats
+  - feline
+  - horse
+  - horses
+  - equine
+  - pony
+  - cow
+  - cows
+  - cattle
+  - bovine
+  - steer
+  - heifer
+  - calf
+  - calves
+  - pig
+  - pigs
+  - swine
+  - porcine
+  - sheep
+  - ovine
+  - monkey
+  - monkeys
+  - primate
+  - primates
+  - macaque
+  - zebrafish
+  - veterinary
+  - animal
+  - animals
+  - livestock

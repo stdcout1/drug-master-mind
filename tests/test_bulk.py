@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from dmm.generation.bulk import BulkRunner, BulkTarget, corpus_fingerprint, load_ledger
+from dmm.generation.metadata import DoseReport, Ester, StructuredMetadata
 from dmm.ingestion.indexer import load_manifest
 
 from tests.conftest import ingest, open_retriever, write_transcript
@@ -34,7 +35,19 @@ class FakeReport:
     drug: str
     slug: str
     markdown: str = "---\nname: X\n---\n\n# X\n\n## Overview\n\nBody text."
-    stats: dict = field(default_factory=lambda: {"sections_with_content": 2, "total_evidence_items": 20})
+    stats: dict = field(default_factory=lambda: {
+        "sections_with_content": 2,
+        "total_evidence_items": 20,
+        "metadata_items": 4,
+        "metadata_rejected": 3,
+        "metadata_error": None,
+    })
+    metadata: StructuredMetadata = field(
+        default_factory=lambda: StructuredMetadata(
+            esters=[Ester(id="acetate", name="Acetate")],
+            reported_dosing=[DoseReport(context="performance_use_report")],
+        )
+    )
 
 
 class FakeBuilder:
@@ -300,3 +313,60 @@ def test_the_fingerprint_changes_with_the_writer_model(bulk_config, embedder, wo
     before = corpus_fingerprint(bulk_config, manifest)
     bulk_config.data["generation"]["writer_model"] = "some-other-model"
     assert corpus_fingerprint(bulk_config, manifest) != before
+
+
+def test_the_ledger_records_what_metadata_each_compound_produced(
+    bulk_config, embedder, workspace
+):
+    """A run of hundreds has to be triageable for metadata without opening a report.
+
+    "14 items" and "14 items, none of them esters" are different outcomes and
+    only one is worth investigating, so the breakdown is recorded per compound
+    rather than only a total.
+    """
+    seed_corpus(bulk_config, embedder, workspace)
+    bulk_config.data["bulk"]["evidence_floor"] = {"min_items": 0, "min_distinct_sources": 0}
+    with open_retriever(bulk_config, embedder) as retriever:
+        stats = make_runner(bulk_config, embedder, retriever).run()
+
+    ledger = load_ledger(bulk_config.resolve("bulk.ledger"))
+    written = [entry for entry in ledger.values() if entry["status"] == "written"]
+    assert written
+    for entry in written:
+        assert entry["metadata_items"] == 4
+        assert entry["metadata_rejected"] == 3
+        assert entry["metadata_fields"] == {"esters": 1, "reported_dosing": 1}
+        assert entry["metadata_error"] is None
+
+    assert stats.metadata_items == 4 * len(written)
+    assert stats.compounds_with_esters == len(written)
+    assert stats.compounds_with_dosing == len(written)
+    assert stats.metadata_failed == 0
+
+
+def test_a_compound_whose_metadata_failed_is_counted_separately(
+    bulk_config, embedder, workspace
+):
+    """The report was still written. A run must not report that as an unqualified
+    success, or two hundred drafts with empty frontmatter look like two hundred
+    good ones."""
+    seed_corpus(bulk_config, embedder, workspace)
+    bulk_config.data["bulk"]["evidence_floor"] = {"min_items": 0, "min_distinct_sources": 0}
+
+    class BrokenMetadata(FakeBuilder):
+        def build(self, drug, aliases=(), *, slug=None):
+            report = super().build(drug, aliases, slug=slug)
+            report.stats["metadata_error"] = "ModelError: ollama went away"
+            report.stats["metadata_items"] = 0
+            report.metadata = StructuredMetadata(error="ModelError: ollama went away")
+            return report
+
+    builder = BrokenMetadata(output_dir=bulk_config.resolve("report.output_dir"))
+    with open_retriever(bulk_config, embedder) as retriever:
+        stats = make_runner(bulk_config, embedder, retriever, builder=builder).run()
+
+    assert stats.written > 0, "the drafts are still the deliverable"
+    assert stats.failed == 0
+    assert stats.metadata_failed == stats.written
+    entry = next(iter(load_ledger(bulk_config.resolve("bulk.ledger")).values()))
+    assert entry["metadata_error"].startswith("ModelError")

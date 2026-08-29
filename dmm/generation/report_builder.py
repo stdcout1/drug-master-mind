@@ -28,6 +28,8 @@ from typing import Any, Callable, Collection, Sequence
 from dmm.config import Config, SectionSpec
 from dmm.debug import DebugWriter, slugify
 from dmm.generation.claim_check import ClaimRepairer, coverage_report
+from dmm.generation.metadata import StructuredMetadata
+from dmm.generation.metadata_extractor import MetadataExtractor
 from dmm.generation.organizer import ContentOrganizer, Outline
 from dmm.generation.prompts import hydration_summary
 from dmm.generation.section_writer import (
@@ -37,12 +39,17 @@ from dmm.generation.section_writer import (
 )
 from dmm.models.embeddings import Embedder
 from dmm.models.ollama_client import LocalLLM
+from dmm.report_frontmatter import render as render_frontmatter
 from dmm.retrieval.coverage import CoverageChecker, CoverageResult, evidence_digest
 from dmm.retrieval.hybrid_retriever import Evidence, HybridRetriever, RetrievalRun, merge_runs
 from dmm.retrieval.planner import RetrievalPlan, RetrievalPlanner
 from dmm.retrieval.reranker import Reranker, summarize_reranking
 
-REPORT_SCHEMA_VERSION = 3
+# 4 adds the structured metadata block: esters, reported human dosing, routes,
+# forms, pharmacokinetic figures and monitoring markers. A schema-3 document
+# simply has none of those keys, and `dmm.report_frontmatter` reads both, so
+# nothing has to be regenerated before a consumer works.
+REPORT_SCHEMA_VERSION = 4
 
 
 @dataclass
@@ -85,6 +92,11 @@ class Report:
     sections: list[SectionResult]
     generated_at: str
     stats: dict[str, Any] = field(default_factory=dict)
+    # Always present, possibly empty. A compound the corpus supports no
+    # structured metadata for still renders every array, and so does a run where
+    # extraction failed -- the report is the deliverable, and losing its
+    # frontmatter block is not a reason to lose the report.
+    metadata: StructuredMetadata = field(default_factory=StructuredMetadata)
 
     @property
     def sha256(self) -> str:
@@ -128,6 +140,12 @@ class ReportBuilder:
         self.debug = debug or DebugWriter(
             config.resolve("debug.dir", "debug"),
             enabled=bool(config.get("debug.save_intermediate_results", True)),
+        )
+        # The sixth operation. It reads the index directly, never the sections'
+        # evidence and never their prose, and it is deliberately not given
+        # `ped_context` -- see dmm/generation/metadata_extractor.py.
+        self.metadata_extractor = MetadataExtractor(
+            llm, config, retriever=retriever, debug=self.debug, log=log
         )
         self._ped_context: str | None = None
 
@@ -386,8 +404,9 @@ class ReportBuilder:
             if section.seeds_drug_context and result.evidence:
                 drug_context = evidence_digest(result.evidence, limit=12, chars=200)
 
+        metadata = self._extract_metadata(drug, alias_list[1:])
         generated_at = datetime.now(UTC).isoformat()
-        markdown = self._assemble(drug, alias_list, results)
+        markdown = self._assemble(drug, alias_list, results, metadata)
         return Report(
             drug=drug,
             slug=slug or slugify(drug),
@@ -395,6 +414,7 @@ class ReportBuilder:
             markdown=markdown,
             sections=results,
             generated_at=generated_at,
+            metadata=metadata,
             stats={
                 "sections": len(results),
                 "sections_with_content": sum(1 for item in results if item.markdown),
@@ -444,24 +464,63 @@ class ReportBuilder:
                     for result in results
                 ),
                 "embedding_api_calls": self.embedder.api_call_count if self.embedder else None,
+                # What the metadata stage produced, and what it refused. A large
+                # `metadata_rejected` beside a small `metadata_items` is the
+                # extractor overreaching and grounding holding; both being zero
+                # is retrieval finding nothing, which is a different problem.
+                "metadata_items": metadata.item_count,
+                "metadata_rejected": len(metadata.rejected),
+                "metadata_error": metadata.error or None,
             },
         )
 
-    def _assemble(self, drug: str, aliases: Sequence[str], results: Sequence[SectionResult]) -> str:
+    def _extract_metadata(self, drug: str, aliases: Sequence[str]) -> StructuredMetadata:
+        """Run the structured-metadata stage, and survive it failing.
+
+        A compound whose metadata extraction throws still gets its report. That
+        is the same isolation `BulkRunner` applies per compound, one level down:
+        nine sections of grounded prose are not worth discarding because a JSON
+        response for the frontmatter did not arrive, and a bulk run must not
+        acquire a new way to lose a day's work.
+        """
+        if not self.metadata_extractor.enabled:
+            return StructuredMetadata(model=self.metadata_extractor.model)
+        self.log("[metadata] structured fields")
+        try:
+            metadata = self.metadata_extractor.extract(drug=drug, aliases=aliases)
+        except Exception as exc:  # noqa: BLE001 - the report is the deliverable
+            self.log(f"  [metadata] failed: {type(exc).__name__}: {exc}")
+            return StructuredMetadata(
+                model=self.metadata_extractor.model, error=f"{type(exc).__name__}: {exc}"
+            )
+        counts = ", ".join(
+            f"{count} {name}" for name, count in metadata.counts().items() if count
+        )
+        self.log(
+            f"  [metadata] {counts or 'nothing grounded'}"
+            + (f", {len(metadata.rejected)} rejected" if metadata.rejected else "")
+        )
+        return metadata
+
+    def _assemble(
+        self,
+        drug: str,
+        aliases: Sequence[str],
+        results: Sequence[SectionResult],
+        metadata: StructuredMetadata | None = None,
+    ) -> str:
         name = _title_case(drug)
-        front_matter = "\n".join(
-            [
-                "---",
-                f"schema_version: {REPORT_SCHEMA_VERSION}",
-                f'name: "{name}"',
-                f'generic_name: "{drug.lower()}"',
-                f"aliases: {json.dumps(list(aliases[1:]))}",
-                "drug_classes: []",
-                'cas_number: ""',
-                'atc_code: ""',
-                "---",
-                "",
-            ]
+        front_matter = render_frontmatter(
+            {
+                "schema_version": REPORT_SCHEMA_VERSION,
+                "name": name,
+                "generic_name": drug.lower(),
+                "aliases": list(aliases[1:]),
+                "drug_classes": [],
+                "cas_number": "",
+                "atc_code": "",
+                **(metadata or StructuredMetadata()).frontmatter(),
+            }
         )
         parts = [front_matter, f"# {name}", ""]
         for result in results:
@@ -496,6 +555,7 @@ class ReportBuilder:
                 "coverage": self.coverage.model,
                 "organizer": self.organizer.model,
                 "writer": self.writer.model,
+                "metadata": self.metadata_extractor.model,
                 "embedding": self.embedder.model if self.embedder else None,
                 "rerank_mode": self.reranker.mode,
             },
@@ -503,6 +563,14 @@ class ReportBuilder:
             "chunking_settings": self.config.get("chunking"),
             "stats": report.stats,
             "sections": [result.dossier_entry() for result in report.sections],
+            # The frontmatter carries evidence references; this is where they
+            # resolve. `evidence` holds the same `Evidence.provenance()` records
+            # every other stage writes, so a metadata field traces to its source
+            # id, chunk id, locator, hash and URL through the machinery that
+            # already exists rather than through a second citation system.
+            "structured_metadata": report.metadata.dossier(
+                schema_version=REPORT_SCHEMA_VERSION
+            ),
             "draft_sha256": report.sha256,
         }
         dossier_path = dossier_dir / f"{report.slug}.json"

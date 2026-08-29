@@ -1,0 +1,137 @@
+"""Reading a generated report's frontmatter.
+
+The frontmatter is the contract between this repository and whatever consumes
+the reports, and that consumer does not live here. This module is the reference
+implementation of the reading half: what the keys are, what a missing one means,
+and what a backend can rely on being present.
+
+Two schema versions are in circulation and both must work.
+
+*Schema 3* is every report generated before structured metadata existed. It has
+``schema_version``, ``name``, ``generic_name``, ``aliases`` and three empty
+placeholders. It carries no ``esters`` key at all.
+
+*Schema 4* adds the structured block. Every one of its arrays is always present,
+possibly empty.
+
+``read`` normalises both into the same dictionary, so a consumer never branches
+on the version and never has to regenerate an old report before it can be read.
+A schema-3 document reads back with ``esters == []``, which is the same value a
+schema-4 metformin report has — and that is correct in both cases, because
+neither one carries ester metadata. What it never means is "this compound has no
+esters"; it means this document does not record any.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Mapping
+
+import yaml
+
+from dmm.generation.metadata import METADATA_FIELDS
+
+# The frontmatter keys that predate structured metadata.
+BASE_FIELDS: tuple[str, ...] = (
+    "name",
+    "generic_name",
+    "aliases",
+    "drug_classes",
+    "cas_number",
+    "atc_code",
+)
+
+_STRING_FIELDS = frozenset({"name", "generic_name", "cas_number", "atc_code"})
+_MAPPING_FIELDS = frozenset({"primary_formulation"})
+
+DELIMITER = "---"
+
+
+def split(markdown: str) -> tuple[dict[str, Any], str]:
+    """Separate the YAML block from the body.
+
+    A document with no frontmatter is not an error: it yields an empty mapping
+    and its own text, so a hand-authored draft can be passed through this
+    without special-casing.
+    """
+    text = str(markdown)
+    if not text.startswith(DELIMITER):
+        return {}, text
+    lines = text.splitlines(keepends=True)
+    for index in range(1, len(lines)):
+        if lines[index].strip() == DELIMITER:
+            block = "".join(lines[1:index])
+            body = "".join(lines[index + 1 :])
+            try:
+                loaded = yaml.safe_load(block)
+            except yaml.YAMLError:
+                return {}, text
+            return (loaded if isinstance(loaded, dict) else {}), body.lstrip("\n")
+    return {}, text
+
+
+def read(markdown: str) -> tuple[dict[str, Any], str]:
+    """Parse a report into normalised frontmatter and its body."""
+    raw, body = split(markdown)
+    return normalize(raw), body
+
+
+def read_file(path: Path) -> tuple[dict[str, Any], str]:
+    return read(Path(path).read_text(encoding="utf-8"))
+
+
+def normalize(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Fill in what a document does not carry, without inventing anything.
+
+    Every structured key ends up present with an empty value, which is what lets
+    a consumer write ``document["reported_dosing"]`` against a schema-3 report
+    from last month and a schema-4 report from this morning alike.
+    """
+    raw = raw if isinstance(raw, Mapping) else {}
+    record: dict[str, Any] = {"schema_version": _version(raw.get("schema_version"))}
+
+    for field in BASE_FIELDS:
+        value = raw.get(field)
+        if field in _STRING_FIELDS:
+            record[field] = str(value) if value is not None else ""
+        else:
+            record[field] = list(value) if isinstance(value, list) else []
+
+    for field in METADATA_FIELDS:
+        value = raw.get(field)
+        if field in _MAPPING_FIELDS:
+            record[field] = dict(value) if isinstance(value, Mapping) else {}
+        else:
+            record[field] = list(value) if isinstance(value, list) else []
+
+    # Anything a future schema adds is carried through rather than dropped, so
+    # this reader does not have to be the newest thing in the room to be useful.
+    for key, value in raw.items():
+        record.setdefault(key, value)
+    return record
+
+
+def _version(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def render(mapping: Mapping[str, Any]) -> str:
+    """Serialise a frontmatter mapping into the block a report opens with.
+
+    ``yaml.safe_dump`` rather than string concatenation, because the fields are
+    no longer all short and safe: a compound name containing a quotation mark
+    used to produce a document that did not parse, and a ``generic_name`` of
+    ``no`` or ``on`` would have read back as a boolean. Insertion order is
+    preserved, so the block still reads top to bottom the way it was written.
+    """
+    block = yaml.safe_dump(
+        dict(mapping),
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+        width=100,
+    )
+    return f"{DELIMITER}\n{block}{DELIMITER}\n"

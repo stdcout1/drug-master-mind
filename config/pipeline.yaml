@@ -219,6 +219,67 @@ generation:
     enabled: true
     max_attempts: 1
     num_predict: 2600
+  # The structured-metadata stage. Temperature is near zero because nothing here
+  # is a judgement call: the pass transcribes what the passages say into fields,
+  # and every field is checked against those passages afterwards.
+  metadata_model: qwen3.5:9b
+  metadata_temperature: 0.1
+  # The dosing pass produces the biggest response of the three -- a dozen entries
+  # each carrying an amount, a frequency, nuance lines and quoted spans. A
+  # truncated structured response is worse than a failed one, so watch
+  # `salvaged_json_responses` in the stats block: nonzero means this is too
+  # tight, the same way 2000 was too tight for the organizer once its outline
+  # started carrying grounded details.
+  metadata_num_predict: 3000
+
+metadata:
+  # Structured metadata rendered into the report's frontmatter: esters, reported
+  # human dosing, routes, formulations, pharmacokinetic figures and monitoring
+  # markers, each grounded in the corpus the same way a promoted claim is.
+  #
+  # On by default. The intended end state is one `report` command producing one
+  # coherent draft, not a second manual step to obtain frontmatter. It costs
+  # three model calls per compound against roughly forty-five for the sections.
+  enabled: true
+  # Retrieval queries and corpus spelling policy. An editorial list about how
+  # this corpus writes things, kept beside wiki_sources.yaml rather than here.
+  objectives_file: config/metadata_objectives.yaml
+  # Per objective, and deliberately above a section's 45. This path is
+  # recall-oriented: a passage retrieved and then rejected by grounding costs one
+  # line in metadata_rejected.json, while an ester that is never retrieved cannot
+  # be recovered by any later stage. Missing one legitimate ester or dose is the
+  # expensive failure here; reading a few irrelevant passages is not.
+  retrieval_limit: 60
+  # The union across the three objectives, labelled E1..En exactly once so an
+  # `evidence_refs: [E12]` in the frontmatter names one passage in the dossier.
+  # A safety cap rather than a cost control -- prompt size is bounded by
+  # pass_evidence_limit below, and an item outside the union is an item no pass
+  # can cite and no reviewer can resolve.
+  evidence_limit: 180
+  # What one pass is shown: its own objective's results, in its own ranked
+  # order, carrying the shared labels.
+  pass_evidence_limit: 45
+  max_queries_per_objective: 40
+  # Note what is NOT here: span_reserve, max_items_per_source, fusion_mode,
+  # chunk sizes. Metadata retrieval calls the same retriever with its own queries
+  # and its own limit and overrides none of the tuning above, which is what makes
+  # it structurally unable to change what a section retrieves.
+  hydration:
+    context_chars: 250
+    context_budget: 12000
+  esters:
+    # An ester name outside the known vocabulary is promoted only once this many
+    # distinct sources write it. One source cannot tell a real ester this project
+    # has not met from a Whisper mis-transcription, and the corpus already
+    # contains a garbled example ("hexahydrobenzyl carbonate (hexabolon)"). The
+    # passage stays retrievable either way; only the claim that it names an ester
+    # is refused.
+    min_sources_for_unlisted: 2
+  dosing:
+    max_entries: 24
+    # The reported wording kept beside each dose. Same idea as a key detail's
+    # supporting span: the smallest useful piece of the source, not the passage.
+    reported_text_chars: 240
 
 report:
   sections_file: config/report_sections.yaml

@@ -141,6 +141,83 @@
   `writer_evidence.json` and `writer_evidence.txt` (what the writer was handed,
   with what disposition and how much surrounding context),
   `claim_coverage.json` (promoted and then not written), `section.md`.
+- Structured metadata is a sixth operation, not a sixth job for the writer.
+  `dmm/generation/metadata_extractor.py` runs its own retrieval over the index
+  and its own extraction calls; the section writer keeps writing prose. Never
+  derive metadata from the generated Markdown. The prose is downstream content,
+  and a trenbolone report can be entirely correct while naming one of the three
+  esters the corpus documents — which is the whole reason this retrieves
+  separately instead of scraping the finished document.
+- Metadata retrieval calls the existing retriever with its own queries and its
+  own `limit` and overrides nothing else. `span_reserve`,
+  `max_items_per_source`, `fusion_mode`, the channel weights and hydration are
+  read off the retriever exactly as a section leaves them, and that is what makes
+  this path unable to change what a section retrieves. Recall comes from asking
+  more questions. `tests/test_metadata.py` fails if those names appear in the
+  extractor at all.
+- `PED.md` is not passed to the metadata extractor. The objectives already
+  encode what a performance-focused reader wants to know; an extractor that
+  never receives the document cannot answer from it. Keep that a missing wire
+  rather than a sentence in a prompt.
+- The eight `DOSE_CONTEXTS` and the PK parameter names are constants in
+  `dmm/generation/metadata.py`, not configuration. A consumer switches on them.
+  There is no veterinary or animal context and there must not be one: animal
+  literature stays legitimate evidence for mechanism and toxicology, and animal
+  dosing has no representation to leak into.
+- A reported dose is checked against the span the model quoted, not the whole
+  passage, and four guards live there. Each was added after a real run
+  published something nobody said: numbers must be in the span (`50 milligrams
+  every 10 to 14 days` became `100 mg` weekly); a span offering more amounts in
+  the unit than the entry uses is ambiguous and refused (`50 mg three times per
+  week … 25 milligrams per week` became `75 mg/week`); the figure must be
+  written against the unit, or body weights read as doses (`270 or 300 pounds`
+  became `270-350 mg`); and a per-body-weight span may not be recorded as an
+  absolute amount (`one milligram per one pound` became `1 mg/week`, wrong by a
+  factor of the reader's weight); and an amount the span attributes to a named
+  substance must be attributed to this compound (a passage about
+  trenbolone-induced insomnia mentioned "100 to 200 milligrams of 5-HT", which
+  became a trenbolone dose of 700-1400 mg/week). Retrieval returns passages
+  *about* a compound, which is not the same as every sentence in them being
+  about it. Do not loosen any of these to recover an entry.
+  Duration is deliberately held to the looser passage-wide standard and dropped
+  rather than failing the entry, because "for twelve weeks" is usually the next
+  clause.
+- Prompt text competes for attention; a required schema field does not. When a
+  field matters, require it in the grammar. A run once returned twelve correct
+  dose entries with no `unit` on any of them, and every one was refused.
+- Per-body-weight doses are represented, with `basis: body_weight`, and pounds
+  are never converted to kilograms. Removing the old unit ban removed one of the
+  three refusals keeping animal dosing out, so for a per-weight dose an animal
+  term anywhere in the cited evidence disqualifies it, not only one in the span.
+  Do not relax that without restoring a third gate.
+- Routes and forms answer the same locality question a dose does, by a different
+  route. A dose says what it is *of*, so `attributed_substance` reads that; a
+  route or a form is a noun phrase ("injectable testosterone", "testosterone
+  pellets"), so the clause is read instead and the vocabulary of "some other
+  substance" is `catalog/compounds.json` — the record this repository already
+  builds, never a hand-written list of words that are not substances. A span
+  naming the compound passes; a span naming a different catalog compound in the
+  term's own clause is refused; anything else is not judged. One clean span is
+  enough for a term, because a term supported by three quotations is supported
+  by any of them. A missing catalog turns the check off rather than on, which is
+  the opposite of how `load_policy` fails and is deliberate: this list only ever
+  removes items, so an empty one must refuse nothing.
+- Empty means empty. `esters: []` is the answer for metformin, for a peptide and
+  for an oral tablet, and a placeholder such as `none`, `oral` or `n/a` is never
+  correct. Top-level arrays are always present; fields inside an object are
+  omitted when unsupported, which is the same rule `Evidence.provenance()`
+  follows per source type. An empty list says the document records no such
+  metadata, never that the compound has none.
+- Ester ids collapse case, spacing, hyphens and a leading parent word, plus an
+  explicit variant table. Nothing fuzzier. One letter separates a transcription
+  error from a different ester, and an extractor asked for aliases has already
+  filed `hexahydrobenzylcarbonate` under `acetate` once — an alias now has to
+  normalize onto the same id, and an ester attribution on a dose has to name an
+  ester the identity pass already accepted.
+- `config/metadata_objectives.yaml` is spelling policy, not knowledge. Every
+  list in it answers "how might a source have written this". Adding an ester
+  name there does not assert that any compound has it, and nothing reaches a
+  report because it appears there.
 - Atomic fact extraction is expensive (hours for the full corpus) and cached per
   chunk. Keep it resumable: never invalidate the cache except through
   `facts.prompt_version`, and bump that whenever the extraction prompt changes.

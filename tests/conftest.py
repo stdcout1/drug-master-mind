@@ -261,6 +261,17 @@ sections:
                 "final_rerank_k": 20,
                 "max_coverage_iterations": 1,
             },
+            # The real spelling policy, by absolute path so the suite does not
+            # depend on the working directory. Unlike report_sections.yaml this
+            # is not stubbed: its ester vocabulary, its unit spellings and its
+            # animal-term list are the behaviour under test, and a test that
+            # supplied its own would stop noticing if somebody emptied the real
+            # one.
+            "metadata": {
+                "objectives_file": str(
+                    Path(__file__).resolve().parents[1] / "config" / "metadata_objectives.yaml"
+                )
+            },
             "report": {
                 "sections_file": str(workspace / "config" / "report_sections.yaml"),
                 "output_dir": str(workspace / "drafts"),

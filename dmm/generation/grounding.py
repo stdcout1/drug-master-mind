@@ -130,6 +130,16 @@ def numeric_values(text: str) -> set[str]:
     return values
 
 
+def with_number_words(text: str) -> str:
+    """Normalised text with spelled-out numbers written as digits.
+
+    "one milligram per one pound" becomes "1 milligram per 1 pound", so a caller
+    matching a figure against how a source wrote it does not have to care which
+    of the two forms a speaker used. Transcripts use both, often in one sentence.
+    """
+    return _WORD.sub(lambda m: _NUMBER_WORDS.get(m.group(0), m.group(0)), normalize(text))
+
+
 def number_expressions(text: str, *, words: bool = True) -> set[tuple[str, ...]]:
     """Numbers as they were written, with ranges and ratios kept whole.
 
@@ -139,9 +149,7 @@ def number_expressions(text: str, *, words: bool = True) -> set[tuple[str, ...]]
     "3 weeks" in another has not preserved "2-3 days", and a set of loose values
     cannot tell those apart.
     """
-    normalized = normalize(text)
-    if words:
-        normalized = _WORD.sub(lambda m: _NUMBER_WORDS.get(m.group(0), m.group(0)), normalized)
+    normalized = with_number_words(text) if words else normalize(text)
     found: set[tuple[str, ...]] = set()
     for match in _EXPRESSION.finditer(normalized):
         values = tuple(_canonical(value) for value in _NUMBER.findall(match.group(0)))
@@ -302,8 +310,18 @@ def _strings(value: Any, limit: int = 8) -> list[str]:
     return out
 
 
-def _labels(value: Any, limit: int = 8) -> list[str]:
+def labels(value: Any, limit: int = 8) -> list[str]:
+    """Evidence labels from a model-supplied list.
+
+    The brackets are stripped because a model asked for ``E12`` routinely answers
+    ``[E12]``, having just read forty-five items rendered with them, and throwing
+    away an otherwise grounded claim over that is not a standard worth holding.
+    """
     return [text.strip("[]") for text in _strings(value, limit=limit)]
+
+
+# The private spelling this module has always used internally.
+_labels = labels
 
 
 def validate_detail(

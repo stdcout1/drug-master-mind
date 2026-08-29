@@ -1,0 +1,778 @@
+# Report format
+
+The parsing contract for `drafts/rag/<slug>.md` and its dossier
+`drafts/rag/source-dossiers/<slug>.json`.
+
+This document exists because the consumer of these reports does not live in this
+repository. It is written to be enough, on its own, to build a deterministic
+parser: every key, every value a key may take, which vocabularies are closed and
+which may grow, and what each value does and does not assert. Nothing here is
+inferred from an example — the vocabularies are transcribed from the constants
+and configuration files named beside them, and the paths to those files are
+given so a parser can be regenerated when they change.
+
+Read it top to bottom once. §1–§3 are the file and how to open it, §4–§6 are the
+frontmatter, §7 is the body, §8 is the dossier, and §9 is a checklist for the
+implementation.
+
+---
+
+## 1. The two artifacts
+
+| artifact | path | what it is |
+|---|---|---|
+| report | `drafts/rag/<slug>.md` | YAML frontmatter + Markdown prose |
+| dossier | `drafts/rag/source-dossiers/<slug>.json` | the provenance behind it |
+
+Both paths are configurable (`report.output_dir`, `report.dossier_dir` in
+`config/pipeline.yaml`) but the pairing is by `<slug>` and is stable.
+
+The dossier's `draft_sha256` is the SHA-256 of the report file's exact bytes
+(UTF-8). A parser that reads both should verify it; a mismatch means the two are
+from different runs and the `evidence_refs` in the frontmatter may not resolve.
+
+Both files are UTF-8. The report always ends with a single trailing newline.
+
+---
+
+## 2. Opening the report
+
+```
+---\n
+<YAML block>
+---\n
+<Markdown body>
+```
+
+The reference reader is `dmm/report_frontmatter.py` (`split`, `read`,
+`normalize`, `render`). The algorithm is:
+
+1. If the text does not start with `---`, there is no frontmatter: the mapping is
+   empty and the whole text is the body. This is not an error.
+2. Otherwise scan forward for the first line whose stripped content is exactly
+   `---`. Everything between the two delimiters is the YAML block; everything
+   after is the body, with leading newlines stripped.
+3. Parse the block with a safe YAML loader. If it fails to parse, or does not
+   produce a mapping, treat the document as having no frontmatter rather than
+   raising.
+
+The block is emitted by `yaml.safe_dump(..., sort_keys=False,
+allow_unicode=True, default_flow_style=False, width=100)`. Consequences a parser
+should know:
+
+- Key order is insertion order, not alphabetical. **Do not rely on order** —
+  read by key.
+- Lists are block-style (`- item` on its own line), never `[a, b]`.
+- Strings are quoted only when YAML requires it. `cas_number: ''` is an empty
+  string; a `generic_name` that would otherwise parse as a boolean (`no`, `on`,
+  `y`) is quoted. Use a real YAML parser, never a line-by-line regex.
+- Long values wrap at column 100. A folded scalar is still one string.
+
+---
+
+## 3. Schema versions
+
+`schema_version` is an integer. Two versions are in circulation.
+
+| version | contains |
+|---|---|
+| 3 | `schema_version`, `name`, `generic_name`, `aliases`, `drug_classes`, `cas_number`, `atc_code` — and nothing else |
+| 4 | all of the above plus the structured metadata block in §5 |
+
+A schema-3 report carries no `esters` key at all. **Normalise both into one
+shape**: fill every missing key with its empty value (`[]` for arrays, `""` for
+strings, `{}` for `primary_formulation`) so downstream code never branches on the
+version. That is what `normalize()` does, and it is the recommended behaviour for
+any reimplementation.
+
+Two rules for forward compatibility:
+
+- Carry through any key you do not recognise rather than dropping it. A future
+  schema will add keys before it changes existing ones.
+- Treat an unknown `schema_version` greater than 4 as 4 plus unknown extras. The
+  keys documented here are not renamed or repurposed across versions.
+
+---
+
+## 4. Frontmatter: the base fields
+
+Present in every version.
+
+| key | type | notes |
+|---|---|---|
+| `schema_version` | int | `3` or `4`. Non-integer or missing reads as `0`. |
+| `name` | string | Display name, title-cased from the report's compound name. Never empty in practice. |
+| `generic_name` | string | The compound name lower-cased. **Not** a curated INN — it is `name.lower()`. |
+| `aliases` | list[string] | Alternative names from the compound catalog. May be empty. Free text, no vocabulary. |
+| `drug_classes` | list[string] | **Always `[]`.** Declared placeholder; no extractor populates it. |
+| `cas_number` | string | **Always `''`.** Declared placeholder. |
+| `atc_code` | string | **Always `''`.** Declared placeholder. |
+
+The three placeholders are part of the contract so the shape does not change
+when they are eventually filled. Render them as absent, not as known-empty.
+
+---
+
+## 5. Frontmatter: the structured metadata block (v4)
+
+Eleven keys, listed here in the order they are written. **Ten are always
+present**, possibly empty. `primary_formulation` is the single exception: it is
+omitted entirely when unsupported, so a parser must default it rather than
+index it.
+
+| key | type | always present | populated |
+|---|---|---|---|
+| `routes` | list[string] | yes | yes |
+| `forms` | list[string] | yes | yes |
+| `primary_formulation` | object | **no** | yes |
+| `esters` | list[object] | yes | yes |
+| `reported_dosing` | list[object] | yes | yes |
+| `reported_concentrations` | list | yes | **no — always `[]`** |
+| `pharmacokinetics` | list[object] | yes | yes |
+| `monitoring` | list[object] | yes | yes |
+| `risk_domains` | list | yes | **no — always `[]`** |
+| `lab_interferences` | list | yes | **no — always `[]`** |
+| `source_disagreements` | list | yes | **no — always `[]`** |
+
+The four unpopulated arrays have no extractor yet. They are emitted so the
+consumer contract is complete from v4 rather than growing keys per release; a
+parser should model them now and render nothing for them.
+
+### 5.1 What an empty array means
+
+`esters: []` is a correct and common answer — for metformin, for a peptide, for
+anything not esterified. It means **this document records no ester metadata**. It
+does not mean the compound has no esters, and it must never be displayed as a
+claim that it has none. The same reading applies to every array here: absence is
+a statement about the corpus that was indexed, not about the compound.
+
+There are no placeholder values anywhere in this schema. You will never see
+`ester: none`, `route: n/a`, or `unit: unknown`. If a value is not there, the key
+is absent or the array is empty.
+
+### 5.2 Omitted vs. null inside an object
+
+Inside an object, a field the source did not support is **omitted**. It is never
+`null` and never an empty string. So:
+
+```yaml
+- context: community_report
+  reported_text: 50 milligrams of Trenbolone base per ampule
+  dose: {value: 50, unit: mg}
+  ester: hexahydrobenzylcarbonate
+  evidence_refs: [E20]
+```
+
+has no `frequency`, no `normalized`, no `routes`, no `duration`, no `nuance` —
+because the source stated none of them. Use `.get()` semantics throughout; never
+assume a key.
+
+---
+
+## 6. Field reference
+
+### 6.1 `routes` — list[string]
+
+Canonical route ids. Closed at parse time in the sense that a value outside this
+list will not appear, but the list itself lives in `config/metadata_objectives.yaml`
+under `routes:` and **may gain members**. Handle an unknown id by passing it
+through rather than by failing.
+
+```
+buccal  inhaled  injection  intramuscular  intranasal
+intravenous  oral  subcutaneous  sublingual  transdermal
+```
+
+`injection` is deliberately weaker than the others. It means *a source said this
+is injected and did not say where*. Do not display it as a peer of
+`intramuscular` and do not resolve it into one; if both appear, the specific
+route is the stronger claim and `injection` is a separate, coarser source
+statement.
+
+A route in this list may have arrived from the identity extraction pass or been
+promoted from a `reported_dosing` entry's own `routes`. Both are grounded the
+same way; the frontmatter does not distinguish them. The dossier does (§8.3).
+
+### 6.2 `forms` — list[string]
+
+Canonical dosage-form ids, from `config/metadata_objectives.yaml` under `forms:`.
+Same growth rule as routes.
+
+```
+capsule  injectable_oil  injectable_solution  injectable_suspension
+lyophilized_powder  nasal_spray  oral_solution  oral_suspension
+pellet  tablet  transdermal_cream  transdermal_gel  transdermal_patch  troche
+```
+
+### 6.3 `primary_formulation` — object, key omitted when absent
+
+```yaml
+primary_formulation:
+  ester: undecylenate
+```
+
+Exactly one key, `ester`, whose value is always an `id` that also appears in
+`esters[]`. Present only when the sources distinguish the form the compound is
+*usually* sold or discussed as from the other forms that exist — which is
+uncommon. Default it to `{}` and treat `{}` as "not distinguished".
+
+### 6.4 `esters` — list[object]
+
+```yaml
+esters:
+- id: undecylenate
+  name: Undecylenate
+  compound_name: Boldenone undecylenate   # omitted when no source wrote one
+  aliases: []
+  evidence_refs: [E12, E93]
+```
+
+| field | type | present |
+|---|---|---|
+| `id` | string | always |
+| `name` | string | always |
+| `compound_name` | string | only when a source wrote the full name |
+| `aliases` | list[string] | always (may be empty) |
+| `evidence_refs` | list[string] | always in practice; treat as optional |
+
+`id` is a normalised identifier: lower-case ASCII letters and digits, starting
+with a letter, 3–64 characters, matching `^[a-z][a-z0-9]{2,63}$`. It is derived
+from the spelling a source used by collapsing case, spacing, hyphens and accents
+and stripping a leading parent-compound word — so `Boldenone undecylenate`,
+`boldenone-undecylenate` and `Undecylenate` all yield `undecylenate`.
+
+The ids this pipeline recognises without corroboration (from
+`config/metadata_objectives.yaml` under `esters.vocabulary`):
+
+```
+acetate  acetonide  benzoate  butyrate  caproate  cypionate  decanoate
+dipropionate  enanthate  hemisuccinate  heptanoate  hexahydrobenzylcarbonate
+isocaproate  laurate  phenylpropionate  propionate  undecanoate  undecylenate
+valerate
+```
+
+**An id outside that list can and does appear.** An unrecognised ester name is
+promoted when at least `metadata.esters.min_sources_for_unlisted` (default 2)
+distinct sources write it — which is how a real ester this vocabulary has not met
+gets through while a single mis-transcription does not. A parser must therefore
+treat `id` as an open string and use the list above only for display niceties,
+never as a validation gate.
+
+`aliases` holds other spellings **of this same ester**, never a different ester.
+Two entries in `esters[]` are always two chemically distinct esters.
+
+### 6.5 `reported_dosing` — list[object]
+
+The largest field, and the one whose semantics matter most.
+
+```yaml
+reported_dosing:
+- context: performance_use_report
+  reported_text: many bodybuilders run 300 to 500 milligrams a week
+  dose: {min: 300, max: 500, unit: mg}
+  frequency: {count: 1, period: week}
+  normalized:
+    amount_per_week: {min: 300, max: 500, unit: mg/week, derived: true}
+  ester: undecylenate
+  routes: [intramuscular]
+  duration: {min: 12, max: 16, unit: week}
+  nuance: [The author distinguishes this from a lower starting range.]
+  evidence_refs: [E19]
+```
+
+| field | type | present |
+|---|---|---|
+| `context` | string (closed vocabulary) | always |
+| `reported_text` | string | almost always; treat as optional |
+| `dose` | Quantity | always |
+| `frequency` | Frequency | only when a source stated a schedule |
+| `normalized` | object | only when `frequency` is present |
+| `ester` | string | only when attributed to an ester in `esters[]` |
+| `routes` | list[string] | only when a source named a route |
+| `duration` | Quantity (`unit` in day/week/month) | only when a source stated one |
+| `nuance` | list[string] | only when there is context the numbers lose |
+| `evidence_refs` | list[string] | always in practice |
+
+#### `context` — closed vocabulary, exactly eight values
+
+Defined in `dmm/generation/metadata.py` as `DOSE_CONTEXTS`. This is a **closed
+contract**: a ninth value will not appear without a schema version bump. It is
+safe to model as an enum and to switch exhaustively.
+
+| value | meaning |
+|---|---|
+| `approved_human` | an approved indication or prescribing information for people |
+| `off_label_human` | prescribed to people for something other than the approved use |
+| `clinical_trial` | a dose given to participants in a study |
+| `case_report` | a single published patient |
+| `observational` | a survey or cohort describing what a population was taking |
+| `performance_use_report` | a source describing common bodybuilding or performance practice |
+| `community_report` | a forum, wiki or community account |
+| `author_opinion` | the speaker or author describing what they themselves use or advise |
+
+There is deliberately **no veterinary, animal_study or animal_experiment value**,
+and there never will be. Animal literature stays in the corpus and can support
+the prose; a dose given to animals has no representation in this schema and does
+not appear in `reported_dosing` under any context. A consumer therefore does not
+need to filter for it.
+
+The context is classified from what the passage says, not from the kind of
+document it came from: a transcript quoting a study can be `clinical_trial`, and
+a wiki page summarising prescribing information can be `approved_human`.
+
+#### `dose` — Quantity
+
+```
+{value: N, unit: U}                      a single figure
+{min: N, max: M, unit: U}                a range
+{value: N, unit: U, basis: body_weight}  per unit of body weight
+```
+
+Exactly one of these two shapes: either `value`, or `min` **and** `max`. Never
+all three, never a lone `min`. A range whose ends are equal is emitted as a
+`value`.
+
+`unit` is one of twelve, from `DOSE_UNITS`. **Closed vocabulary.**
+
+| absolute | per body weight |
+|---|---|
+| `mcg` `mg` `g` `IU` | `mcg/kg` `mg/kg` `g/kg` `IU/kg` `mcg/lb` `mg/lb` `g/lb` `IU/lb` |
+
+`basis` is present **only** on a per-body-weight quantity, where its value is
+always the string `body_weight`. It is carried explicitly so a consumer can tell
+the two kinds apart without parsing the unit string.
+
+Rules a parser and a display layer must respect:
+
+- **Never add an absolute figure to a per-weight one.** `5 mg/kg` is not a dose
+  until a body mass is chosen, and this pipeline never chooses one.
+- **Pounds are not converted to kilograms**, and `mcg` is not converted to `mg`.
+  The figure and the unit are the ones the source wrote. If you want a common
+  unit, do the conversion in the consumer and label it as yours.
+- Numbers are YAML ints when integral and floats otherwise. `175` and `3.5` are
+  both possible; parse as a number, not as an int.
+- The amount is always greater than zero. A source saying "the tolerable dose is
+  zero" produces no entry, because that is the absence of a dose rather than one.
+
+#### `frequency` — Frequency
+
+Two shapes, and only two:
+
+```
+{count: N, period: P}    N times per P    P in {day, week}
+{every: N, unit: U}      once every N U   U in {day, week}
+```
+
+`count` and `every` are positive integers. `period` and `unit` are from
+`FREQUENCY_PERIODS`, a **closed** two-value vocabulary: `day`, `week`.
+
+The key is **omitted entirely** when the source gave an amount and no schedule.
+That is common and is not a defect: display "500 mg, schedule not stated", never
+"500 mg per week".
+
+#### `normalized` — derived, never reported
+
+```yaml
+normalized:
+  amount_per_week: {min: 300, max: 500, unit: mg/week, derived: true}
+```
+
+Present only when `frequency` is present. One key, `amount_per_week`, holding a
+Quantity plus `derived: true`.
+
+`derived: true` is always there and always `true`. It is the schema saying out
+loud that **no source wrote this number** — it was computed here from `dose` and
+`frequency` by ordinary arithmetic. Display it as derived, beside the reported
+figure, never in place of it:
+
+> Reported: 50 mg every other day — Normalized: ≈175 mg/week
+
+The arithmetic, if you need to verify it:
+
+| frequency | administrations per week |
+|---|---|
+| `{count: N, period: day}` | `N × 7` |
+| `{count: N, period: week}` | `N` |
+| `{every: N, unit: day}` | `7 / N` |
+| `{every: N, unit: week}` | `1 / N` |
+
+The unit gains a `/week` suffix and is otherwise unchanged: `mcg/day` normalizes
+to `mcg/week`, not to `mg/week`. A per-body-weight dose normalizes the same way
+and stays per-body-weight — `5 mg/kg/day` becomes `35 mg/kg/week` and keeps
+`basis: body_weight`. Ranges scale at both ends and stay ranges.
+
+#### `ester`, `routes`, `duration`, `nuance`
+
+`ester` is an `id` that also appears in `esters[]`; an attribution that cannot
+point at an ester in this document's own list is dropped rather than published.
+
+`routes` is a **list**, always, even with one member — sources name more than one
+("50 to 75 milligrams intramuscularly or subcutaneously weekly") and a singular
+field lost both. Values are route ids from §6.1.
+
+`duration` is a Quantity whose `unit` is from `DURATION_UNITS`, a **closed**
+vocabulary: `day`, `week`, `month`.
+
+`nuance` is a list of short free-text notes, each traceable to the cited
+evidence. It carries what the numbers alone lose — that a range was described for
+experienced users, that it was reported alongside testosterone. It is prose and
+has no vocabulary; render it verbatim.
+
+#### Entries are never merged across sources
+
+Three sources reporting 200–300, 300–500 and 500 mg/week produce **three
+entries**. They are not merged into 200–500 and not averaged into 350. Two
+entries are collapsed into one only when their entire structured payload is
+identical — context, dose, frequency, ester, routes, duration and every nuance
+line — and then their `evidence_refs` are unioned. A single differing nuance line
+keeps them apart, deliberately.
+
+So a consumer must expect several entries with overlapping ranges, and must not
+present them as one consensus figure. They are separate reports and the
+disagreement between them is information.
+
+### 6.6 `pharmacokinetics` — list[object]
+
+```yaml
+pharmacokinetics:
+- parameter: active_life
+  min: 2
+  max: 3
+  unit: day
+  ester: acetate          # omitted when unattributed
+  evidence_refs: [E31]
+```
+
+The Quantity is **flattened onto the object** here — `value`/`min`/`max`/`unit`
+are top-level fields of the entry, not nested under a `dose` key. Same
+one-of-two-shapes rule as §6.5.
+
+`parameter` is from `PK_PARAMETERS`, a **closed** vocabulary of eight:
+
+```
+half_life  terminal_half_life  active_life  release_duration
+duration_of_action  time_to_peak  clearance  bioavailability
+```
+
+These are distinct quantities and are never collapsed into one another. A source
+reporting "active life: 2–3 days" supports `active_life` and says nothing about a
+terminal half-life. Do not merge them in the display either.
+
+`unit` is from `PK_UNITS`, **closed**:
+
+```
+hour  day  week  month  percent  L/h  mL/min
+```
+
+Two entries with the same `parameter` and different figures is a **correct**
+result, not a duplicate to resolve: sources disagree about half-lives, and both
+are recorded. Group by parameter for display; do not pick a winner.
+
+### 6.7 `monitoring` — list[object]
+
+```yaml
+monitoring:
+- marker: hematocrit
+  category: hematology
+  relevance: high         # omitted when the source gave none
+  evidence_refs: [E91]
+```
+
+| field | type | present |
+|---|---|---|
+| `marker` | string | always |
+| `category` | string | always in practice (every known marker has one) |
+| `relevance` | `high` \| `moderate` \| `low` | only when a source supported one |
+| `evidence_refs` | list[string] | always in practice |
+
+`marker` ids come from `config/metadata_objectives.yaml` under
+`monitoring_markers:` and **may grow**. The 41 currently recognised:
+
+```
+alp  alt  apob  ast  bilirubin  blood_glucose  blood_pressure  bun  cortisol
+creatinine  crp  cystatin_c  egfr  estradiol  fasting_glucose  fasting_insulin
+ferritin  free_testosterone  fsh  ggt  hba1c  hdl  heart_rate  hematocrit
+hemoglobin  igf_1  ldl  lh  lipoprotein_a  platelets  prolactin  psa
+red_blood_cells  semen_analysis  shbg  testosterone  total_cholesterol
+triglycerides  tsh  uacr  uric_acid
+```
+
+`category` comes from `marker_categories:` in the same file. Currently:
+
+```
+cardiovascular  endocrine  glucose_metabolism  hematology  hepatic
+inflammation  lipids  renal  reproductive
+```
+
+This is **not** the same vocabulary as `risk_domains` (§6.8) — `inflammation` is
+a marker category and not a risk domain. Do not conflate them.
+
+A marker is here because a cited passage gave a reason to watch it **for this
+compound**. This is not a bloodwork panel and must not be presented as one. A
+marker's absence means the indexed corpus gave no such reason — a statement about
+the corpus, never about the compound, and never a statement that the compound
+does not affect it.
+
+### 6.8 The four declared-but-empty arrays
+
+`reported_concentrations`, `risk_domains`, `lab_interferences` and
+`source_disagreements` are always `[]` in v4. Their extractors are not written.
+
+Two vocabularies are declared in `dmm/generation/metadata.py` for when they land,
+and are given here so a parser can be built against the final shape:
+
+`RISK_DOMAINS` (13):
+
+```
+cardiovascular  hematologic  lipids  hepatic  renal  endocrine  reproductive
+psychiatric  neurologic  glucose_metabolism  injection_related  dermatologic  other
+```
+
+`LAB_DIRECTIONS` (4):
+
+```
+falsely_high  falsely_low  unreliable  unknown_direction
+```
+
+Build against `[]` today. Do not synthesise these fields from the prose.
+
+---
+
+## 7. The body
+
+Everything after the closing `---`.
+
+```markdown
+# Trenbolone
+
+## Overview
+
+### Chemical Identity and Classification
+<prose paragraphs>
+
+### Pharmacological Profile and Receptor Affinity
+<prose paragraphs>
+
+## How It Works
+...
+```
+
+| level | source | stable? |
+|---|---|---|
+| `#` | the compound's display name, once, first | yes — equals frontmatter `name` |
+| `##` | section heading | from `config/report_sections.yaml`; stable per config |
+| `###` | subsection heading | **model-generated free text, different every run** |
+
+The nine sections, in order, with the ids they carry in the dossier:
+
+| id | heading |
+|---|---|
+| `overview` | Overview |
+| `mechanism` | How It Works |
+| `ped_relevance` | Why Performance Users Are Interested |
+| `pharmacokinetics` | Pharmacokinetics and Practical Behaviour |
+| `adverse_effects` | Adverse Effects and Side Effect Burden |
+| `interactions` | Interactions and Stacking Context |
+| `monitoring` | Bloodwork and What to Watch |
+| `long_term` | Long-Term and Cumulative Considerations |
+| `takeaways` | Practical Takeaways |
+
+A section with no content is omitted from the body entirely — match `##`
+headings against the list rather than assuming all nine are present. Match on the
+heading text, and treat the id as the stable key; the headings live in
+configuration and could be reworded.
+
+Body prose is plain GitHub-flavoured Markdown: paragraphs, occasional emphasis,
+occasional lists. **It contains no citation markers.** There is no `[E12]` in the
+prose and no way to link a sentence to a source from the report file alone. If
+you need provenance, it is in the dossier and it is attached to metadata items
+and to sections, not to sentences.
+
+Two things the prose is not:
+
+- **It is not a source for structured data.** Do not scrape a dose out of a
+  paragraph. The frontmatter was extracted from the corpus by a separate pass
+  with its own retrieval and its own grounding checks; the prose is downstream
+  generated content and grounds nothing.
+- **It is not advice.** The whole document reports what sources said. Dose
+  entries in particular are records with a `context`, and a display that turns
+  `performance_use_report` into a recommendation is misrepresenting the file.
+
+---
+
+## 8. The dossier
+
+`drafts/rag/source-dossiers/<slug>.json`. Top-level keys:
+
+| key | type | contents |
+|---|---|---|
+| `schema_version` | int | matches the report's |
+| `generated_at` | string | ISO-8601 UTC |
+| `drug` | string | compound name |
+| `aliases` | list[string] | matches the report's |
+| `pipeline` | string | `"local-rag"` |
+| `corpus` | object | corpus directory and the ingestion manifest summary |
+| `models` | object | `planner`, `coverage`, `organizer`, `writer`, `metadata`, `embedding`, `rerank_mode` |
+| `retrieval_settings` | object | the retrieval configuration the run used |
+| `chunking_settings` | object | the chunk sizes the index was built with |
+| `stats` | object | see §8.1 |
+| `sections` | list[object] | one per written section |
+| `structured_metadata` | object | see §8.2 |
+| `draft_sha256` | string | SHA-256 of the report file |
+
+### 8.1 `stats`
+
+Integers unless noted. `metadata_error` is `null` on success and a string when
+the metadata stage failed — in which case the report still rendered, with every
+structured array empty. **A consumer that cares whether "no esters" means "none
+found" or "the stage crashed" must read this key.**
+
+```
+sections  sections_with_content  total_queries  total_evidence_items
+distinct_sources  distinct_documents  max_items_from_one_source
+evidence_reaching_a_writer  llm_calls  salvaged_json_responses
+planned_details  planned_details_missing  embedding_api_calls
+metadata_items  metadata_rejected  metadata_error
+```
+
+### 8.2 `structured_metadata`
+
+```json
+{
+  "schema_version": 4,
+  "model": "qwen3.5:9b",
+  "objectives": [{"id": "identity", "description": "...", "queries": ["..."],
+                  "candidates": 441, "retrieved": 60}],
+  "fields":   {"routes": [...], "forms": [...], "primary_formulation": {},
+               "esters": [...], "reported_dosing": [...],
+               "pharmacokinetics": [...], "monitoring": [...]},
+  "rejected": [{"field": "reported_dosing", "value": "mg",
+                "evidence_ids": ["E2"], "reason": "the unit 'mg' is not in the cited evidence"}],
+  "evidence": [ /* provenance records, E1..En */ ]
+}
+```
+
+`fields` mirrors the frontmatter with two additions per item:
+
+- `evidence_ids` — the same labels as `evidence_refs`, in the same order.
+- `supporting_spans` — the verified quotations behind the item:
+  `{"text": "...", "evidence_id": "E6", "origin": "text" | "context"}`.
+  `origin` says whether the phrase was found in the retrieved passage itself
+  (`text`) or in the stored source text surrounding it (`context`).
+
+`rejected` is what the extractor proposed and the grounding checks refused, with
+the reason. It is not an error log — it is the difference between "nothing
+proposed this" and "something proposed it and it did not hold up", and it is the
+first place to look when a field is emptier than expected.
+
+The three `objectives` are `identity`, `dosing` and `pharmacology`, each with the
+deterministic query list it expanded to.
+
+### 8.3 Resolving `evidence_refs`
+
+`E<n>` labels are **positional and scoped**. `E12` in the frontmatter means index
+12 of `structured_metadata.evidence`, and it is a *different passage* from `E12`
+in `sections[0].evidence`. Each section has its own independent scope, and the
+metadata block has one of its own. Never resolve a metadata ref against a
+section's list, and never carry a label between reports.
+
+To resolve: build `{record["evidence_id"]: record for record in
+structured_metadata["evidence"]}` and look the label up there.
+
+Every provenance record carries these keys, always:
+
+```
+evidence_id  kind  doc_id  text  source_id  source_type  locator
+source_text  context_before  context_after  context  title  url
+source_path  source_sha256  matched_queries  channels  score
+```
+
+`kind` is `chunk` or `fact`. `source_type` is `transcript`, `wiki`, `catalog` or
+`catalog_stack`.
+
+Type-specific keys are **emitted only when the source has them** — the same
+omit-rather-than-null rule as the frontmatter:
+
+| source_type | additional keys |
+|---|---|
+| `transcript` | `timestamp_start` `timestamp_end` `start_seconds` `end_seconds` `segment_start_id` `segment_end_id` `channel` `upload_date` |
+| `wiki` | `wiki_path` `heading` `heading_path` `revision_date` `revision_id` `page_references` |
+| `catalog` | `slug` `catalog_id` `category` `subcategory` `field` `variant_of` |
+| `catalog_stack` | `slug` `stack_category` `paragraph_index` |
+
+Any record, whatever its source, may additionally carry `category`, `qualifier`
+and `entities` when it came from an extracted atomic fact. A fact keeps its
+parent chunk's `chunk_id`, `source_id` and `locator`, so provenance resolves
+identically whether an item is a chunk or a fact.
+
+`locator` is a human-readable pointer — `"A video title @ 01:20:40-01:21:38"` for
+a transcript, a heading path for a wiki page. Display it; do not parse it.
+
+---
+
+## 9. Implementation checklist
+
+A parser is correct when all of these hold.
+
+**Reading**
+
+- [ ] Uses a real YAML parser on the frontmatter block, never regex.
+- [ ] Handles a document with no frontmatter without raising.
+- [ ] Normalises schema 3 and schema 4 into one shape with empty defaults.
+- [ ] Preserves unrecognised keys instead of dropping them.
+- [ ] Reads by key, never by position.
+
+**Types**
+
+- [ ] `primary_formulation` defaults to `{}` — it is the one key that may be absent.
+- [ ] Every object field is read with `.get()`; nothing assumes a key is present.
+- [ ] `dose`/`duration`/PK quantities accept `{value}` **or** `{min, max}`, never both.
+- [ ] Numbers parse as float-or-int, not int.
+- [ ] `routes` on a dose entry is always a list, even with one member.
+
+**Vocabularies**
+
+- [ ] `context` (8), dose `unit` (12), `period`/`unit` on frequency (2),
+      duration `unit` (3), PK `parameter` (8), PK `unit` (7) are modelled as
+      closed enums and may be switched on exhaustively.
+- [ ] Route ids, form ids, ester ids, marker ids and marker categories are
+      modelled as **open** strings; an unknown value passes through.
+- [ ] No code path treats `[]` as "the compound does not have any".
+
+**Semantics**
+
+- [ ] `normalized.amount_per_week` is labelled derived wherever it is shown.
+- [ ] A `basis: body_weight` figure is never summed with, or compared against, an
+      absolute one, and is never resolved into an absolute dose.
+- [ ] Dose entries are shown as separate reports with their `context`, never
+      merged, averaged, or reduced to a single recommended figure.
+- [ ] Repeated `parameter` values in `pharmacokinetics` are shown as disagreeing
+      sources, not deduplicated.
+- [ ] `injection` is displayed as weaker than `intramuscular`/`subcutaneous`.
+- [ ] `monitoring` is not presented as a recommended panel.
+- [ ] Prose is never parsed for structured values.
+
+**Provenance**
+
+- [ ] `evidence_refs` resolve only against `structured_metadata.evidence`.
+- [ ] `draft_sha256` is verified when both files are loaded.
+- [ ] `stats.metadata_error` is checked before reporting a field as empty.
+
+---
+
+## 10. Where the vocabularies live
+
+Regenerate this document's lists from these, in this order of authority.
+
+| vocabulary | closed? | source |
+|---|---|---|
+| `DOSE_CONTEXTS`, `DOSE_UNITS`, `ABSOLUTE_DOSE_UNITS`, `WEIGHT_BASED_DOSE_UNITS`, `BASIS_BODY_WEIGHT`, `FREQUENCY_PERIODS`, `DURATION_UNITS`, `PK_PARAMETERS`, `PK_UNITS`, `RISK_DOMAINS`, `LAB_DIRECTIONS`, `METADATA_FIELDS`, `UNPOPULATED_FIELDS` | **yes** | `dmm/generation/metadata.py` |
+| routes, forms, ester vocabulary and variants, monitoring markers, marker categories | no — may grow | `config/metadata_objectives.yaml` |
+| section ids and headings | no — configuration | `config/report_sections.yaml` |
+| frontmatter reader/writer | — | `dmm/report_frontmatter.py` |
+| schema version constant | — | `dmm/generation/report_builder.py` (`REPORT_SCHEMA_VERSION`) |
+
+The closed vocabularies are constants in Python precisely so that a consumer
+switching on them cannot find a new value one morning because somebody edited a
+YAML file. The open ones are corpus spelling policy: adding a route synonym is a
+statement about how this corpus writes things, not a change to the contract.

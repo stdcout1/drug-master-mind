@@ -74,6 +74,17 @@ class LedgerEntry:
     words: int = 0
     sections_with_content: int = 0
     evidence_items: int = 0
+    # Structured metadata, per compound, so a run of hundreds can be triaged for
+    # it without opening a single report. `metadata_items` is what reached the
+    # frontmatter and `metadata_fields` breaks that down, because "14 items" and
+    # "14 items, none of them esters" are different outcomes and only one of them
+    # is worth investigating. `metadata_rejected` alongside a healthy count is
+    # grounding doing its job; both at zero is retrieval finding nothing, which
+    # is a different problem with a different fix.
+    metadata_items: int = 0
+    metadata_rejected: int = 0
+    metadata_fields: dict[str, int] = field(default_factory=dict)
+    metadata_error: str | None = None
     report_sha256: str | None = None
     corpus_fingerprint: str = ""
     error: str | None = None
@@ -91,6 +102,15 @@ class BulkStats:
     skipped_current: int = 0
     failed: int = 0
     excluded: int = 0
+    # A run's metadata yield at a glance. `compounds_with_esters` and
+    # `compounds_with_dosing` are the two the frontend actually renders, and a
+    # run where those are near zero across hundreds of compounds is a retrieval
+    # or vocabulary problem worth stopping for -- which the total item count on
+    # its own would not show.
+    metadata_items: int = 0
+    metadata_failed: int = 0
+    compounds_with_esters: int = 0
+    compounds_with_dosing: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -339,6 +359,12 @@ class BulkRunner:
             try:
                 report = self.builder.build(target.name, target.aliases, slug=target.slug)
                 self.builder.write_outputs(report)
+                self.log(
+                    f"  [meta] {report.stats.get('metadata_items', 0)} fields, "
+                    f"{report.stats.get('metadata_rejected', 0)} rejected"
+                    + (f" ({report.stats['metadata_error']})"
+                       if report.stats.get("metadata_error") else "")
+                )
             except Exception as exc:  # noqa: BLE001 - one compound must not end the run
                 consecutive_failures += 1
                 self.stats.failed += 1
@@ -361,17 +387,34 @@ class BulkRunner:
 
             consecutive_failures = 0
             self.stats.written += 1
+            metadata = getattr(report, "metadata", None)
+            counts = metadata.counts() if metadata is not None else {}
+            if metadata is not None and metadata.error:
+                # Isolated one level down: the report was written, only its
+                # frontmatter is thin. Counted separately so a run that produced
+                # two hundred good drafts with no metadata is visible as that,
+                # rather than as two hundred successes.
+                self.stats.metadata_failed += 1
             self.append(LedgerEntry(
                 slug=target.slug, name=target.name, status="written",
                 probe=probe.as_dict(),
                 words=len(report.markdown.split()),
                 sections_with_content=int(report.stats.get("sections_with_content", 0)),
                 evidence_items=int(report.stats.get("total_evidence_items", 0)),
+                metadata_items=int(report.stats.get("metadata_items", 0)),
+                metadata_rejected=int(report.stats.get("metadata_rejected", 0)),
+                metadata_fields={name: count for name, count in counts.items() if count},
+                metadata_error=report.stats.get("metadata_error"),
                 report_sha256=hashlib.sha256(report.markdown.encode("utf-8")).hexdigest(),
                 corpus_fingerprint=self.fingerprint,
                 duration_seconds=(datetime.now(UTC) - started).total_seconds(),
                 finished_at=datetime.now(UTC).isoformat(),
             ))
+            self.stats.metadata_items += int(report.stats.get("metadata_items", 0))
+            if counts.get("esters"):
+                self.stats.compounds_with_esters += 1
+            if counts.get("reported_dosing"):
+                self.stats.compounds_with_dosing += 1
         return self.stats
 
     # -- artifacts --------------------------------------------------------

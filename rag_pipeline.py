@@ -117,10 +117,10 @@ def preflight(config, llm: LocalLLM) -> None:
     installed = llm.available_models()
     if not installed:
         return
-    wanted = {
-        role: str(config.get(f"generation.{role}_model"))
-        for role in ("planner", "coverage", "organizer", "writer")
-    }
+    roles = ["planner", "coverage", "organizer", "writer"]
+    if config.get("metadata.enabled", True):
+        roles.append("metadata")
+    wanted = {role: str(config.get(f"generation.{role}_model")) for role in roles}
     wanted["embedding"] = str(config.get("embedding.model"))
     bare = {name.split(":")[0] for name in installed}
     for role, name in wanted.items():
