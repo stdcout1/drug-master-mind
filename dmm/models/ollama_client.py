@@ -259,12 +259,21 @@ class LocalLLM:
         """
         options = _options(temperature, num_ctx or self.context_window, num_predict, seed)
         last: Exception | None = None
+        # The best object seen so far that decoded but did not carry the keys the
+        # schema asked for. Held rather than returned, because another attempt
+        # may produce one that does -- and returning it immediately is what used
+        # to make `_answers` decorative: a dosing pass that answered with a
+        # single bare entry instead of the list it was asked for was accepted on
+        # the first try, and the whole pass silently produced nothing.
+        fallback: dict[str, Any] | None = None
         for attempt in range(1, self.attempts + 1):
             try:
                 text = self._chat(model, prompt, system=system, options=options, response_format=schema)
                 parsed = extract_json_object(text)
                 if parsed is not None and _answers(parsed, schema):
                     return parsed
+                if parsed is not None and fallback is None:
+                    fallback = parsed
                 # A response that neither decoded nor carried the keys the schema
                 # asked for has most likely been cut off. Repairing it is better
                 # than the empty default, but a fresh attempt that fits is better
@@ -274,13 +283,13 @@ class LocalLLM:
                     if repaired is not None and repaired is not parsed:
                         self.salvaged_json_count += 1
                         return repaired
-                if parsed is not None:
-                    return parsed
                 last = ModelError(f"no JSON object in response: {text[:200]!r}")
             except Exception as exc:  # noqa: BLE001
                 last = exc
             if attempt < self.attempts:
                 time.sleep(2 * attempt)
+        if fallback is not None:
+            return fallback
         if default is not None:
             return default
         raise ModelError(f"{model} produced no valid JSON after {self.attempts} attempts: {last}")

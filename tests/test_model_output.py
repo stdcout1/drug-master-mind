@@ -92,3 +92,61 @@ def test_any_required_key_is_enough():
     schema = {"required": ["gaps", "additional_queries"]}
     assert _answers({"gaps": []}, schema)
     assert not _answers({"title": "a fragment"}, schema)
+
+
+# -- retrying a response that decoded but answered the wrong question ---------
+class FakeChat:
+    """A LocalLLM whose transport is scripted, so retries can be counted."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+        self.attempts = 3
+        self.context_window = 4096
+        self.call_count = 0
+        self.salvaged_json_count = 0
+
+    def _chat(self, model, prompt, *, system, options, response_format):
+        self.calls += 1
+        return self.responses[min(self.calls - 1, len(self.responses) - 1)]
+
+
+def structured(responses, schema, **kwargs):
+    from dmm.models.ollama_client import LocalLLM
+
+    llm = FakeChat(responses)
+    return LocalLLM.structured(llm, "m", "prompt", schema, **kwargs), llm
+
+
+def test_an_object_that_does_not_answer_the_schema_is_retried():
+    """`_answers` was decorative: the early return fired before any retry could.
+
+    A dosing pass asked for `{"reported_dosing": [...]}` answered with a single
+    bare dose object. That decoded, so it was accepted on the first attempt and
+    the whole pass silently produced nothing -- which is exactly the failure
+    `_answers` exists to catch.
+    """
+    wrong = '{"context": "performance_use_report", "dose": {"value": 50, "unit": "mg"}}'
+    right = '{"reported_dosing": [{"context": "community_report"}]}'
+    result, llm = structured([wrong, right], {"required": ["reported_dosing"]})
+    assert llm.calls == 2, "the first response should not have ended the attempt loop"
+    assert result == {"reported_dosing": [{"context": "community_report"}]}
+
+
+def test_a_non_answering_object_is_still_better_than_nothing():
+    """Once the retries are spent it is returned rather than discarded.
+
+    It is a real extraction with the wrong envelope; the caller can often read
+    it. Throwing it away to hold a principle costs the pass either way.
+    """
+    wrong = '{"context": "performance_use_report", "dose": {"value": 50, "unit": "mg"}}'
+    result, llm = structured([wrong], {"required": ["reported_dosing"]}, default={})
+    assert llm.calls == 3, "every attempt is spent before settling"
+    assert result["context"] == "performance_use_report"
+
+
+def test_an_answering_response_costs_exactly_one_call():
+    right = '{"reported_dosing": []}'
+    result, llm = structured([right], {"required": ["reported_dosing"]})
+    assert llm.calls == 1
+    assert result == {"reported_dosing": []}
