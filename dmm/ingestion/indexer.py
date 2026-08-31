@@ -12,6 +12,22 @@ duplicate records. Three things make that true:
 Lexical indexes are rebuilt from the corpus on every run because re-chunking is
 cheap and involves no model calls; only embedding and fact extraction are
 skipped for unchanged material.
+
+The manifest is a report, not the record. What has actually been extracted is
+held by the content-addressed fact cache under `storage/facts/`, and what has
+actually been indexed is held by Qdrant; the manifest only describes them. The
+distinction is not academic. Bumping `MANIFEST_VERSION` makes `load_manifest`
+discard the file, and that once erased `facts_indexed` for all 854 sources while
+53,968 extracted facts sat untouched on disk. Every later run read the manifest,
+concluded the corpus had no facts, and left the lexical fact index at the 1,502
+entries a much earlier run had written -- so the term-matching half of hybrid
+retrieval was searching 3% of the facts while the vector half searched all of
+them, and nothing reported a problem.
+
+So absence of bookkeeping is not absence of data. A source counts as extracted
+when the cache holds an entry for every one of its chunks, the manifest is
+rewritten from that, and both derived indexes are repaired from it for no model
+calls.
 """
 
 from __future__ import annotations
@@ -52,6 +68,12 @@ SECONDS_PER_CHUNK_ESTIMATE = 6.0
 CHUNK_BM25_FILE = "chunks.bm25"
 FACT_BM25_FILE = "facts.bm25"
 
+# Extraction runs for hours, and the manifest used to be written only after the
+# last source. Killing a twelve-hour run therefore threw away the record of all
+# of it. The cache made that recoverable rather than fatal, but a run should not
+# depend on being allowed to finish, so progress is written down as it is made.
+CHECKPOINT_EVERY_SOURCES = 10
+
 
 @dataclass
 class IngestStats:
@@ -65,6 +87,7 @@ class IngestStats:
     facts_total: int = 0
     facts_embedded: int = 0
     facts_refreshed: int = 0
+    facts_recovered: int = 0
     embedding_cache_hits: int = 0
     errors: list[dict[str, str]] = field(default_factory=list)
 
@@ -80,6 +103,7 @@ class IngestStats:
             "facts_total": self.facts_total,
             "facts_embedded": self.facts_embedded,
             "facts_refreshed": self.facts_refreshed,
+            "facts_recovered": self.facts_recovered,
             "embedding_cache_hits": self.embedding_cache_hits,
             "errors": self.errors,
         }
@@ -140,6 +164,7 @@ class Indexer:
         self.facts = fact_store(self.client, config)
         self._llm = llm
         self.stats = IngestStats()
+        self._stored_facts: set[str] | None = None
 
     @property
     def llm(self) -> LocalLLM:
@@ -197,7 +222,13 @@ class Indexer:
         # rather than re-extracted, which costs no model calls.
         fact_payload_stale = manifest.get("fact_payload_version") != FACT_PAYLOAD_VERSION
         settings_changed = manifest.get("settings") != settings
-        fact_settings_changed = manifest.get("fact_settings") != fact_settings
+        # A manifest that never recorded the fact settings has not disagreed with
+        # them. Reading `None` as "changed" is what turned a lost manifest into a
+        # corpus-wide re-extraction that no run ever survived long enough to do.
+        recorded_fact_settings = manifest.get("fact_settings")
+        fact_settings_changed = (
+            recorded_fact_settings is not None and recorded_fact_settings != fact_settings
+        )
         if settings_changed and manifest.get("sources"):
             self.log("[ingest] chunking or embedding settings changed; reindexing every source")
 
@@ -265,11 +296,15 @@ class Indexer:
                     and previous.get("sha256") == document.sha256
                     and previous.get("chunks_indexed")
                 )
-                facts_current = (
-                    chunks_current
-                    and not fact_settings_changed
-                    and bool(previous and previous.get("facts_indexed"))
-                )
+                # The cache is keyed by chunk content hash, model, and prompt
+                # version, so an entry for every chunk is itself the record that
+                # the work was done. Asking it costs a JSON read and cannot be
+                # invalidated by a manifest that was thrown away. Deliberately
+                # not gated on `chunks_current`: edited text yields new chunk IDs
+                # and misses the cache on its own, so making a re-index of the
+                # chunks imply a re-extraction of the facts only means `--force`
+                # and a lost manifest each cost a day of GPU for nothing.
+                facts_current = not fact_settings_changed and self._facts_cached(fact_cache, chunks)
 
                 record: dict[str, Any] = {
                     "path": str(path).replace(chr(92), "/"),
@@ -300,9 +335,22 @@ class Indexer:
                     cached_facts = self._cached_facts(fact_cache, chunks)
                     all_facts.extend(cached_facts)
                     self.stats.facts_total += len(cached_facts)
-                    if fact_payload_stale and cached_facts:
+                    # Extraction writes the cache before it embeds, so that being
+                    # killed during the expensive half does not discard the model
+                    # calls that were already paid for. The price is that the
+                    # store can hold fewer facts than the cache does -- one source
+                    # was left 402 of its 475 facts short that way. The cache has
+                    # the text, so the gap is closed here for no model calls.
+                    stored = self._stored_fact_ids()
+                    lost = [fact for fact in cached_facts if fact.fact_id not in stored]
+                    if cached_facts and (force or fact_payload_stale or lost):
                         self._index_facts(document.source_id, cached_facts, replace=True)
                         self.stats.facts_refreshed += len(cached_facts)
+                        self.stats.facts_recovered += len(lost)
+                    # Written down again even when nothing needed repair: this is
+                    # the manifest catching up with what the cache already knew.
+                    record["facts_indexed"] = True
+                    record["fact_count"] = len(cached_facts)
                 elif extractor is not None:
                     did_work = True
                     facts = extractor.extract_many(chunks)
@@ -318,6 +366,8 @@ class Indexer:
 
                 sources[document.source_id] = record
                 worked += int(did_work)
+                if extractor is not None and did_work and worked % CHECKPOINT_EVERY_SOURCES == 0:
+                    self._checkpoint(manifest, sources, settings, fact_settings)
                 if self.stats.sources_seen % 25 == 0:
                     self.log(
                         f"[ingest] {self.stats.sources_seen} sources, "
@@ -337,7 +387,10 @@ class Indexer:
                 sources[source_id] = manifest["sources"][source_id]
 
         self._build_lexical_indexes(
-            all_chunks, all_facts, partial=limit is not None, rebuild_facts=extractor is not None
+            all_chunks,
+            all_facts,
+            partial=limit is not None,
+            rebuild_facts=extractor is not None or bool(all_facts),
         )
 
         self.stats.embedding_cache_hits = self.embedder.cache_hit_count
@@ -346,7 +399,11 @@ class Indexer:
                 "schema_version": MANIFEST_VERSION,
                 "generated_at": datetime.now(UTC).isoformat(),
                 "settings": settings,
-                "fact_settings": fact_settings if extractor is not None else manifest.get("fact_settings"),
+                "fact_settings": (
+                    fact_settings
+                    if extractor is not None or all_facts
+                    else manifest.get("fact_settings")
+                ),
                 "fact_payload_version": (
                     FACT_PAYLOAD_VERSION if limit is None else manifest.get("fact_payload_version")
                 ),
@@ -381,6 +438,57 @@ class Indexer:
             f"[facts] extraction on: {len(pending)} sources, about {chunks} chunks, "
             f"roughly {hours:.1f}h at one model call each. Cached chunks are skipped "
             "and interrupting is safe -- a rerun resumes."
+        )
+
+    def _checkpoint(
+        self,
+        manifest: dict[str, Any],
+        sources: dict[str, dict[str, Any]],
+        settings: dict[str, Any],
+        fact_settings: dict[str, Any],
+    ) -> None:
+        """Write down the sources finished so far, mid-run.
+
+        Merged over the previous manifest rather than replacing it, because the
+        sources this run has not reached yet are not deleted -- they are simply
+        not done. `fact_payload_version` is deliberately not written here: that
+        claim is only true once every source has been visited.
+        """
+        save_manifest(
+            self.config.manifest_path,
+            {
+                **manifest,
+                "schema_version": MANIFEST_VERSION,
+                "generated_at": datetime.now(UTC).isoformat(),
+                "settings": settings,
+                "fact_settings": fact_settings,
+                "sources": {**manifest.get("sources", {}), **sources},
+                "stats": self.stats.as_dict(),
+            },
+        )
+        self.log(f"[ingest] checkpoint: {len(sources)} sources recorded, {self.stats.facts_total} facts")
+
+    def _stored_fact_ids(self) -> set[str]:
+        """Every fact ID the vector store actually holds.
+
+        One scroll over the collection, taken lazily and kept, because it is the
+        only way to tell a fact that was extracted from a fact that was extracted
+        *and* indexed. Measured at 3.6s for 53,566 points, paid once per run and
+        only by a run that found cached facts to check.
+        """
+        if self._stored_facts is None:
+            self._stored_facts = self.facts.known_ids()
+        return self._stored_facts
+
+    def _facts_cached(self, cache: FactCache, chunks: list[Chunk]) -> bool:
+        """True when the cache holds an entry for every chunk of a source.
+
+        Whole sources only. Extraction flushes once per source, so a source is
+        cached completely or not at all, and accepting a partial one would write
+        off the chunks a killed run never reached.
+        """
+        return bool(chunks) and all(
+            cache.get(chunk.source_id, chunk.chunk_id) is not None for chunk in chunks
         )
 
     def _cached_facts(self, cache: FactCache, chunks: list[Chunk]) -> list[Fact]:
@@ -419,6 +527,8 @@ class Indexer:
         ]
         self.facts.upsert(records)
         self.stats.facts_embedded += len(records)
+        if self._stored_facts is not None:
+            self._stored_facts.update(fact.fact_id for fact in facts)
 
     def _build_lexical_indexes(
         self, chunks: list[Chunk], facts: list[Fact], *, partial: bool, rebuild_facts: bool
@@ -441,10 +551,15 @@ class Indexer:
                         (doc_id, f"{payload.get('title', '')} {payload.get('text', '')}")
                         for doc_id, payload in stored.items()
                     )
-        BM25Index.build(documents).save(directory / CHUNK_BM25_FILE)
+        chunk_index = BM25Index.build(documents)
+        chunk_index.save(directory / CHUNK_BM25_FILE)
+        fact_count: int | None = None
 
         # A run with fact extraction disabled must leave an existing fact index
-        # alone rather than replacing it with an empty one.
+        # alone rather than replacing it with an empty one. It may still hold the
+        # whole picture -- cached facts are gathered whether or not this run was
+        # asked to extract -- and when it does, writing it is what repairs an
+        # index that an earlier run left behind.
         if rebuild_facts:
             fact_documents = [
                 (fact.fact_id, f"{fact.statement} {' '.join(fact.entities)} {fact.qualifier}")
@@ -464,8 +579,11 @@ class Indexer:
                         )
                         for doc_id, payload in stored.items()
                     )
-            BM25Index.build(fact_documents).save(directory / FACT_BM25_FILE)
-        self.log(f"[bm25] indexed {len(documents)} chunks and {len(facts)} facts")
+            index = BM25Index.build(fact_documents)
+            index.save(directory / FACT_BM25_FILE)
+            fact_count = len(index)
+        written = "facts left as they were" if fact_count is None else f"{fact_count} facts"
+        self.log(f"[bm25] indexed {len(chunk_index)} chunks and {written}")
 
 
 def load_indexes(config) -> tuple[BM25Index | None, BM25Index | None]:

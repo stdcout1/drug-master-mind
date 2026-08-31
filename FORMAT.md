@@ -104,12 +104,48 @@ Present in every version.
 | `name` | string | Display name, title-cased from the report's compound name. Never empty in practice. |
 | `generic_name` | string | The compound name lower-cased. **Not** a curated INN — it is `name.lower()`. |
 | `aliases` | list[string] | Alternative names from the compound catalog. May be empty. Free text, no vocabulary. |
-| `drug_classes` | list[string] | **Always `[]`.** Declared placeholder; no extractor populates it. |
+| `drug_classes` | list[string] | Canonical class ids the sources state for this compound. Populated; may be empty. See §4.1. |
 | `cas_number` | string | **Always `''`.** Declared placeholder. |
 | `atc_code` | string | **Always `''`.** Declared placeholder. |
 
-The three placeholders are part of the contract so the shape does not change
-when they are eventually filled. Render them as absent, not as known-empty.
+The two placeholders are part of the contract so the shape does not change when
+they are eventually filled. Render them as absent, not as known-empty.
+
+### 4.1 `drug_classes` — list[string]
+
+Canonical class ids, extracted by the identity pass and grounded like everything
+in §5. The list lives in `config/metadata_objectives.yaml` under `drug_classes:`
+and grows under the same rule as routes (§6.1): handle an unknown id by passing
+it through rather than by failing.
+
+```
+adaptogen  amino_acid  ampk_activator  anabolic_androgenic_steroid  androgen
+antihistamine  antioxidant  aromatase_inhibitor  benzodiazepine  beta2_agonist
+bioregulator  biguanide  cholinergic  designer_steroid  dht_derivative
+diuretic  dopamine_agonist  eugeroic  fatty_acid  five_alpha_reductase_inhibitor
+glp1_receptor_agonist  glucocorticoid  gonadotropin  growth_factor
+growth_hormone_secretagogue  herbal_extract  insulin_analog  mineral
+myostatin_inhibitor  nootropic  nortestosterone_derivative  nsaid  opioid
+pde5_inhibitor  peptide  ppar_agonist  probiotic  progestin  prohormone
+prolactin_inhibitor  racetam  sarm  serm  sglt2_inhibitor  ssri  statin
+stimulant  testosterone_derivative  thyroid_hormone  vitamin
+```
+
+A compound may hold several: a 19-nor anabolic steroid is both
+`anabolic_androgenic_steroid` and `nortestosterone_derivative` when the passages
+say both.
+
+**An empty list reads exactly like every other empty array here** (§5.1): this
+document records no class metadata. It is not a statement that the compound
+belongs to no class, and a report generated before this field was populated —
+any schema-3 document, and any v4 report written before it landed — also reads
+back as `[]`.
+
+Two things this field is not, both of which sources write in the same sentence
+as a real class and both of which are refused rather than recorded: the class of
+a drug taken **alongside** this one ("run an aromatase inhibitor with it"), and a
+class this compound merely **affects** ("suppresses gonadotropins"). A class is
+only recorded when the quoted span names this compound and its class together.
 
 ---
 
@@ -735,8 +771,8 @@ A parser is correct when all of these hold.
 - [ ] `context` (8), dose `unit` (12), `period`/`unit` on frequency (2),
       duration `unit` (3), PK `parameter` (8), PK `unit` (7) are modelled as
       closed enums and may be switched on exhaustively.
-- [ ] Route ids, form ids, ester ids, marker ids and marker categories are
-      modelled as **open** strings; an unknown value passes through.
+- [ ] Route ids, form ids, drug class ids, ester ids, marker ids and marker
+      categories are modelled as **open** strings; an unknown value passes through.
 - [ ] No code path treats `[]` as "the compound does not have any".
 
 **Semantics**
@@ -767,7 +803,7 @@ Regenerate this document's lists from these, in this order of authority.
 | vocabulary | closed? | source |
 |---|---|---|
 | `DOSE_CONTEXTS`, `DOSE_UNITS`, `ABSOLUTE_DOSE_UNITS`, `WEIGHT_BASED_DOSE_UNITS`, `BASIS_BODY_WEIGHT`, `FREQUENCY_PERIODS`, `DURATION_UNITS`, `PK_PARAMETERS`, `PK_UNITS`, `RISK_DOMAINS`, `LAB_DIRECTIONS`, `METADATA_FIELDS`, `UNPOPULATED_FIELDS` | **yes** | `dmm/generation/metadata.py` |
-| routes, forms, ester vocabulary and variants, monitoring markers, marker categories | no — may grow | `config/metadata_objectives.yaml` |
+| routes, forms, drug classes, ester vocabulary and variants, monitoring markers, marker categories | no — may grow | `config/metadata_objectives.yaml` |
 | section ids and headings | no — configuration | `config/report_sections.yaml` |
 | frontmatter reader/writer | — | `dmm/report_frontmatter.py` |
 | schema version constant | — | `dmm/generation/report_builder.py` (`REPORT_SCHEMA_VERSION`) |

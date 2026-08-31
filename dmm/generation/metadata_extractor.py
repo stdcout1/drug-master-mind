@@ -131,12 +131,21 @@ IDENTITY_SCHEMA: dict[str, Any] = {
                 "required": ["form", "evidence_ids", "supporting_spans"],
             },
         },
+        # `drug_class`, for the same reason `route` and `form` are not `id`.
+        "drug_classes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"drug_class": {"type": "string"}, **_PROVENANCE},
+                "required": ["drug_class", "evidence_ids", "supporting_spans"],
+            },
+        },
         "primary_formulation": {
             "type": "object",
             "properties": {"ester": {"type": "string"}, **_PROVENANCE},
         },
     },
-    "required": ["esters", "routes", "forms"],
+    "required": ["esters", "routes", "forms", "drug_classes"],
 }
 
 DOSING_SCHEMA: dict[str, Any] = {
@@ -269,6 +278,33 @@ than "intramuscular" but it is more than nothing, and it is what the passage sai
 injectable_oil, injectable_solution, injectable_suspension, lyophilized_powder, oral_solution, \
 oral_suspension, transdermal_gel, transdermal_patch, transdermal_cream, nasal_spray, troche, pellet.
 
+`drug_classes`: what the passages say {drug} *is*. A class statement is a definition — "Trenbolone \
+is a 19-nor anabolic androgenic steroid", "Metformin is an oral biguanide" — and the span you quote \
+must be one, naming {drug} and its class together.
+
+Use one of: anabolic_androgenic_steroid, androgen, nortestosterone_derivative, dht_derivative, \
+testosterone_derivative, progestin, prohormone, designer_steroid, sarm, serm, aromatase_inhibitor, \
+five_alpha_reductase_inhibitor, gonadotropin, peptide, bioregulator, growth_factor, \
+growth_hormone_secretagogue, glp1_receptor_agonist, insulin_analog, thyroid_hormone, \
+glucocorticoid, beta2_agonist, stimulant, eugeroic, nootropic, racetam, cholinergic, \
+dopamine_agonist, prolactin_inhibitor, ssri, benzodiazepine, opioid, nsaid, antihistamine, \
+pde5_inhibitor, biguanide, sglt2_inhibitor, statin, diuretic, ampk_activator, ppar_agonist, \
+myostatin_inhibitor, antioxidant, adaptogen, herbal_extract, amino_acid, fatty_acid, vitamin, \
+mineral, probiotic.
+
+A compound may belong to several: a 19-nor anabolic steroid is both \
+`anabolic_androgenic_steroid` and `nortestosterone_derivative`, and both belong here if the \
+passages say both.
+
+Three things that are not this compound's class, and are the ways this field goes wrong:
+
+- A drug taken ALONGSIDE it. "Run an aromatase inhibitor with it" is a sentence about a different \
+substance. So is "stack it with a SARM".
+- Something it AFFECTS or is compared to. "Suppresses gonadotropins", "stronger than testosterone" \
+and "raises liver enzymes" are not classes of {drug}.
+- What you already know. If the passages never say what {drug} is, return an empty list. That is a \
+correct answer and a common one.
+
 Each entry in `routes` and `forms` names the route or the form in its own field — `{{"route": \
 "oral", ...}}` and `{{"form": "tablet", ...}}` — and cites its evidence separately in \
 `evidence_ids`. Never put an evidence label such as E12 in the `route` or `form` field.
@@ -281,7 +317,7 @@ itself is given.
 `primary_formulation`: only if the passages distinguish the form this compound is *usually* sold or \
 discussed as from the other forms that exist. If they do not, omit it entirely.
 
-Return JSON with keys: esters, routes, forms, primary_formulation."""
+Return JSON with keys: esters, routes, forms, drug_classes, primary_formulation."""
 
 DOSING_PROMPT = """From the passages below, extract every reported human dose of {drug}.
 
@@ -407,13 +443,22 @@ def expand_queries(objective: Objective, drug: str, aliases: Sequence[str], limi
     catalog already records "Boldenone Undecylenate" and "Trenbolone Acetate" as
     alternative names, so each alias is also issued as a bare query — a name that
     contains an ester is the most direct route to the passages that discuss it.
+
+    Order is what makes the ``limit`` survivable, and it used to be the wrong way
+    round. Expanding template-major — every name for template one, then every
+    name for template two — spends the budget on the first third of the list: at
+    a limit of 40 with three names, a compound with two aliases issued 13 of the
+    identity objective's templates and never asked about its routes, its
+    concentration or its class at all. The bare names go first because they are
+    the highest-yield queries in the list, then every template for the compound
+    itself, then the aliases with whatever budget is left. An objective's whole
+    question is now asked about the compound the report is for.
     """
-    names = [drug, *[alias for alias in aliases if alias.lower() != drug.lower()]]
-    queries: list[str] = []
-    for template in objective.queries:
-        for name in names[:3]:
+    names = [drug, *[alias for alias in aliases if alias.lower() != drug.lower()]][:3]
+    queries: list[str] = list(names)
+    for name in names:
+        for template in objective.queries:
             queries.append(template.format(drug=name).strip())
-    queries.extend(names)
     seen: set[str] = set()
     unique: list[str] = []
     for query in queries:
@@ -714,7 +759,15 @@ class MetadataExtractor:
                 metadata.esters.append(ester)
         metadata.esters = merge_esters(metadata.esters)
 
-        for field, vocabulary in (("routes", self.policy.routes), ("forms", self.policy.forms)):
+        # `drug_classes` is read here rather than in a pass of its own: the
+        # identity objective already retrieves the passages that define a
+        # compound, and a fourth model call to re-read them buys nothing. Its
+        # locality bar is the strict one -- see `validate_term`.
+        for field, vocabulary, noun, strict in (
+            ("routes", self.policy.routes, "route", False),
+            ("forms", self.policy.forms, "form", False),
+            ("drug_classes", self.policy.drug_classes, "drug_class", True),
+        ):
             accepted: list[Term] = []
             for raw in entries(result, field):
                 terms, rejection = validate_term(
@@ -725,6 +778,8 @@ class MetadataExtractor:
                     compound_terms=compound_terms,
                     foreign_names=foreign_names,
                     ester_ids=self.policy.ester_vocabulary,
+                    noun=noun,
+                    require_compound_named=strict,
                 )
                 if rejection is not None:
                     metadata.rejected.append(rejection)

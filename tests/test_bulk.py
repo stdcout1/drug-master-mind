@@ -15,8 +15,15 @@ from pathlib import Path
 
 import pytest
 
-from dmm.generation.bulk import BulkRunner, BulkTarget, corpus_fingerprint, load_ledger
+from dmm.generation.bulk import (
+    BulkRunner,
+    BulkTarget,
+    corpus_fingerprint,
+    load_ledger,
+    load_successful_entries,
+)
 from dmm.generation.metadata import DoseReport, Ester, StructuredMetadata
+from dmm.generation.report_builder import OutputConflictError
 from dmm.ingestion.indexer import load_manifest
 
 from tests.conftest import ingest, open_retriever, write_transcript
@@ -53,9 +60,12 @@ class FakeReport:
 class FakeBuilder:
     """Stands in for ReportBuilder so a bulk run costs no model calls."""
 
-    def __init__(self, *, fail_on=(), output_dir: Path | None = None) -> None:
+    def __init__(
+        self, *, fail_on=(), output_dir: Path | None = None, dossier_dir: Path | None = None
+    ) -> None:
         self.fail_on = set(fail_on)
         self.output_dir = output_dir
+        self.dossier_dir = dossier_dir or (output_dir / "source-dossiers" if output_dir else None)
         self.built: list[str] = []
 
     def build(self, drug, aliases=(), *, slug=None):
@@ -64,13 +74,29 @@ class FakeBuilder:
             raise RuntimeError("model server unreachable")
         return FakeReport(drug=drug, slug=slug or drug)
 
-    def write_outputs(self, report):
+    def write_outputs(self, report, *, expected_hashes=None):
         if self.output_dir is None:
             return {}
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        path = self.output_dir / f"{report.slug}.md"
-        path.write_text(report.markdown, encoding="utf-8")
-        return {"report": path}
+        assert self.dossier_dir is not None
+        self.dossier_dir.mkdir(parents=True, exist_ok=True)
+        report_path = self.output_dir / f"{report.slug}.md"
+        dossier_path = self.dossier_dir / f"{report.slug}.json"
+        paths = {"report": report_path, "dossier": dossier_path}
+        if expected_hashes is not None:
+            for name, path in paths.items():
+                expected = expected_hashes.get(name)
+                if expected is None and path.exists():
+                    raise OutputConflictError(f"refusing to overwrite untracked output: {path}")
+                if expected is not None and (
+                    not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected
+                ):
+                    raise OutputConflictError(f"output changed before it could be replaced: {path}")
+        report_path.write_bytes(report.markdown.encode("utf-8"))
+        dossier_path.write_bytes(json.dumps({
+            "draft_sha256": hashlib.sha256(report.markdown.encode("utf-8")).hexdigest()
+        }).encode("utf-8"))
+        return paths
 
 
 @pytest.fixture
@@ -79,6 +105,7 @@ def bulk_config(config, workspace):
     config.data["corpus"]["catalog_dir"] = str(workspace / "catalog")
     config.data["corpus"]["index_catalog"] = True
     config.data["report"]["output_dir"] = str(workspace / "out")
+    config.data["report"]["dossier_dir"] = str(workspace / "out" / "source-dossiers")
     config.data["bulk"] = {
         "ledger": str(workspace / "out" / "bulk-ledger.jsonl"),
         "categories_excluded": ["Injection Supplies"],
@@ -245,17 +272,165 @@ def test_force_regenerates_a_current_report(bulk_config, embedder, workspace):
     assert "trenbolone" in builder.built
 
 
-def test_an_edited_report_file_is_regenerated(bulk_config, embedder, workspace):
-    """Resume means "still current", not "a file exists"."""
+def test_fresh_regenerates_a_current_report(bulk_config, embedder, workspace):
     seed_corpus(bulk_config, embedder, workspace)
     with open_retriever(bulk_config, embedder) as retriever:
         make_runner(bulk_config, embedder, retriever).run()
-        (bulk_config.resolve("report.output_dir") / "trenbolone.md").write_text(
-            "hand edited", encoding="utf-8"
-        )
         builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
-        make_runner(bulk_config, embedder, retriever, builder=builder).run()
+        make_runner(bulk_config, embedder, retriever, builder=builder).run(fresh=True)
     assert "trenbolone" in builder.built
+
+
+def test_force_overwrites_an_edited_report(bulk_config, embedder, workspace):
+    """--force is the escape hatch, so the protection must not be able to veto it."""
+    seed_corpus(bulk_config, embedder, workspace)
+    with open_retriever(bulk_config, embedder) as retriever:
+        make_runner(bulk_config, embedder, retriever).run()
+        report_path = bulk_config.resolve("report.output_dir") / "trenbolone.md"
+        report_path.write_text("hand edited", encoding="utf-8")
+        builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
+        stats = make_runner(bulk_config, embedder, retriever, builder=builder).run(force=True)
+    assert "trenbolone" in builder.built
+    assert report_path.read_text(encoding="utf-8") != "hand edited"
+    assert stats.conflicts == 0
+    assert stats.written == 1
+
+
+def test_force_adopts_outputs_no_ledger_entry_vouches_for(bulk_config, embedder, workspace):
+    """A report written by the single-compound command is otherwise stranded."""
+    seed_corpus(bulk_config, embedder, workspace)
+    report_path = bulk_config.resolve("report.output_dir") / "trenbolone.md"
+    dossier_path = bulk_config.resolve("report.dossier_dir") / "trenbolone.json"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    dossier_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("written by `report`, not `bulk`", encoding="utf-8")
+    dossier_path.write_text("{}", encoding="utf-8")
+    builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
+    with open_retriever(bulk_config, embedder) as retriever:
+        stats = make_runner(bulk_config, embedder, retriever, builder=builder).run(force=True)
+    assert "trenbolone" in builder.built
+    assert stats.conflicts == 0
+    entry = load_successful_entries(bulk_config.resolve("bulk.ledger"))["trenbolone"]
+    assert entry["report_sha256"] == hashlib.sha256(report_path.read_bytes()).hexdigest()
+
+
+def test_fresh_does_not_clear_a_conflict(bulk_config, embedder, workspace):
+    """--fresh regenerates current reports; only --force overrides protection."""
+    seed_corpus(bulk_config, embedder, workspace)
+    report_path = bulk_config.resolve("report.output_dir") / "trenbolone.md"
+    dossier_path = bulk_config.resolve("report.dossier_dir") / "trenbolone.json"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    dossier_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("untracked", encoding="utf-8")
+    dossier_path.write_text("{}", encoding="utf-8")
+    builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
+    with open_retriever(bulk_config, embedder) as retriever:
+        stats = make_runner(bulk_config, embedder, retriever, builder=builder).run(fresh=True)
+    assert builder.built == []
+    assert stats.conflicts == 1
+    assert report_path.read_text(encoding="utf-8") == "untracked"
+
+
+def test_the_plan_it_announces_is_the_work_it_does(bulk_config, embedder, workspace):
+    """A run that says "N to generate" must generate N, or the log is worthless."""
+    seed_corpus(bulk_config, embedder, workspace)
+    lines: list[str] = []
+    builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
+    with open_retriever(bulk_config, embedder) as retriever:
+        runner = make_runner(bulk_config, embedder, retriever, builder=builder)
+        runner.log = lines.append
+        stats = runner.run()
+    plan = next(line for line in lines if line.startswith("[plan]"))
+    assert f"{stats.written} to generate" in plan
+    assert len(builder.built) == stats.written
+
+
+def test_an_edited_report_file_is_protected(bulk_config, embedder, workspace):
+    seed_corpus(bulk_config, embedder, workspace)
+    with open_retriever(bulk_config, embedder) as retriever:
+        make_runner(bulk_config, embedder, retriever).run()
+        report_path = bulk_config.resolve("report.output_dir") / "trenbolone.md"
+        report_path.write_text("hand edited", encoding="utf-8")
+        builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
+        stats = make_runner(bulk_config, embedder, retriever, builder=builder).run(fresh=True)
+    assert builder.built == []
+    assert report_path.read_text(encoding="utf-8") == "hand edited"
+    assert stats.conflicts == 1
+    assert load_ledger(bulk_config.resolve("bulk.ledger"))["trenbolone"]["status"] == "conflict"
+
+
+def test_an_edited_dossier_is_protected(bulk_config, embedder, workspace):
+    seed_corpus(bulk_config, embedder, workspace)
+    with open_retriever(bulk_config, embedder) as retriever:
+        make_runner(bulk_config, embedder, retriever).run()
+        dossier_path = bulk_config.resolve("report.dossier_dir") / "trenbolone.json"
+        dossier_path.write_text("hand edited", encoding="utf-8")
+        builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
+        stats = make_runner(bulk_config, embedder, retriever, builder=builder).run()
+    assert builder.built == []
+    assert dossier_path.read_text(encoding="utf-8") == "hand edited"
+    assert stats.conflicts == 1
+
+
+def test_existing_outputs_without_a_ledger_are_protected(bulk_config, embedder, workspace):
+    seed_corpus(bulk_config, embedder, workspace)
+    report_path = bulk_config.resolve("report.output_dir") / "trenbolone.md"
+    dossier_path = bulk_config.resolve("report.dossier_dir") / "trenbolone.json"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    dossier_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("untracked report", encoding="utf-8")
+    dossier_path.write_text("{}", encoding="utf-8")
+    builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
+    with open_retriever(bulk_config, embedder) as retriever:
+        stats = make_runner(bulk_config, embedder, retriever, builder=builder).run()
+    assert builder.built == []
+    assert stats.conflicts == 1
+
+
+def test_a_later_failure_does_not_erase_successful_resume_hashes(
+    bulk_config, embedder, workspace
+):
+    seed_corpus(bulk_config, embedder, workspace)
+    with open_retriever(bulk_config, embedder) as retriever:
+        make_runner(bulk_config, embedder, retriever).run()
+        ledger_path = bulk_config.resolve("bulk.ledger")
+        with ledger_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "slug": "trenbolone", "status": "failed", "error": "later failure"
+            }) + "\n")
+        assert load_ledger(ledger_path)["trenbolone"]["status"] == "failed"
+        assert load_successful_entries(ledger_path)["trenbolone"]["status"] == "written"
+        builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
+        stats = make_runner(bulk_config, embedder, retriever, builder=builder).run()
+    assert builder.built == []
+    assert stats.skipped_current == 1
+
+
+def test_an_incomplete_output_pair_is_protected(bulk_config, embedder, workspace):
+    seed_corpus(bulk_config, embedder, workspace)
+    report_path = bulk_config.resolve("report.output_dir") / "trenbolone.md"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("orphan", encoding="utf-8")
+    builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
+    with open_retriever(bulk_config, embedder) as retriever:
+        stats = make_runner(bulk_config, embedder, retriever, builder=builder).run()
+    assert builder.built == []
+    assert stats.conflicts == 1
+
+
+def test_a_legacy_markdown_only_hash_still_resumes(bulk_config, embedder, workspace):
+    seed_corpus(bulk_config, embedder, workspace)
+    with open_retriever(bulk_config, embedder) as retriever:
+        make_runner(bulk_config, embedder, retriever).run()
+        ledger_path = bulk_config.resolve("bulk.ledger")
+        written = load_successful_entries(ledger_path)["trenbolone"]
+        written.pop("dossier_sha256")
+        written.pop("hash_format")
+        ledger_path.write_text(json.dumps(written) + "\n", encoding="utf-8")
+        builder = FakeBuilder(output_dir=bulk_config.resolve("report.output_dir"))
+        stats = make_runner(bulk_config, embedder, retriever, builder=builder).run()
+    assert builder.built == []
+    assert stats.skipped_current == 1
 
 
 # -- ledger and failures ---------------------------------------------------

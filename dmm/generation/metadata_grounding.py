@@ -545,7 +545,35 @@ def local_to_compound(
     return (False, elsewhere) if elsewhere else (True, "")
 
 
-# -- routes and forms ---------------------------------------------------------
+def _stated_of_compound(
+    spans: Sequence[str],
+    spellings: Sequence[str],
+    compound_terms: Sequence[str],
+    ester_ids: Mapping[str, str] | None = None,
+) -> bool:
+    """Does one span write this term *and* name this compound?
+
+    The strict half of the locality question, and the one a definitional field
+    needs. ``local_to_compound`` fails open when a span names no other compound,
+    which is right for a route -- a passage about trenbolone saying "inject
+    every other day" means trenbolone. It is wrong for a class: the same passage
+    saying "you will want an aromatase inhibitor" names no compound either, and
+    fails open onto a class the compound does not belong to.
+
+    With no compound terms to check against there is nothing to be strict with,
+    so this answers the same way the loose check does rather than refusing
+    everything.
+    """
+    if not compound_terms:
+        return True
+    return any(
+        names_compound(span, compound_terms, ester_ids)
+        for span in spans
+        if any_term_in(list(spellings), span)
+    )
+
+
+# -- routes, forms and drug classes -------------------------------------------
 def validate_term(
     raw: Mapping[str, Any],
     by_label: Mapping[str, Evidence],
@@ -555,21 +583,36 @@ def validate_term(
     compound_terms: Sequence[str] = (),
     foreign_names: Sequence[str] = (),
     ester_ids: Mapping[str, str] | None = None,
+    noun: str = "",
+    require_compound_named: bool = False,
 ) -> tuple[list[Term] | None, dict[str, Any] | None]:
-    """Routes or forms: in the vocabulary, and written in the cited evidence.
+    """Routes, forms or drug classes: in the vocabulary, and in the cited evidence.
 
     The vocabulary check is what stops a model reasoning "this is an oral
     steroid, so the route is oral". Knowing the drug class is not evidence; the
     corpus saying so is.
 
+    ``noun`` is the singular the item's own key is named after and the word used
+    in a rejection; it defaults to ``field`` without its plural ``s``, which is
+    right for ``routes`` and ``forms`` and wrong for ``drug_classes``.
+
+    ``require_compound_named`` raises the locality bar from "no other compound
+    owns this" to "the span says so about *this* compound". A route is usually
+    stated impersonally in a passage that is already about the compound, so
+    demanding the name would throw away most of them. A class is different: it
+    is a definitional statement, sources write it as one ("Trenbolone is a 19-nor
+    anabolic steroid"), and the phrases are exactly the ones a passage uses for
+    the *other* drugs it discusses -- "run an aromatase inhibitor alongside"
+    names no compound at all and would otherwise fail open onto this one.
+
     Returns a list because one proposed value may legitimately name several.
     """
-    # `route` / `form` first: a field called `id` next to `evidence_ids` invites
-    # an evidence label, and used to receive one. Still read as a fallback, since
-    # a model that answers with the older key is understood rather than discarded.
-    proposed = " ".join(
-        str(raw.get(field[:-1]) or raw.get("id") or raw.get("value") or "").split()
-    )
+    noun = noun or field[:-1]
+    # The item's own key first: a field called `id` next to `evidence_ids`
+    # invites an evidence label, and used to receive one. Still read as a
+    # fallback, since a model that answers with the older key is understood
+    # rather than discarded.
+    proposed = " ".join(str(raw.get(noun) or raw.get("id") or raw.get("value") or "").split())
     if not proposed:
         return None, None
     if _EVIDENCE_LABEL.fullmatch(proposed):
@@ -577,7 +620,7 @@ def validate_term(
             field,
             proposed,
             _cited(raw, by_label),
-            f"an evidence label was given where a {field[:-1]} name was asked for",
+            f"an evidence label was given where a {noun} name was asked for",
         )
     # One value may name several, the way "intramuscular/subcutaneous" does, and
     # may spell them any way the vocabulary knows. Each is validated separately
@@ -602,6 +645,12 @@ def validate_term(
         # this compound when it wrote it is a separate question, and one a
         # presence check cannot ask: a trenbolone report published `injection`
         # on the strength of a span reading "injectable testosterone".
+        if require_compound_named:
+            if not _stated_of_compound(span_texts, spellings, compound_terms, ester_ids):
+                elsewhere = elsewhere or "another substance"
+                continue
+            supported.append(key)
+            continue
         local, named = local_to_compound(
             span_texts,
             spellings,
@@ -619,7 +668,7 @@ def validate_term(
                 field,
                 keys[0],
                 grounding.evidence_ids,
-                f"the quoted span attributes this {field[:-1]} to {elsewhere!r}, "
+                f"the quoted span attributes this {noun} to {elsewhere!r}, "
                 "not to this compound",
             )
         return None, _rejection(

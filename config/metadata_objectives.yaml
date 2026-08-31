@@ -52,6 +52,19 @@ objectives:
       - "{drug} intramuscular"
       - "{drug} subcutaneous"
       - "{drug} route of administration"
+      # Class statements are definitional and the corpus writes them as
+      # sentences about the compound -- "Trenbolone is a 19-nor anabolic
+      # androgenic steroid". These queries look for that sentence rather than
+      # for the class in the abstract.
+      - "{drug} drug class"
+      - "{drug} classification"
+      - "{drug} is a"
+      - "{drug} derivative of"
+      - "{drug} anabolic androgenic steroid"
+      - "{drug} 19-nor"
+      - "{drug} peptide"
+      - "{drug} sarm"
+      - "{drug} what is it"
 
   - id: dosing
     description: >-
@@ -161,6 +174,90 @@ esters:
     phenpropionate: phenylpropionate
     oenanthate: enanthate
     undecyclenate: undecylenate
+
+# The classes a source might say a compound belongs to, and how this corpus
+# writes them. Every id here is a class the wiki, the catalog or a transcript
+# actually names -- "anabolic steroid" appears 544 times and the fully spelled
+# "anabolic androgenic steroid" only 16, which is why both are spellings of one
+# id rather than two ids.
+#
+# Listing a class here does NOT assert that any compound belongs to it. It says
+# that if a passage writes one of these phrases *about this compound*, the phrase
+# is recognised. A class nothing in the corpus names is not extractable, and
+# adding it here does not make it so.
+#
+# Two things deliberately absent. Marker names and organ systems are not drug
+# classes: `lipids` and `hepatic` say what a compound affects, not what it is.
+# And a class the compound is taken *with* is not its class -- "run an aromatase
+# inhibitor alongside" is a sentence about a different drug, which is why a class
+# span has to name the compound (see metadata_grounding.validate_term).
+drug_classes:
+  anabolic_androgenic_steroid: [anabolic androgenic steroid, anabolic-androgenic steroid,
+                                anabolic androgenic steroids, anabolic steroid, anabolic steroids,
+                                aas, androgenic anabolic steroid]
+  androgen: [androgen, androgens, androgenic hormone, androgenic hormones]
+  nortestosterone_derivative: [19-nor, 19 nor, 19-nortestosterone, 19 nortestosterone,
+                               nortestosterone derivative, 19-nor derivative, 19-nortestosterone derivative,
+                               nandrolone derivative, 19-nor compound]
+  dht_derivative: [dht derivative, dht-derived, derived from dht, dihydrotestosterone derivative,
+                   dht based, dht-based]
+  testosterone_derivative: [testosterone derivative, derivative of testosterone,
+                            testosterone-derived]
+  progestin: [progestin, progestins, progestogen, progestagenic, progestational]
+  prohormone: [prohormone, prohormones, pro-hormone, pro-hormones]
+  designer_steroid: [designer steroid, designer steroids]
+  sarm: [sarm, sarms, selective androgen receptor modulator, selective androgen receptor modulators]
+  serm: [serm, serms, selective estrogen receptor modulator, selective estrogen receptor modulators]
+  aromatase_inhibitor: [aromatase inhibitor, aromatase inhibitors]
+  five_alpha_reductase_inhibitor: [5-alpha reductase inhibitor, 5 alpha reductase inhibitor,
+                                   5-alpha-reductase inhibitor, 5ar inhibitor, 5-ar inhibitor]
+  gonadotropin: [gonadotropin, gonadotropins, gonadotrophin, gonadotrophins]
+  peptide: [peptide, peptides, peptide hormone, synthetic peptide]
+  bioregulator: [bioregulator, bioregulators, peptide bioregulator]
+  growth_factor: [growth factor, growth factors]
+  growth_hormone_secretagogue: [growth hormone secretagogue, growth hormone secretagogues,
+                                gh secretagogue, secretagogue, growth hormone releasing peptide,
+                                ghrp, ghrh analog, ghrh analogue]
+  glp1_receptor_agonist: [glp-1, glp 1, glp-1 agonist, glp-1 receptor agonist,
+                          glp1 receptor agonist, incretin mimetic, gip/glp-1]
+  insulin_analog: [insulin analog, insulin analogue, insulin analogs, insulin analogues,
+                   rapid-acting insulin, long-acting insulin]
+  thyroid_hormone: [thyroid hormone, thyroid hormones, thyromimetic, thyroid analog]
+  glucocorticoid: [glucocorticoid, glucocorticoids, corticosteroid, corticosteroids]
+  beta2_agonist: [beta-2 agonist, beta 2 agonist, beta2 agonist, beta-2 adrenergic agonist,
+                  beta agonist, beta-adrenergic agonist]
+  stimulant: [stimulant, stimulants, cns stimulant, sympathomimetic, sympathomimetics,
+              sympathomimetic amine]
+  eugeroic: [eugeroic, eugeroics, wakefulness-promoting agent]
+  nootropic: [nootropic, nootropics, cognitive enhancer]
+  racetam: [racetam, racetams]
+  cholinergic: [cholinergic, cholinergics, choline donor, acetylcholinesterase inhibitor]
+  dopamine_agonist: [dopamine agonist, dopamine agonists, dopaminergic agonist, d2 agonist]
+  prolactin_inhibitor: [prolactin inhibitor, prolactin inhibitors, prolactin-lowering agent]
+  ssri: [ssri, ssris, selective serotonin reuptake inhibitor]
+  benzodiazepine: [benzodiazepine, benzodiazepines]
+  opioid: [opioid, opioids, opiate, opiates]
+  nsaid: [nsaid, nsaids, non-steroidal anti-inflammatory, nonsteroidal anti-inflammatory,
+          non-steroidal anti-inflammatory drug]
+  antihistamine: [antihistamine, antihistamines, h1 blocker, h2 blocker]
+  pde5_inhibitor: [pde5 inhibitor, pde-5 inhibitor, phosphodiesterase inhibitor,
+                   phosphodiesterase type 5 inhibitor]
+  biguanide: [biguanide, biguanides]
+  sglt2_inhibitor: [sglt2 inhibitor, sglt-2 inhibitor, sodium-glucose cotransporter inhibitor]
+  statin: [statin, statins, hmg-coa reductase inhibitor]
+  diuretic: [diuretic, diuretics]
+  ampk_activator: [ampk activator, ampk activators, ampk agonist]
+  ppar_agonist: [ppar agonist, ppar agonists, ppar-delta agonist, pparδ agonist,
+                 rev-erb agonist]
+  myostatin_inhibitor: [myostatin inhibitor, myostatin inhibitors, follistatin analog]
+  antioxidant: [antioxidant, antioxidants]
+  adaptogen: [adaptogen, adaptogens, adaptogenic herb]
+  herbal_extract: [herbal extract, botanical extract, plant extract, herbal supplement]
+  amino_acid: [amino acid, amino acids, branched-chain amino acid]
+  fatty_acid: [fatty acid, fatty acids, omega-3 fatty acid, essential fatty acid]
+  vitamin: [vitamin, vitamins, fat-soluble vitamin, water-soluble vitamin]
+  mineral: [mineral, minerals, trace mineral, trace minerals]
+  probiotic: [probiotic, probiotics]
 
 routes:
   # `intermuscular` is not a word. Whisper produces it for "intramuscular" often

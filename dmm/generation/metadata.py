@@ -703,6 +703,12 @@ class StructuredMetadata:
     way the report still renders, with every array present and empty.
     """
 
+    # A base frontmatter field rather than one of `METADATA_FIELDS`: it is
+    # extracted and grounded here like everything else, but it is written beside
+    # `name` and `aliases` at the top of the block, where it has been declared
+    # since schema 3. `frontmatter()` therefore does not emit it -- the report
+    # builder reads it from here and renders it in its own place.
+    drug_classes: list[Term] = field(default_factory=list)
     routes: list[Term] = field(default_factory=list)
     forms: list[Term] = field(default_factory=list)
     primary_formulation: dict[str, Any] = field(default_factory=dict)
@@ -751,6 +757,7 @@ class StructuredMetadata:
         re-running anything.
         """
         return {
+            "drug_classes": [item.as_dossier() for item in self.drug_classes],
             "routes": [item.as_dossier() for item in self.routes],
             "forms": [item.as_dossier() for item in self.forms],
             "primary_formulation": dict(self.primary_formulation),
@@ -775,6 +782,7 @@ class StructuredMetadata:
 
     def counts(self) -> dict[str, int]:
         return {
+            "drug_classes": len(self.drug_classes),
             "routes": len(self.routes),
             "forms": len(self.forms),
             "esters": len(self.esters),
@@ -829,6 +837,7 @@ class MetadataPolicy:
     # canonical id -> the ways a source might write it
     routes: dict[str, tuple[str, ...]] = field(default_factory=dict)
     forms: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    drug_classes: dict[str, tuple[str, ...]] = field(default_factory=dict)
     dose_units: dict[str, tuple[str, ...]] = field(default_factory=dict)
     pk_parameters: dict[str, tuple[str, ...]] = field(default_factory=dict)
     pk_units: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -906,6 +915,7 @@ def load_policy(path: Any) -> MetadataPolicy:
 
     routes = _term_map(raw.get("routes"))
     forms = _term_map(raw.get("forms"))
+    drug_classes = _term_map(raw.get("drug_classes"))
 
     return MetadataPolicy(
         objectives=tuple(objectives),
@@ -913,6 +923,7 @@ def load_policy(path: Any) -> MetadataPolicy:
         ester_variants=variants,
         routes=routes,
         forms=forms,
+        drug_classes=drug_classes,
         dose_units=_term_map(raw.get("dose_units"), keys=DOSE_UNITS),
         pk_parameters=_term_map(raw.get("pk_parameters"), keys=PK_PARAMETERS),
         pk_units=_term_map(raw.get("pk_units"), keys=PK_UNITS),

@@ -6,8 +6,10 @@ measured in days, not minutes. Everything here follows from that:
 * **Triage before generating.** Deciding a compound is too thinly covered
   *after* writing its report costs thirteen wasted minutes. The probe runs the
   deterministic section seed queries with no model call at all — one batched
-  embedding plus BM25 — so all 434 compounds can be triaged in minutes and the
-  floor tuned before any GPU time is committed.
+  embedding plus BM25 — so the floor can be tuned before any GPU time is
+  committed. Measured on 2026-08-30, that is ~0.1 compounds/s: about one hour
+  fifty for the 411 candidates, not the "minutes" this file claimed before the
+  phase was instrumented and anyone could see how long it actually took.
 * **The floor ignores a compound's own catalog entry.** Every compound
   trivially retrieves the record describing it, so counting that would pass
   everything. The question the floor asks is whether anything *else* in the
@@ -21,6 +23,18 @@ measured in days, not minutes. Everything here follows from that:
 * **A dead Ollama must stop the run.** Per-compound failures are isolated, but
   without a circuit breaker an infrastructure failure turns two hundred
   compounds into two hundred fast garbage entries that all have to be redone.
+* **`--force` is the escape hatch, and it really does overwrite.** Outputs that
+  no ledger entry vouches for are conflicts, which is right by default: a
+  hand-edited report should not be silently replaced. But a conflict with no way
+  out strands a compound forever — a report written by the single-compound
+  `report` command can never be picked up by a bulk run. `force=True` skips the
+  conflict check *and* writes unguarded, so the escape hatch cannot itself be
+  blocked by the protection it exists to bypass. `fresh=True` regenerates
+  current reports while leaving that protection intact.
+* **A run announces its plan before doing any of it.** Triage is minutes of
+  silence and generation is days of it, so both phases report progress, and the
+  plan — how many to generate, skip, or refuse — is logged up front rather than
+  discovered one compound at a time.
 """
 
 from __future__ import annotations
@@ -28,13 +42,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 import traceback
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
 from dmm.debug import slugify
+from dmm.generation.report_builder import OutputConflictError
 from dmm.retrieval.planner import expand_seeds
 
 
@@ -86,6 +103,8 @@ class LedgerEntry:
     metadata_fields: dict[str, int] = field(default_factory=dict)
     metadata_error: str | None = None
     report_sha256: str | None = None
+    dossier_sha256: str | None = None
+    hash_format: str | None = None
     corpus_fingerprint: str = ""
     error: str | None = None
     duration_seconds: float = 0.0
@@ -101,6 +120,7 @@ class BulkStats:
     skipped_thin: int = 0
     skipped_current: int = 0
     failed: int = 0
+    conflicts: int = 0
     excluded: int = 0
     # A run's metadata yield at a glance. `compounds_with_esters` and
     # `compounds_with_dosing` are the two the frontend actually renders, and a
@@ -161,7 +181,50 @@ def load_ledger(path: Path) -> dict[str, dict[str, Any]]:
     return entries
 
 
+def load_successful_entries(path: Path) -> dict[str, dict[str, Any]]:
+    """Replay the ledger while retaining the last trusted output per slug."""
+    entries: dict[str, dict[str, Any]] = {}
+    if not path.is_file():
+        return entries
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("slug") and record.get("status") == "written":
+            entries[str(record["slug"])] = record
+    return entries
+
+
+@dataclass
+class OutputState:
+    status: str
+    expected_hashes: dict[str, str | None]
+    reason: str = ""
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _format_duration(seconds: float) -> str:
+    """Coarse, human-scale duration. A run is measured in days, so seconds of
+    precision on a twenty-hour estimate would be false confidence."""
+    total = max(int(seconds), 0)
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    if minutes:
+        return f"{minutes}m{secs:02d}s"
+    return f"{secs}s"
+
+
 class BulkRunner:
+    # Triage runs at a few compounds a second, so a line per compound would be
+    # noise and a line per run would be silence.
+    TRIAGE_LOG_EVERY = 25
+
     def __init__(
         self,
         config,
@@ -282,20 +345,80 @@ class BulkRunner:
         return True, ""
 
     # -- resume -----------------------------------------------------------
-    def is_current(self, target: BulkTarget, ledger: dict[str, dict[str, Any]]) -> bool:
-        entry = ledger.get(target.slug)
-        if not entry or entry.get("status") != "written":
-            return False
-        if entry.get("corpus_fingerprint") != self.fingerprint:
-            return False
+    def output_state(
+        self, target: BulkTarget, successful: dict[str, dict[str, Any]]
+    ) -> OutputState:
+        entry = successful.get(target.slug)
         report = self.config.resolve("report.output_dir", "drafts/rag") / f"{target.slug}.md"
-        if not report.is_file():
-            return False
-        # Hash the decoded text, not the raw bytes: Path.write_text translates
-        # newlines on Windows, so the file's bytes never match the hash of the
-        # markdown string the ledger recorded, and every report would look stale.
-        digest = hashlib.sha256(report.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
-        return digest == entry.get("report_sha256")
+        dossier = self.config.resolve(
+            "report.dossier_dir", "drafts/rag/source-dossiers"
+        ) / f"{target.slug}.json"
+        exists = (report.is_file(), dossier.is_file())
+        if not any(exists):
+            return OutputState("absent", {"report": None, "dossier": None})
+        if not all(exists):
+            missing = dossier if exists[0] else report
+            return OutputState("conflict", {}, f"incomplete output pair; missing {missing}")
+        if entry is None or not entry.get("report_sha256"):
+            return OutputState("conflict", {}, "existing outputs have no successful ledger entry")
+
+        actual_report = _file_sha256(report)
+        if entry.get("hash_format") == "utf8-bytes-v1":
+            report_matches = actual_report == entry.get("report_sha256")
+        else:
+            # Legacy ledgers hashed decoded text because write_text translated
+            # newlines on Windows. Accept that once, then migrate on the next write.
+            report_matches = (
+                hashlib.sha256(report.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+                == entry.get("report_sha256")
+            )
+        if not report_matches:
+            return OutputState("conflict", {}, f"report differs from ledger: {report}")
+
+        actual_dossier = _file_sha256(dossier)
+        expected_dossier = entry.get("dossier_sha256")
+        if expected_dossier:
+            dossier_matches = actual_dossier == expected_dossier
+        else:
+            try:
+                dossier_matches = (
+                    json.loads(dossier.read_text(encoding="utf-8")).get("draft_sha256")
+                    == entry.get("report_sha256")
+                )
+            except (json.JSONDecodeError, OSError):
+                dossier_matches = False
+        if not dossier_matches:
+            return OutputState("conflict", {}, f"dossier differs from ledger: {dossier}")
+
+        expected = {"report": actual_report, "dossier": actual_dossier}
+        status = "current" if entry.get("corpus_fingerprint") == self.fingerprint else "stale"
+        return OutputState(status, expected)
+
+    def is_current(self, target: BulkTarget, ledger: dict[str, dict[str, Any]]) -> bool:
+        """Compatibility wrapper for callers that already loaded successful entries."""
+        return self.output_state(target, ledger).status == "current"
+
+    @staticmethod
+    def _action_for(
+        passes_floor: bool,
+        state: OutputState | None,
+        *,
+        regenerate: bool,
+        force: bool,
+    ) -> str:
+        """What the run will do with one triaged compound.
+
+        Shared by the plan summary and the loop that carries it out, so the two
+        cannot drift: a run that announces "123 to generate" generates 123.
+        """
+        if not passes_floor:
+            return "skipped_thin"
+        assert state is not None
+        if state.status == "conflict":
+            return "generate" if force else "conflict"
+        if not regenerate and state.status == "current":
+            return "skipped_current"
+        return "generate"
 
     def append(self, entry: LedgerEntry) -> None:
         self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
@@ -310,20 +433,41 @@ class BulkRunner:
         only: Sequence[str] = (),
         category: str | None = None,
         limit: int | None = None,
+        fresh: bool = False,
         force: bool = False,
         probe_only: bool = False,
     ) -> BulkStats:
         targets = self.targets(only=only, category=category)
-        ledger = {} if force else load_ledger(self.ledger_path)
+        successful = load_successful_entries(self.ledger_path)
+        regenerate = fresh or force
         self.log(f"[bulk] {len(targets)} candidate compounds ({self.stats.excluded} excluded by category or variant)")
 
         # Triage everything first so the run order can favour coverage and the
-        # skip list is known before any generation starts.
+        # skip list is known before any generation starts. This is minutes of
+        # work with no model call, so it reports progress rather than going
+        # quiet for the whole of it.
         triaged: list[tuple[BulkTarget, EvidenceProbe, bool, str]] = []
-        for target in targets:
+        # perf_counter, not monotonic: the latter ticks every ~16ms on Windows,
+        # so a fast probe run divides by a zero elapsed and reports "0.0/s".
+        triage_started = time.perf_counter()
+        self.log(f"[triage] probing {len(targets)} compounds against the evidence floor")
+        for position, target in enumerate(targets, start=1):
             probe = self.probe(target)
             ok, reason = self.passes_floor(probe)
             triaged.append((target, probe, ok, reason))
+            if position % self.TRIAGE_LOG_EVERY and position != len(targets):
+                continue
+            elapsed = time.perf_counter() - triage_started
+            passing = sum(1 for _, _, row_ok, _ in triaged if row_ok)
+            pace = ""
+            if elapsed > 0:
+                rate = position / elapsed
+                remaining = (len(targets) - position) / rate
+                pace = f", {rate:.1f}/s, {_format_duration(remaining)} left"
+            self.log(
+                f"[triage] {position}/{len(targets)} probed, "
+                f"{passing} clear the floor{pace}"
+            )
         triaged.sort(key=lambda row: (-row[1].items, row[0].slug))
 
         if probe_only:
@@ -333,14 +477,34 @@ class BulkRunner:
             self.log(f"[probe] {passing} clear the floor, {len(triaged) - passing} below it")
             return self.stats
 
+        # Classify every output up front so the run can state how much work it
+        # is about to do. Discovering that one compound at a time is what makes
+        # a multi-day run impossible to tell apart from a stuck one.
+        states = [
+            self.output_state(target, successful) if ok else None
+            for target, _, ok, _ in triaged
+        ]
+        actions = [
+            self._action_for(ok, state, regenerate=regenerate, force=force)
+            for (_, _, ok, _), state in zip(triaged, states)
+        ]
+        tally = Counter(actions)
+        planned = tally["generate"] if limit is None else min(limit, tally["generate"])
+        self.log(
+            f"[plan] {planned} to generate, {tally['skipped_current']} already current, "
+            f"{tally['conflict']} conflicts, {tally['skipped_thin']} below the floor"
+            + (" (force: existing outputs will be overwritten)" if force else "")
+        )
+
         consecutive_failures = 0
         breaker = int(self.config.get("bulk.abort_after_consecutive_failures", 5))
         processed = 0
+        durations: list[float] = []
 
-        for target, probe, ok, reason in triaged:
+        for (target, probe, ok, reason), state, action in zip(triaged, states, actions):
             if limit is not None and processed >= limit:
                 break
-            if not ok:
+            if action == "skipped_thin":
                 self.stats.skipped_thin += 1
                 self.append(LedgerEntry(
                     slug=target.slug, name=target.name, status="skipped_thin",
@@ -349,22 +513,55 @@ class BulkRunner:
                     finished_at=datetime.now(UTC).isoformat(),
                 ))
                 continue
-            if not force and self.is_current(target, ledger):
+            if action == "conflict":
+                self.stats.conflicts += 1
+                self.append(LedgerEntry(
+                    slug=target.slug, name=target.name, status="conflict",
+                    probe=probe.as_dict(), reason=state.reason,
+                    corpus_fingerprint=self.fingerprint,
+                    finished_at=datetime.now(UTC).isoformat(),
+                ))
+                self.log(f"[conflict] {target.slug}: {state.reason} (--force overrides)")
+                continue
+            if action == "skipped_current":
                 self.stats.skipped_current += 1
                 continue
 
             processed += 1
             started = datetime.now(UTC)
-            self.log(f"[bulk] {target.slug} ({probe.items} evidence items, {target.category})")
+            eta = ""
+            if durations:
+                mean = sum(durations) / len(durations)
+                eta = f", ~{_format_duration(mean * max(planned - processed + 1, 0))} left"
+            self.log(
+                f"[bulk] {processed}/{planned} {target.slug} "
+                f"({probe.items} evidence items, {target.category}{eta})"
+            )
             try:
                 report = self.builder.build(target.name, target.aliases, slug=target.slug)
-                self.builder.write_outputs(report)
+                # Under force the guard is dropped entirely rather than handed
+                # the hashes it would reject: an escape hatch that the
+                # protection can still veto is not an escape hatch.
+                paths = self.builder.write_outputs(
+                    report, expected_hashes=None if force else state.expected_hashes
+                )
                 self.log(
                     f"  [meta] {report.stats.get('metadata_items', 0)} fields, "
                     f"{report.stats.get('metadata_rejected', 0)} rejected"
                     + (f" ({report.stats['metadata_error']})"
                        if report.stats.get("metadata_error") else "")
                 )
+            except OutputConflictError as exc:
+                self.stats.conflicts += 1
+                self.append(LedgerEntry(
+                    slug=target.slug, name=target.name, status="conflict",
+                    probe=probe.as_dict(), reason=str(exc),
+                    corpus_fingerprint=self.fingerprint,
+                    duration_seconds=(datetime.now(UTC) - started).total_seconds(),
+                    finished_at=datetime.now(UTC).isoformat(),
+                ))
+                self.log(f"[conflict] {target.slug}: {exc}")
+                continue
             except Exception as exc:  # noqa: BLE001 - one compound must not end the run
                 consecutive_failures += 1
                 self.stats.failed += 1
@@ -386,6 +583,8 @@ class BulkRunner:
                 continue
 
             consecutive_failures = 0
+            elapsed = (datetime.now(UTC) - started).total_seconds()
+            durations.append(elapsed)
             self.stats.written += 1
             metadata = getattr(report, "metadata", None)
             counts = metadata.counts() if metadata is not None else {}
@@ -405,9 +604,11 @@ class BulkRunner:
                 metadata_rejected=int(report.stats.get("metadata_rejected", 0)),
                 metadata_fields={name: count for name, count in counts.items() if count},
                 metadata_error=report.stats.get("metadata_error"),
-                report_sha256=hashlib.sha256(report.markdown.encode("utf-8")).hexdigest(),
+                report_sha256=_file_sha256(paths["report"]),
+                dossier_sha256=_file_sha256(paths["dossier"]),
+                hash_format="utf8-bytes-v1",
                 corpus_fingerprint=self.fingerprint,
-                duration_seconds=(datetime.now(UTC) - started).total_seconds(),
+                duration_seconds=elapsed,
                 finished_at=datetime.now(UTC).isoformat(),
             ))
             self.stats.metadata_items += int(report.stats.get("metadata_items", 0))
@@ -415,6 +616,12 @@ class BulkRunner:
                 self.stats.compounds_with_esters += 1
             if counts.get("reported_dosing"):
                 self.stats.compounds_with_dosing += 1
+        self.log(
+            f"[bulk] done: {self.stats.written} written, {self.stats.skipped_current} current, "
+            f"{self.stats.skipped_thin} thin, {self.stats.conflicts} conflicts, "
+            f"{self.stats.failed} failed"
+            + (f" in {_format_duration(sum(durations))} of generation" if durations else "")
+        )
         return self.stats
 
     # -- artifacts --------------------------------------------------------

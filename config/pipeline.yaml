@@ -259,6 +259,11 @@ metadata:
   # What one pass is shown: its own objective's results, in its own ranked
   # order, carrying the shared labels.
   pass_evidence_limit: 45
+  # Queries one objective issues. The expansion spends this budget on the bare
+  # names first, then every template for the compound itself, then the aliases --
+  # so this number decides how much alias breadth there is, never whether the
+  # objective's own question gets asked. The identity objective has 33 templates;
+  # at 40 a compound with aliases gets all 33 plus a few alias queries.
   max_queries_per_objective: 40
   # Note what is NOT here: span_reserve, max_items_per_source, fusion_mode,
   # chunk sizes. Metadata retrieval calls the same retriever with its own queries

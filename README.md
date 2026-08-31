@@ -144,6 +144,14 @@ skipped entirely, an edited one is reindexed and its stale chunks removed, and a
 changed `chunk_size` or embedding model invalidates everything. Adding one
 transcript costs one transcript.
 
+The manifest is a report, not the record. What has been extracted is held by the
+content-addressed fact cache and what has been indexed is held by Qdrant, so a
+manifest that is lost or discarded costs bookkeeping and never model calls: the
+next `ingest` rebuilds it from the cache. `python rag_pipeline.py status` prints
+the size of the vector and lexical indexes side by side and warns when they
+disagree, because a lexical index that has fallen behind produces no error —
+term matching just answers from a smaller corpus than vector search does.
+
 Atomic fact extraction is a second, much slower pass — it calls a local model
 once per chunk — and it is **opt-in per run**:
 
@@ -159,7 +167,10 @@ Budget for it. On an RTX 4070 with `qwen3.5:4b`, extraction runs about 6 seconds
 per chunk and yields roughly 11 facts per chunk, so the current 14,804-chunk
 corpus is on the order of a day of wall time. `--facts` prints that estimate
 before it starts. Interrupting is safe: chunk-keyed caching means a rerun
-resumes where it stopped. A smaller model trades quality for speed; note that
+resumes where it stopped, the manifest is checkpointed every ten sources so a
+kill does not discard the record of the run, and an ordinary `ingest` afterwards
+repairs the manifest, the vector store, and the lexical index from the cache
+without calling the model. A smaller model trades quality for speed; note that
 `extract_many` is a sequential loop, so raising `OLLAMA_NUM_PARALLEL` alone does
 nothing without also issuing the requests concurrently.
 
@@ -253,6 +264,8 @@ should be moved or committed before the next run.
 ```powershell
 python rag_pipeline.py bulk --probe-only    # triage first
 python rag_pipeline.py bulk                 # then run it
+python rag_pipeline.py bulk --fresh         # safely regenerate current reports
+python rag_pipeline.py bulk --force         # regenerate, overwriting protected output
 ```
 
 `bulk` walks the catalog and generates a report for every compound the corpus
@@ -291,14 +304,34 @@ was added for.
 `drafts/rag/bulk-ledger.jsonl` is JSONL flushed after every compound, so a
 killed run keeps everything it finished — a whole-file JSON rewrite is exactly
 how a killed run loses its ledger. Resume is decided by a corpus fingerprint
-plus the report's SHA-256 rather than by whether the file exists, so indexing
-more sources correctly un-skips compounds that are now answerable, and a report
-left half-written by a crash is regenerated instead of counting as done. (The
-corollary: a report you edited by hand no longer matches its recorded hash and
-will be rewritten. Move it out of `drafts/rag/` if you mean to keep it.) One
-compound raising is isolated to that compound; five consecutive failures abort
-the run, on the theory that Ollama died rather than that 400 compounds are
-individually broken.
+plus the SHA-256 hashes of both the Markdown report and its source dossier,
+rather than by whether a file exists. Indexing more sources correctly un-skips
+compounds that are now answerable, and an unchanged report generated against an
+old fingerprint can be safely replaced. The last successful hashes remain
+authoritative even if a later attempt failed or the compound subsequently fell
+below the evidence floor.
+
+Existing output is never treated as permission to overwrite it. If either file
+was edited, only one member of the pair exists, or files exist without a
+successful ledger entry, the compound is reported as a conflict and skipped
+while the rest of the run continues. The command exits nonzero after finishing
+if it encountered any conflicts. This matters because `drafts/rag/` is commonly
+untracked and an overwrite may not be recoverable from Git.
+
+`--fresh` regenerates every eligible report, including reports that are already
+current, but only when both existing files still match their ledger hashes. It
+does not delete outputs or truncate the append-only ledger, and it will not
+clear a conflict.
+
+`--force` is the escape hatch, and it genuinely overwrites: it skips the
+conflict check and writes unguarded, so it can replace a hand-edited report or
+adopt outputs written by the single-compound `report` command. Without it a
+conflict has no way out, and a compound generated outside a bulk run can never
+be picked up by one. It still appends to the ledger rather than truncating it,
+but the file it replaces may not be recoverable from Git — reach for `--fresh`
+first. One compound raising is isolated to that compound; five consecutive
+failures abort the run, on the theory that Ollama died rather than that 400
+compounds are individually broken.
 
 **The ledger records what metadata each compound produced**, so a run of
 hundreds is triageable for the frontmatter without opening a single report. Each
@@ -316,8 +349,16 @@ still written and still counted as written, and `metadata_failed` counts it
 separately — otherwise two hundred drafts with empty frontmatter look like two
 hundred good ones.
 
-Flags: `--slug` (repeatable), `--category`, `--limit`, `--force`,
+Flags: `--slug` (repeatable), `--category`, `--limit`, `--fresh`, `--force`
+(overwrites protected output; the only way to clear a conflict),
 `--min-evidence` to override the floor for one run, `--probe-only`.
+
+A run reports both of its phases. Triage logs progress every 25 compounds with
+a rate and an estimate; the `[plan]` line then states how many compounds it
+will generate, skip as current, refuse as conflicts, and drop below the floor,
+before any of it happens; and each generated compound logs its position and a
+running ETA. A multi-day run should never be indistinguishable from a stuck
+one.
 
 Two categories of catalog record are never targets. `Injection Supplies` is
 twelve SKUs — sharps containers, alcohol pads, vial openers — which get indexed,
@@ -566,7 +607,7 @@ schema_version: 4
 name: Trenbolone
 generic_name: trenbolone
 aliases: [Tren, Parabolan]
-drug_classes: []
+drug_classes: [anabolic_androgenic_steroid, nortestosterone_derivative]
 cas_number: ''
 atc_code: ''
 routes: [intramuscular]
@@ -609,11 +650,32 @@ looked for, finds all three. The same argument applies to dosing: five sources
 reporting five different ranges is five entries here, where the prose reasonably
 picked one range to discuss.
 
+**`drug_classes` is answered here too, and it is the one field with a stricter
+locality rule than the rest.** It was a declared placeholder that rendered `[]`
+for every compound; it is now read by the identity pass, out of the same
+passages, against a vocabulary in `config/metadata_objectives.yaml` — 50 class
+ids drawn from what this corpus actually writes, which is why `anabolic steroid`
+and `anabolic androgenic steroid` are two spellings of one id rather than two
+ids (the corpus writes the short form 544 times and the long one 16). The
+stricter rule is that the quoted span has to name the compound *and* the class
+together. A route can be stated impersonally in a passage that is already about
+the compound — "inject every other day" means the compound the passage is about
+— but the sentence "Boldenone is an anabolic steroid, and most people run an
+aromatase inhibitor with it" contains two classes, and only the first is
+boldenone's. The second names no compound at all, so the fail-open rule that
+serves routes well would have handed it over. A class is a definition, and a
+definition names its subject.
+
 `config/metadata_objectives.yaml` holds the three objectives — `identity`,
 `dosing`, `pharmacology` — as deterministic `{drug}` query templates, expanded
 over the compound and its first few aliases the way `seed_queries` are. The
 catalog already records "Trenbolone Acetate" and "Tren Hex" as aliases, so those
-names are issued as queries in their own right. Each objective calls the
+names are issued as queries in their own right. The expansion spends
+`metadata.max_queries_per_objective` on the bare names first, then every
+template for the compound itself, then the aliases: expanding the other way
+round spent the whole budget on the first third of the template list, and a
+compound with two aliases was never asked about its routes, its concentration or
+its class at all. Each objective calls the
 existing hybrid retriever with its own query list and its own `limit` and
 overrides none of the tuning: `span_reserve`, `max_items_per_source`,
 `fusion_mode`, the channel weights and hydration all come off the retriever

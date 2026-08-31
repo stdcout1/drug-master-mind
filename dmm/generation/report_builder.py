@@ -17,7 +17,9 @@ than planning from the name alone.
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -101,6 +103,39 @@ class Report:
     @property
     def sha256(self) -> str:
         return sha256(self.markdown.encode("utf-8")).hexdigest()
+
+
+class OutputConflictError(RuntimeError):
+    """An output changed after the caller authorized its replacement."""
+
+
+def _file_sha256(path: Path) -> str:
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def _check_expected_output(path: Path, expected_sha256: str | None) -> None:
+    if expected_sha256 is None:
+        if path.exists():
+            raise OutputConflictError(f"refusing to overwrite untracked output: {path}")
+        return
+    if not path.is_file() or _file_sha256(path) != expected_sha256:
+        raise OutputConflictError(f"output changed before it could be replaced: {path}")
+
+
+def _stage_bytes(path: Path, payload: bytes) -> Path:
+    handle = tempfile.NamedTemporaryFile(
+        mode="wb", prefix=f".{path.name}.", suffix=".tmp", dir=path.parent, delete=False
+    )
+    staged = Path(handle.name)
+    try:
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    return staged
 
 
 def _claim_note(record: dict[str, Any]) -> str:
@@ -510,16 +545,20 @@ class ReportBuilder:
         metadata: StructuredMetadata | None = None,
     ) -> str:
         name = _title_case(drug)
+        structured = metadata or StructuredMetadata()
         front_matter = render_frontmatter(
             {
                 "schema_version": REPORT_SCHEMA_VERSION,
                 "name": name,
                 "generic_name": drug.lower(),
                 "aliases": list(aliases[1:]),
-                "drug_classes": [],
+                # Extracted and grounded with the rest of the identity pass, but
+                # written here rather than by `frontmatter()`: it is a base field
+                # and has sat beside `aliases` since schema 3.
+                "drug_classes": [term.id for term in structured.drug_classes],
                 "cas_number": "",
                 "atc_code": "",
-                **(metadata or StructuredMetadata()).frontmatter(),
+                **structured.frontmatter(),
             }
         )
         parts = [front_matter, f"# {name}", ""]
@@ -531,14 +570,18 @@ class ReportBuilder:
         return "\n".join(parts).rstrip() + "\n"
 
     # -- persistence -------------------------------------------------------
-    def write_outputs(self, report: Report) -> dict[str, Path]:
+    def write_outputs(
+        self,
+        report: Report,
+        *,
+        expected_hashes: dict[str, str | None] | None = None,
+    ) -> dict[str, Path]:
         output_dir = self.config.resolve("report.output_dir", "drafts/rag")
         dossier_dir = self.config.resolve("report.dossier_dir", "drafts/rag/source-dossiers")
         output_dir.mkdir(parents=True, exist_ok=True)
         dossier_dir.mkdir(parents=True, exist_ok=True)
 
         report_path = output_dir / f"{report.slug}.md"
-        report_path.write_text(report.markdown, encoding="utf-8")
 
         dossier = {
             "schema_version": REPORT_SCHEMA_VERSION,
@@ -574,9 +617,26 @@ class ReportBuilder:
             "draft_sha256": report.sha256,
         }
         dossier_path = dossier_dir / f"{report.slug}.json"
-        dossier_path.write_text(
-            json.dumps(dossier, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
+        report_payload = report.markdown.encode("utf-8")
+        dossier_payload = (json.dumps(dossier, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+        if expected_hashes is None:
+            report_path.write_bytes(report_payload)
+            dossier_path.write_bytes(dossier_payload)
+            return {"report": report_path, "dossier": dossier_path}
+
+        staged_report = _stage_bytes(report_path, report_payload)
+        staged_dossier: Path | None = None
+        try:
+            staged_dossier = _stage_bytes(dossier_path, dossier_payload)
+            _check_expected_output(report_path, expected_hashes.get("report"))
+            _check_expected_output(dossier_path, expected_hashes.get("dossier"))
+            os.replace(staged_report, report_path)
+            os.replace(staged_dossier, dossier_path)
+        finally:
+            staged_report.unlink(missing_ok=True)
+            if staged_dossier is not None:
+                staged_dossier.unlink(missing_ok=True)
         return {"report": report_path, "dossier": dossier_path}
 
     def _manifest_summary(self) -> dict[str, Any]:

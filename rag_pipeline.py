@@ -353,6 +353,7 @@ def command_bulk(args: argparse.Namespace) -> int:
                 only=args.slug or (),
                 category=args.category,
                 limit=args.limit,
+                fresh=args.fresh,
                 force=args.force,
                 probe_only=args.probe_only,
             )
@@ -366,7 +367,7 @@ def command_bulk(args: argparse.Namespace) -> int:
             pass
 
     print(json.dumps(stats.as_dict(), indent=2))
-    return 0
+    return 2 if stats.conflicts else 0
 
 
 def command_search(args: argparse.Namespace) -> int:
@@ -407,6 +408,27 @@ def command_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def _index_warnings(lexical: dict[str, int], vectors: dict[str, int]) -> list[str]:
+    """Say so when the two halves of hybrid retrieval are searching different corpora.
+
+    Every query runs against both a vector index and a lexical one, and their
+    scores are fused as though they had seen the same documents. When they have
+    not, nothing fails: results are simply drawn from whichever half is complete,
+    and the shortfall is invisible. It stayed invisible for a fact index holding
+    1,502 of 53,566 facts, which is the reason this check exists.
+    """
+    warnings: list[str] = []
+    for kind in ("chunks", "facts"):
+        stored, indexed = vectors[kind], lexical[kind]
+        if stored and indexed < stored:
+            warnings.append(
+                f"the lexical {kind[:-1]} index holds {indexed} of the {stored} {kind} in the "
+                f"vector store, so term matching is searching {indexed / stored:.0%} of the "
+                "corpus that vector search is. Rebuild it with `python rag_pipeline.py ingest`."
+            )
+    return warnings
+
+
 def command_status(args: argparse.Namespace) -> int:
     config = build_config(args)
     manifest = load_manifest(config.manifest_path)
@@ -420,6 +442,11 @@ def command_status(args: argparse.Namespace) -> int:
             client.close()
         except Exception:  # noqa: BLE001
             pass
+    lexical = {
+        "chunks": len(chunk_index) if chunk_index else 0,
+        "facts": len(fact_index) if fact_index else 0,
+    }
+    warnings = _index_warnings(lexical, {"chunks": chunk_count, "facts": fact_count})
     print(
         json.dumps(
             {
@@ -431,15 +458,15 @@ def command_status(args: argparse.Namespace) -> int:
                     "fact_settings": manifest.get("fact_settings"),
                 },
                 "qdrant": {"chunks": chunk_count, "facts": fact_count},
-                "bm25": {
-                    "chunks": len(chunk_index) if chunk_index else 0,
-                    "facts": len(fact_index) if fact_index else 0,
-                },
+                "bm25": lexical,
+                "warnings": warnings,
                 "sections": [section.id for section in config.sections()],
             },
             indent=2,
         )
     )
+    for warning in warnings:
+        print(f"[warn] {warning}", file=sys.stderr)
     return 0
 
 
@@ -509,7 +536,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     bulk.add_argument("--slug", action="append", default=[], help="restrict to these slugs")
     bulk.add_argument("--category", help="restrict to one catalog category")
     bulk.add_argument("--limit", type=int, help="stop after N generated reports")
-    bulk.add_argument("--force", action="store_true", help="regenerate even if current")
+    bulk.add_argument(
+        "--fresh",
+        action="store_true",
+        help="regenerate current reports whose files still match the ledger",
+    )
+    bulk.add_argument(
+        "--force",
+        action="store_true",
+        help="regenerate everything, overwriting reports that were hand-edited or "
+             "written outside a bulk run; the only way to clear a conflict",
+    )
     bulk.add_argument(
         "--min-evidence", type=int, help="override bulk.evidence_floor.min_items"
     )

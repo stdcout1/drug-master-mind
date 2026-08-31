@@ -112,6 +112,7 @@ def test_every_metadata_field_is_described():
 # -- open vocabularies: documented as a snapshot, and told to be treated so ----
 def test_the_open_vocabularies_match_the_configuration():
     assert words_in_block("and **may gain members**") == set(POLICY.routes)
+    assert words_in_block("under `drug_classes:`") == set(POLICY.drug_classes)
     assert words_in_block("Same growth rule as routes.") == set(POLICY.forms)
     assert words_in_block("without corroboration (from") == set(POLICY.ester_vocabulary)
     assert words_in_block("The 41 currently recognised:") == set(POLICY.markers)

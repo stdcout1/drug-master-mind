@@ -47,8 +47,16 @@ class BM25Index:
         index = cls()
         postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
         for doc_id, text in documents:
+            if doc_id in index._position:
+                # Identical text in two sources hashes to one content-addressed
+                # ID and therefore to one vector-store point, so a second copy
+                # here would split that document's score across two positions
+                # and leave `contains` and `allowed` seeing only the later one.
+                # Six chunks of the real corpus are duplicated this way.
+                continue
             tokens = tokenize(text)
             position = len(index.doc_ids)
+            index._position[doc_id] = position
             index.doc_ids.append(doc_id)
             index.doc_len.append(len(tokens))
             counts: dict[str, int] = defaultdict(int)
@@ -57,7 +65,6 @@ class BM25Index:
             for token, frequency in counts.items():
                 postings[token].append((position, frequency))
         index.postings = dict(postings)
-        index._position = {doc_id: i for i, doc_id in enumerate(index.doc_ids)}
         total = sum(index.doc_len)
         index.average_length = total / len(index.doc_len) if index.doc_len else 0.0
         return index

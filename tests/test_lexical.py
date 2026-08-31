@@ -114,3 +114,31 @@ def test_documents_are_ranked_by_how_many_terms_matched():
         ]
     )
     assert index.documents_containing(["trenbolone", "parabolan"], limit=5) == ["a", "b"]
+
+
+def test_a_document_offered_twice_is_indexed_once():
+    """Two sources can contain the same paragraph, and both halves must agree.
+
+    A chunk ID is a content hash, so identical text in two transcripts is one ID
+    and one vector-store point. A lexical index that kept both would report a
+    corpus larger than the one being searched -- and worse, split the document's
+    score across two positions while `contains` and the `allowed` filter saw
+    only the later one. Six chunks of the real corpus are duplicated this way.
+    """
+    index = BM25Index.build(
+        [
+            ("shared", "metformin lowers fasting glucose"),
+            ("shared", "metformin lowers fasting glucose"),
+            ("other", "trenbolone does not aromatize"),
+        ]
+    )
+
+    assert len(index) == 2
+    assert index.document_ids == ["shared", "other"]
+    assert index.contains("shared")
+
+    hits = index.search("metformin glucose", top_k=5)
+    assert [hit.doc_id for hit in hits] == ["shared"], "one document, one hit"
+    assert index.search("metformin glucose", top_k=5, allowed={"shared"}), (
+        "a filtered search must still find the document it was allowed"
+    )

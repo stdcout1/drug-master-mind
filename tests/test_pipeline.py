@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 from dmm.debug import DebugWriter
@@ -354,6 +355,7 @@ def test_full_report_is_assembled_section_by_section(config, embedder, workspace
 
     dossier = json.loads(paths["dossier"].read_text(encoding="utf-8"))
     assert dossier["draft_sha256"] == report.sha256
+    assert hashlib.sha256(paths["report"].read_bytes()).hexdigest() == report.sha256
     assert len(dossier["sections"]) == 2
     assert dossier["sections"][0]["evidence"][0]["source_id"]
     assert dossier["sections"][0]["planner"]["executed_queries"]

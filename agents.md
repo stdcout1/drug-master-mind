@@ -202,6 +202,15 @@
   by any of them. A missing catalog turns the check off rather than on, which is
   the opposite of how `load_policy` fails and is deliberate: this list only ever
   removes items, so an empty one must refuse nothing.
+- A drug class is a definition, so its span must name the compound. `routes`
+  and `forms` fail open when a span names no other compound, which is right for
+  them: "inject every other day" in a passage about this compound means this
+  compound. A class phrase in the same passage usually belongs to a different
+  drug — "run an aromatase inhibitor with it" names nobody — so `drug_classes`
+  passes `require_compound_named` to `validate_term` and is refused unless one
+  span writes the compound and the class together. Do not relax that to recover
+  a class, and do not read a class off `catalog/compounds.json`: `category` and
+  `subcategory` are storefront shelves ("Ancillaries / Sleep"), not pharmacology.
 - Empty means empty. `esters: []` is the answer for metformin, for a peptide and
   for an oral tablet, and a placeholder such as `none`, `oral` or `n/a` is never
   correct. Top-level arrays are always present; fields inside an object are
@@ -231,12 +240,27 @@
 - `--limit` caps the sources a run does work on, not the ones it walks past.
   Counting files walked made repeated runs redo the same first N forever, which
   silently broke incremental extraction.
+- The fact cache and the vector store are the record; the manifest reports on
+  them. A source counts as extracted because the cache holds an entry for every
+  one of its chunks, never because the manifest says so. `MANIFEST_VERSION` 4
+  made `load_manifest` discard the file, which erased `facts_indexed` for all
+  854 sources while 53,968 extracted facts sat on disk, and every later run
+  believed the corpus had no facts. Absence of bookkeeping is not absence of
+  data: derive the manifest from the cache, and never let a lost manifest cost
+  model calls.
+- Both halves of hybrid retrieval must search the same corpus. Their scores are
+  fused as though they had, so when the lexical index falls behind the vector
+  store nothing fails — results just come from whichever half is complete. The
+  fact index sat at 1,502 of 53,566 facts undetected. An ordinary `ingest`
+  rebuilds a lexical index it has the whole picture for, and `status` compares
+  the two and warns; keep both, and keep the lexical index a subset of the
+  store, never a superset.
 - Reports are written to `drafts/rag/`. Never write to `drafts/` directly: it
   holds hand-authored drafts, and the two routes must not be able to collide.
 - `corpus_fingerprint` covers the four `generation.*_model` names and the whole
   `retrieval` block, and nothing else under `generation`. Changing
   `writer_temperature`, the hydration budgets, or the claim settings therefore
-  does not un-skip an already-written bulk report; use `--force`. Widening the
+  does not un-skip an already-written bulk report; use `bulk --fresh`. Widening the
   fingerprint would invalidate every report at once, which is why it has not
   been widened.
 - Bulk runs must stay resumable and must stay cheap to triage. The ledger is
@@ -244,6 +268,23 @@
   killed run would truncate. Triage must not call an LLM, and it must not count
   a compound's own catalog entry or passages that do not name it — both make the
   evidence floor pass everything.
+- Bulk output hashes are overwrite authorization, not merely a skip predicate.
+  Resume verifies both the Markdown and source dossier against the last
+  successful ledger entry. A changed, incomplete, or untracked output pair is a
+  conflict: skip it, continue the run, and return a nonzero status rather than
+  overwriting it. Later failure, thin, or conflict entries must not erase the
+  last successful hashes used for this check.
+- `bulk --fresh` regenerates current reports without deleting outputs or
+  truncating the append-only ledger, and may replace only files that still match
+  those trusted hashes; it must not clear a conflict.
+- `bulk --force` is the deliberate escape hatch and does overwrite: it skips the
+  conflict check and writes unguarded. Do not route it through the hash guard —
+  an escape hatch the protection can veto strands a compound forever, which is
+  what a report written by the single-compound `report` command otherwise is.
+  Protection stays the default; `--force` must stay explicit and opt-in.
+- A bulk run must announce its plan before carrying it out, and the announcement
+  must be derived from the same predicate the loop dispatches on, so "N to
+  generate" cannot drift from what is generated.
 - `raw_data.txt` is a CMS export carrying affiliate URLs, coupon codes, and
   prices. Nothing may read it except `rag_pipeline.py catalog`, which sanitises
   it into `catalog/`. Every other consumer reads the clean artifact, so vendor

@@ -553,6 +553,109 @@ def test_without_a_catalog_the_locality_check_does_not_run():
     assert [item.id for item in terms] == ["injection"]
 
 
+# -- drug classes -------------------------------------------------------------
+# Same machinery as routes and forms, one gate stricter: a class span has to name
+# the compound. A class is a definition, sources write it as one, and the phrases
+# are exactly the ones a passage uses for the other drugs it discusses.
+def drug_class(value: str, spans: list[str], *, drug=TREN_TERMS, others=OTHERS):
+    evidence = by_label(chunk("E1", " ... ".join(spans)))
+    return validate_term(
+        {"drug_class": value, "evidence_ids": ["E1"], "supporting_spans": spans},
+        evidence,
+        field="drug_classes",
+        vocabulary=POLICY.drug_classes,
+        compound_terms=drug,
+        foreign_names=others,
+        ester_ids=POLICY.ester_vocabulary,
+        noun="drug_class",
+        require_compound_named=True,
+    )
+
+
+def test_a_class_the_passage_states_of_the_compound_is_kept():
+    terms, rejected = drug_class(
+        "anabolic_androgenic_steroid",
+        ["Trenbolone is an extremely potent anabolic steroid"],
+    )
+    assert rejected is None
+    assert [item.id for item in terms] == ["anabolic_androgenic_steroid"]
+
+
+def test_the_corpus_spelling_of_a_class_resolves_onto_its_id():
+    """"anabolic steroid" outnumbers the fully spelled name 544 to 16 in this corpus."""
+    terms, rejected = drug_class(
+        "anabolic steroid", ["Trenbolone is an anabolic steroid derived from nandrolone"]
+    )
+    assert rejected is None
+    assert [item.id for item in terms] == ["anabolic_androgenic_steroid"]
+
+
+def test_a_compound_may_belong_to_several_classes():
+    first, _ = drug_class(
+        "anabolic_androgenic_steroid", ["Trenbolone is a 19-nor anabolic steroid"]
+    )
+    second, _ = drug_class(
+        "nortestosterone_derivative", ["Trenbolone is a 19-nor anabolic steroid"]
+    )
+    assert [item.id for item in first] == ["anabolic_androgenic_steroid"]
+    assert [item.id for item in second] == ["nortestosterone_derivative"]
+
+
+def test_a_class_of_a_drug_taken_alongside_is_refused():
+    """The failure this field is most exposed to, and why its span must name the compound.
+
+    "You will want an aromatase inhibitor" names no compound at all, so the
+    fail-open rule that serves routes well would have handed the class to
+    whatever compound the report is about. A class is a definition; a definition
+    names its subject.
+    """
+    terms, rejected = drug_class(
+        "aromatase_inhibitor", ["Most people run an aromatase inhibitor alongside it"]
+    )
+    assert terms is None
+    assert rejected["field"] == "drug_classes"
+    assert "not to this compound" in rejected["reason"]
+
+
+def test_a_class_the_compound_merely_affects_is_refused():
+    terms, rejected = drug_class(
+        "gonadotropin", ["It suppresses gonadotropin release within days"]
+    )
+    assert terms is None
+    assert rejected is not None
+
+
+def test_a_class_the_evidence_does_not_write_is_refused():
+    """The vocabulary alone is not evidence; the passage has to say it."""
+    terms, rejected = drug_class(
+        "sarm", ["Trenbolone is an extremely potent anabolic steroid"]
+    )
+    assert terms is None
+    assert rejected["reason"] == "the term is not in the cited evidence"
+
+
+def test_a_class_outside_the_vocabulary_is_refused():
+    terms, rejected = drug_class(
+        "hepatic", ["Trenbolone is hepatic in the sense that it burdens the liver"]
+    )
+    assert terms is None
+    assert rejected["reason"] == "not a known term"
+
+
+def test_an_evidence_label_where_a_class_was_asked_for_says_so():
+    evidence = by_label(chunk("E1", "Metformin is an oral biguanide."))
+    terms, rejected = validate_term(
+        {"drug_class": "E1", "evidence_ids": ["E1"], "supporting_spans": ["oral biguanide"]},
+        evidence,
+        field="drug_classes",
+        vocabulary=POLICY.drug_classes,
+        noun="drug_class",
+        require_compound_named=True,
+    )
+    assert terms is None
+    assert rejected["reason"] == "an evidence label was given where a drug_class name was asked for"
+
+
 def test_a_dose_keeps_its_amount_when_its_route_belongs_to_someone_else():
     """The route drops; the dose does not.
 
@@ -1792,6 +1895,8 @@ def seed(workspace: Path) -> None:
             "for long slow cycles because of how it releases.",
             "Boldenone acetate also exists and a few users prefer it, though it is far "
             "less common than the undecylenate.",
+            "Boldenone is an anabolic steroid, and most people run an aromatase "
+            "inhibitor with it because it does aromatize.",
         ],
         drugs=["boldenone"],
     )
@@ -1827,7 +1932,24 @@ def report_llm() -> ScriptedLLM:
         for name, span in (("Undecylenate", "boldenone undecylenate"), ("Acetate", "Boldenone acetate")):
             if span in prompt:
                 esters.append(ester(name, [label_for(prompt, span)], [span]))
-        return {"esters": esters, "routes": [], "forms": []}
+        # One class the passage states of the compound and one it states of a
+        # drug taken alongside it, both offered, so the assertions below are
+        # about grounding separating them rather than about a scripted model
+        # happening to offer only the good one.
+        classes = []
+        for value, span in (
+            ("anabolic_androgenic_steroid", "Boldenone is an anabolic steroid"),
+            ("aromatase_inhibitor", "run an aromatase inhibitor with it"),
+        ):
+            if span in prompt:
+                classes.append(
+                    {
+                        "drug_class": value,
+                        "evidence_ids": [label_for(prompt, span)],
+                        "supporting_spans": [span],
+                    }
+                )
+        return {"esters": esters, "routes": [], "forms": [], "drug_classes": classes}
 
     def dosing(prompt: str) -> dict:
         entries = []
@@ -1898,6 +2020,29 @@ def test_a_generated_report_carries_grounded_structured_metadata(config, embedde
     assert entry.dose.as_dict() == {"min": 300, "max": 500, "unit": "mg"}
     assert entry.normalized.as_dict() == {"min": 300, "max": 500, "unit": "mg/week"}
     assert entry.ester == "undecylenate"
+
+
+def test_the_drug_class_the_corpus_states_reaches_the_frontmatter(config, embedder, workspace):
+    """And the class of the drug the same sentence says to run alongside does not.
+
+    `drug_classes` was a declared placeholder that rendered `[]` for every
+    compound. It is extracted in the identity pass now, and the failure it is
+    most exposed to is the second half of this sentence: "most people run an
+    aromatase inhibitor with it" is a class, is in the evidence, is in the same
+    passage — and is about a different drug.
+    """
+    report, _ = build_report(config, embedder, workspace)
+
+    assert [item.id for item in report.metadata.drug_classes] == ["anabolic_androgenic_steroid"]
+    front, _ = report_frontmatter.read(report.markdown)
+    assert front["drug_classes"] == ["anabolic_androgenic_steroid"]
+
+    refused = [item for item in report.metadata.rejected if item["field"] == "drug_classes"]
+    assert [item["value"] for item in refused] == ["aromatase_inhibitor"]
+    assert "not to this compound" in refused[0]["reason"]
+
+    # And it cites the passage it came from, like everything else in the block.
+    assert report.metadata.drug_classes[0].grounding.evidence_ids
 
 
 def test_the_animal_dose_stays_evidence_and_never_becomes_metadata(config, embedder, workspace):
