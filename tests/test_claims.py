@@ -666,3 +666,118 @@ def test_an_outline_built_without_dispositions_still_feeds_the_writer():
     )
     assert [item.label for item in selected] == ["E2", "E1", "E3"]
     assert dispositions == {"E2": "assigned", "E1": RESERVE, "E3": RESERVE}
+
+
+# -- what counts as a quotation ----------------------------------------------
+SOURCE_SENTENCE = (
+    "Post-injection pain in boldanone-deculinate (Equipoise) occurs unless the "
+    "injection is made into virgin muscle."
+)
+
+
+def test_a_reordered_span_is_not_a_quotation():
+    """Measured on a live equipoise run, and the worst kind of failure.
+
+    The source says post-injection pain *occurs*. The extractor quoted
+    "Boldanone-deculinate (Equipoise) is post-injection pain free" — seven of its
+    eight words are in the passage, so the bag-of-words fallback scored 88% and
+    published, as a verbatim quotation, a sentence saying the opposite of the
+    source. Reordering is precisely what a bag cannot see.
+    """
+    from dmm.generation.grounding import span_in
+
+    assert not span_in(
+        "Boldanone-deculinate (Equipoise) is post-injection pain free.", SOURCE_SENTENCE
+    )
+    assert span_in(
+        "Post-injection pain in boldanone-deculinate (Equipoise) occurs", SOURCE_SENTENCE
+    ), "the real sentence is still a quotation of itself"
+
+
+def test_a_mis_heard_word_still_grounds_its_quotation():
+    """The fallback exists for Whisper, and it still works for Whisper.
+
+    A transcript renders the compound phonetically and the model tidies it while
+    copying. That is the case this path was built for and it must survive the
+    ordering rule.
+    """
+    from dmm.generation.grounding import span_in
+
+    source = "The half-life of Trendblone acetate is between one to three days."
+    assert span_in("The half-life of Trenblone acetate is between one to three days.", source)
+
+
+def test_a_paraphrase_is_not_a_quotation_however_true_it_is():
+    """Measured: "Boldenone increases hematocrit and red blood cell production".
+
+    The passage says so, in other words and another order. The claim may well be
+    right; the string was never in the corpus, and `supporting_spans` is where a
+    reviewer looks for the source's own wording.
+    """
+    from dmm.generation.grounding import span_in
+
+    source = (
+        "What you see with boldenone is that the hematocrit climbs, and production of "
+        "red blood cells in the marrow is pushed along with it."
+    )
+    assert not span_in("Boldenone increases hematocrit and red blood cell production", source)
+
+
+# -- reproducibility ---------------------------------------------------------
+class RecordingLLM(ScriptedLLM):
+    """A ScriptedLLM that keeps the sampling options it was called with."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.options: list[dict] = []
+
+    def structured(self, model, prompt, schema, *, default=None, **kwargs):
+        self.options.append(dict(kwargs))
+        return super().structured(model, prompt, schema, default=default, **kwargs)
+
+
+def organize_once(config, seed):
+    """Run the organizer once and return the options its model call carried."""
+    from dmm.generation.organizer import ContentOrganizer
+
+    config.data["generation"]["organizer_seed"] = seed
+    llm = RecordingLLM()
+    ContentOrganizer(llm, config).organize(
+        drug="metformin",
+        section=config.sections()[0],
+        evidence=[chunk("E1", HEADER_BLOCK)],
+        other_sections=[],
+        ped_context="",
+    )
+    assert llm.options, "the organizer should have made its call"
+    return llm.options[0]
+
+
+def test_the_organizer_plan_is_seeded_the_way_the_prose_is(config):
+    """The plan is an output too, and it was the last unseeded one.
+
+    Every promoted detail already survives into the prose, so what varied
+    between runs was *which* details the organizer chose -- a planning variance,
+    and one that makes any later organizer change impossible to attribute.
+    """
+    assert organize_once(config, 20260831)["seed"] == 20260831
+    # Null keeps Ollama's own choice rather than pinning it to an arbitrary
+    # integer, which is what `writer_seed` does one stage later.
+    assert organize_once(config, None)["seed"] is None
+
+
+def test_the_shipped_configuration_declares_an_organizer_seed():
+    """Present and null, beside `writer_seed`: the lever exists, unset."""
+    import yaml
+
+    from pathlib import Path
+
+    shipped = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "config" / "pipeline.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    generation = shipped["generation"]
+    assert "organizer_seed" in generation
+    assert generation["organizer_seed"] is None
+    assert generation["writer_seed"] is None

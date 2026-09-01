@@ -120,24 +120,47 @@ PK_PARAMETERS: tuple[str, ...] = (
 
 PK_UNITS: tuple[str, ...] = ("hour", "day", "week", "month", "percent", "L/h", "mL/min")
 
-# Declared now, consumed by the extractor pass that lands later. Present so the
-# frontmatter contract is complete from v4 rather than growing keys per release.
+# The broad systems a compound may carry risk in. Closed, and closed at the level
+# of a *system* rather than a marker: LDL, HDL, glucose, HbA1c, hematocrit, ALT
+# and AST are markers, and a marker belongs under `monitoring` or as a concern
+# beneath a domain -- never as a top-level domain. The two that were previously
+# here at marker granularity, `lipids` and `glucose_metabolism`, fold into
+# `metabolic`, which is what they are. `marker_categories` in
+# config/metadata_objectives.yaml is a different vocabulary and keeps both; see
+# FORMAT.md 6.7.
+#
+# Sixteen values, and the extraction that fills them explores every one of them
+# for every compound. That is the point of the field: a list assembled from
+# whatever the retrieved passages happened to mention is not systematic coverage,
+# and cannot be read as any.
 RISK_DOMAINS: tuple[str, ...] = (
     "cardiovascular",
     "hematologic",
-    "lipids",
     "hepatic",
     "renal",
+    "metabolic",
     "endocrine",
     "reproductive",
-    "psychiatric",
     "neurologic",
-    "glucose_metabolism",
-    "injection_related",
+    "psychiatric",
+    "sleep",
+    "respiratory",
     "dermatologic",
+    "musculoskeletal",
+    "gastrointestinal",
+    "injection_related",
     "other",
 )
 
+# Which way an interference moves a laboratory result, when a source says. This
+# is about the *measurement*, never about the compound: a testosterone level that
+# is genuinely high because somebody injected testosterone is not `falsely_high`,
+# it is a physiologic change and belongs nowhere near this field.
+#
+# `unknown_direction` is a real answer and the common one. A passage saying an
+# assay is thrown off without saying which way is still worth recording, and
+# guessing the direction from the mechanism would be the pipeline making up the
+# half the source withheld.
 LAB_DIRECTIONS: tuple[str, ...] = (
     "falsely_high",
     "falsely_low",
@@ -146,30 +169,34 @@ LAB_DIRECTIONS: tuple[str, ...] = (
 )
 
 # Top-level frontmatter keys this feature owns, in render order. Every one is
-# always present; the ones with no extractor yet render as an empty list, which
-# is the same statement as "nothing in the corpus supported one".
+# always present and every one has an extractor behind it.
+#
+# Two keys left in schema 5. `reported_concentrations` and `source_disagreements`
+# were declared in v4 and never filled, and a permanent empty placeholder is
+# worse than an absent key: it promises a consumer a value nothing is going to
+# supply. Neither had an extractor, a grounding rule or a vocabulary, and
+# `reported_concentrations` never resolved its one open question -- an
+# underground-lab concentration is not a dose report, so its `context` is not one
+# of the eight `DOSE_CONTEXTS` and it would have needed a second small vocabulary
+# of its own before a line of it could be written. They were removed rather than
+# implemented.
 METADATA_FIELDS: tuple[str, ...] = (
     "routes",
     "forms",
     "primary_formulation",
     "esters",
     "reported_dosing",
-    "reported_concentrations",
     "pharmacokinetics",
     "monitoring",
     "risk_domains",
     "lab_interferences",
-    "source_disagreements",
 )
 
-# Fields whose extractor has not been written. Listed rather than inferred so
-# that adding one is a deliberate edit in two places, not an accident in one.
-UNPOPULATED_FIELDS: tuple[str, ...] = (
-    "reported_concentrations",
-    "risk_domains",
-    "lab_interferences",
-    "source_disagreements",
-)
+# Fields declared in the contract with no extractor behind them. Empty, and kept
+# as a name rather than deleted: it is the constant `frontmatter()` and
+# `FORMAT.md` are written against, and the next field to be declared ahead of its
+# extractor belongs here rather than in a comment.
+UNPOPULATED_FIELDS: tuple[str, ...] = ()
 
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
 _ESTER_ID = re.compile(r"^[a-z][a-z0-9]{2,63}$")
@@ -329,6 +356,21 @@ def read_quantity(
     # A "range" with only one end is a value written the long way round.
     if value is None and (minimum is None) != (maximum is None):
         value, minimum, maximum = (minimum if minimum is not None else maximum), None, None
+    # ...and one end beside a value is the other end of a range. Models emit
+    # `{"value": 40, "max": 60}` for "started at 40 micrograms, increased to
+    # 60", and that published as `{value: 40, max: 60}` -- two shapes at once,
+    # which FORMAT.md says never happens, and which left a consumer reading
+    # `value` seeing 40 where the source described 40 to 60. `{"value": 120,
+    # "max": 80}` was worse: a value above its own maximum. Folding the loose
+    # value into the empty end makes it one range, and the swap below then puts
+    # the ends in order.
+    if value is not None and (minimum is None) != (maximum is None):
+        if minimum is None:
+            minimum, value = value, None
+        else:
+            maximum, value = value, None
+        if minimum > maximum:
+            minimum, maximum = maximum, minimum
     # A range is one claim, and a point value beside it is not a second one --
     # models emit `{"value": 75, "min": 75, "max": 350}` and a consumer reading
     # `value` would then see 75 where the source said 75 to 350. The range wins.
@@ -642,6 +684,88 @@ class MonitoringMarker:
         return (self.marker, self.category, self.relevance)
 
 
+@dataclass
+class RiskDomain:
+    """One broad system the corpus attributes a risk to, and the concerns named.
+
+    A domain reaches the frontmatter only when a concern under it grounded. That
+    is stricter than "the corpus mentions the heart somewhere", and deliberately:
+    a domain with no named concern tells a reader nothing they can act on, and it
+    is exactly the shape a model's general knowledge of a drug class produces.
+
+    Absence carries the meaning every array in this block carries -- the indexed
+    corpus did not provide sufficient evidence for this report to record it --
+    and never "this compound has no risk in this domain". The two are
+    distinguishable only because every domain is explicitly searched and the
+    search is recorded; see ``StructuredMetadata.domain_coverage``.
+    """
+
+    domain: str
+    concerns: list[Term] = field(default_factory=list)
+
+    @property
+    def grounding(self) -> Grounded:
+        """The union of the concerns' provenance, which is the domain's own."""
+        merged = Grounded()
+        for concern in self.concerns:
+            _absorb(merged, concern.grounding)
+        return merged
+
+    def as_frontmatter(self) -> dict[str, Any]:
+        record: dict[str, Any] = {"domain": self.domain}
+        record["concerns"] = [concern.id for concern in self.concerns]
+        record.update(self.grounding.refs())
+        return record
+
+    def as_dossier(self) -> dict[str, Any]:
+        return {
+            "domain": self.domain,
+            "concerns": [concern.as_dossier() for concern in self.concerns],
+            **self.grounding.provenance(),
+        }
+
+    def identity(self) -> tuple:
+        return (self.domain, tuple(sorted(concern.id for concern in self.concerns)))
+
+
+@dataclass
+class LabInterference:
+    """A compound altering the *interpretation* of a laboratory result.
+
+    The narrowest field in this block and the most valuable per entry: a compound
+    that makes an immunoassay read falsely high is something a reader needs
+    before they interpret a result, not after.
+
+    Three neighbouring things it would otherwise absorb, and does not. An actual
+    physiologic change in the marker is the compound doing something, not the
+    assay misreading it. An ordinary recommendation to watch a marker is
+    ``monitoring``. General organ-system risk is ``risk_domains``.
+    """
+
+    marker: str
+    direction: str = ""
+    # The test or assay a source names, when it names one. Free text, verified as
+    # a quotation like any other span rather than mapped onto a vocabulary --
+    # there is no closed list of assay names worth pretending to have.
+    assay: str = ""
+    grounding: Grounded = field(default_factory=Grounded)
+
+    def as_frontmatter(self) -> dict[str, Any]:
+        record: dict[str, Any] = {"marker": self.marker}
+        if self.direction:
+            record["direction"] = self.direction
+        if self.assay:
+            record["assay"] = self.assay
+        record.update(self.grounding.refs())
+        return record
+
+    def as_dossier(self) -> dict[str, Any]:
+        return {**self.as_frontmatter(), **self.grounding.provenance()}
+
+    def identity(self) -> tuple:
+        return (self.marker, self.direction, self.assay.casefold())
+
+
 def merge_esters(esters: Sequence[Ester]) -> list[Ester]:
     """Collapse esters onto their canonical id, keeping every spelling seen.
 
@@ -716,6 +840,15 @@ class StructuredMetadata:
     reported_dosing: list[DoseReport] = field(default_factory=list)
     pharmacokinetics: list[PharmacokineticValue] = field(default_factory=list)
     monitoring: list[MonitoringMarker] = field(default_factory=list)
+    risk_domains: list[RiskDomain] = field(default_factory=list)
+    lab_interferences: list[LabInterference] = field(default_factory=list)
+    # One record per defined risk domain, whether or not anything was emitted for
+    # it. Without this the field's whole invariant -- that every domain was
+    # explicitly searched -- is unverifiable from the outside, and a domain that
+    # was searched and found nothing is indistinguishable from one that was never
+    # explored. Not rendered into the frontmatter; a reader is shown findings,
+    # and a reviewer is shown the search.
+    domain_coverage: list[dict[str, Any]] = field(default_factory=list)
     # Not rendered into the frontmatter; the dossier and the debug artifacts hold
     # them so "the extractor proposed it and grounding refused it" stays
     # distinguishable from "nothing ever proposed it".
@@ -739,6 +872,8 @@ class StructuredMetadata:
             "reported_dosing": [item.as_frontmatter() for item in self.reported_dosing],
             "pharmacokinetics": [item.as_frontmatter() for item in self.pharmacokinetics],
             "monitoring": [item.as_frontmatter() for item in self.monitoring],
+            "risk_domains": [item.as_frontmatter() for item in self.risk_domains],
+            "lab_interferences": [item.as_frontmatter() for item in self.lab_interferences],
         }
         if self.primary_formulation:
             # Optional in a way the others are not: most compounds have no
@@ -765,6 +900,8 @@ class StructuredMetadata:
             "reported_dosing": [item.as_dossier() for item in self.reported_dosing],
             "pharmacokinetics": [item.as_dossier() for item in self.pharmacokinetics],
             "monitoring": [item.as_dossier() for item in self.monitoring],
+            "risk_domains": [item.as_dossier() for item in self.risk_domains],
+            "lab_interferences": [item.as_dossier() for item in self.lab_interferences],
         }
 
     def dossier(self, *, schema_version: int) -> dict[str, Any]:
@@ -773,6 +910,10 @@ class StructuredMetadata:
             "model": self.model,
             "objectives": self.objectives,
             "fields": self.fields(),
+            # The searched-and-empty record. A reviewer checking that every
+            # domain was explored reads this, not the frontmatter -- the
+            # frontmatter carries only what was found.
+            "risk_domain_coverage": self.domain_coverage,
             "rejected": self.rejected,
             "evidence": self.evidence,
         }
@@ -789,6 +930,8 @@ class StructuredMetadata:
             "reported_dosing": len(self.reported_dosing),
             "pharmacokinetics": len(self.pharmacokinetics),
             "monitoring": len(self.monitoring),
+            "risk_domains": len(self.risk_domains),
+            "lab_interferences": len(self.lab_interferences),
         }
 
     @property
@@ -820,6 +963,27 @@ class Objective:
 
 
 @dataclass(frozen=True)
+class RiskDomainPolicy:
+    """One risk domain's retrieval queries and the concerns it recognises.
+
+    The domain names are a closed contract and live in ``RISK_DOMAINS``. What a
+    domain is *searched for*, and what a concern under it may be called, is
+    corpus spelling policy and lives beside the other objectives -- so adding
+    "endothelial function" to the cardiovascular queries is an editorial decision
+    about this corpus rather than a change to what a consumer may switch on.
+
+    A domain with no queries of its own is a domain that is not really being
+    explored, which is why the loader refuses to invent them.
+    """
+
+    domain: str
+    description: str = ""
+    queries: tuple[str, ...] = ()
+    # concern id -> the ways a source might write it
+    concerns: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class MetadataPolicy:
     """Spelling and vocabulary policy for one corpus.
 
@@ -844,9 +1008,25 @@ class MetadataPolicy:
     duration_units: dict[str, tuple[str, ...]] = field(default_factory=dict)
     markers: dict[str, tuple[str, ...]] = field(default_factory=dict)
     marker_categories: dict[str, str] = field(default_factory=dict)
+    # canonical domain id -> its queries and concern vocabulary, in the order
+    # `RISK_DOMAINS` declares them so a run explores them the same way twice.
+    risk_domains: dict[str, RiskDomainPolicy] = field(default_factory=dict)
+    # The words that separate an assay misreading a marker from the compound
+    # actually changing it. Without one of these in the evidence, a lab
+    # interference is a physiologic effect wearing the wrong field's name.
+    interference_terms: tuple[str, ...] = ()
+    # canonical direction id -> how a source might write it
+    lab_directions: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # A dose is a human dose only when the evidence says a human took it.
     human_terms: tuple[str, ...] = ()
     animal_terms: tuple[str, ...] = ()
+    # Entity labels that atomic facts carry and that are not substances. The
+    # fact extractor is asked for "the substances, hormones, biomarkers, organs,
+    # or outcomes the fact concerns", so its labels are a mixed bag, and only the
+    # substance half of it may be used as a locality vocabulary. Organs and
+    # outcomes are named here because a passage saying "oral tablets, and it will
+    # wreck your sleep" must not lose its route to the word `sleep`.
+    non_substance_entities: tuple[str, ...] = ()
 
 
 def _term_map(raw: Any, *, keys: Sequence[str] = ()) -> dict[str, tuple[str, ...]]:
@@ -917,6 +1097,27 @@ def load_policy(path: Any) -> MetadataPolicy:
     forms = _term_map(raw.get("forms"))
     drug_classes = _term_map(raw.get("drug_classes"))
 
+    # Read in `RISK_DOMAINS` order rather than the file's, so the order a run
+    # explores its domains in is the contract's order and not an editing
+    # accident. A domain the file does not describe is skipped: it has no
+    # queries, and a domain with no queries is one nothing would search for.
+    domains: dict[str, RiskDomainPolicy] = {}
+    configured = raw.get("risk_domains") if isinstance(raw.get("risk_domains"), dict) else {}
+    for domain in RISK_DOMAINS:
+        spec = configured.get(domain)
+        if not isinstance(spec, dict):
+            continue
+        queries = tuple(strings(spec.get("queries"), limit=40))
+        concerns = _term_map(spec.get("concerns"))
+        if not queries or not concerns:
+            continue
+        domains[domain] = RiskDomainPolicy(
+            domain=domain,
+            description=" ".join(str(spec.get("description") or "").split()),
+            queries=queries,
+            concerns=concerns,
+        )
+
     return MetadataPolicy(
         objectives=tuple(objectives),
         ester_vocabulary=vocabulary,
@@ -930,6 +1131,12 @@ def load_policy(path: Any) -> MetadataPolicy:
         duration_units=_term_map(raw.get("duration_units"), keys=DURATION_UNITS),
         markers=markers,
         marker_categories=categories,
+        risk_domains=domains,
+        interference_terms=tuple(strings(raw.get("lab_interference_terms"), limit=64)),
+        lab_directions=_term_map(raw.get("lab_directions"), keys=LAB_DIRECTIONS),
         human_terms=tuple(strings(raw.get("human_terms"), limit=64)),
         animal_terms=tuple(strings(raw.get("animal_terms"), limit=64)),
+        non_substance_entities=tuple(
+            strings(raw.get("non_substance_entities"), limit=400)
+        ),
     )

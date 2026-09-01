@@ -128,6 +128,424 @@ objectives:
       - "{drug} prolactin"
       - "{drug} igf-1"
 
+  - id: lab_interference
+    description: >-
+      Cases where the compound alters or interferes with the interpretation of a
+      laboratory result, as distinct from changing the marker itself.
+    queries:
+      - "{drug} lab interference"
+      - "{drug} assay interference"
+      - "{drug} interferes with test"
+      - "{drug} immunoassay"
+      - "{drug} cross reactivity"
+      - "{drug} false positive"
+      - "{drug} false negative"
+      - "{drug} falsely elevated"
+      - "{drug} falsely low"
+      - "{drug} blood test accuracy"
+      - "{drug} lab results"
+      - "{drug} test result unreliable"
+
+# What each risk domain is searched for, and what a concern under it may be
+# called.
+#
+# The domain ids are a closed contract and live in `RISK_DOMAINS` in
+# dmm/generation/metadata.py. Everything here is corpus policy: which questions
+# to ask about a compound in that domain, and how this corpus spells the answers.
+#
+# **Every domain is explored for every compound**, one domain at a time, with
+# queries named after the domain. That is the whole point of the field. A generic
+# instruction to "list the risks of this compound" returns whatever the passages
+# in front of the model happened to mention, which is not systematic coverage and
+# cannot be read as any. A domain with no queries of its own is a domain that is
+# not really being searched, so `load_policy` skips a domain that has none rather
+# than pretending it explored it.
+#
+# `concerns` are the granularity a reader can act on. They are NOT markers: LDL,
+# HbA1c and ALT are markers and belong under `monitoring`. They are also not
+# domains: "cardiovascular" is the domain, and "cardiac_remodeling" is a concern
+# under it.
+risk_domains:
+  cardiovascular:
+    description: Blood pressure, cardiac structure, rhythm, vessels and clotting.
+    queries:
+      - "{drug} blood pressure"
+      - "{drug} hypertension"
+      - "{drug} cardiac hypertrophy"
+      - "{drug} cardiac remodeling"
+      - "{drug} arrhythmia"
+      - "{drug} endothelial function"
+      - "{drug} thrombosis"
+      - "{drug} atherosclerosis"
+      - "{drug} heart risk"
+      - "{drug} cardiovascular risk"
+    concerns:
+      # Not `blood_pressure`: that id is a monitoring marker, and a concern and a
+      # marker sharing one id is how a frontend renders the same fact twice under
+      # two meanings. Not `hypertension` either -- a compound that lowers blood
+      # pressure is a blood-pressure concern too.
+      blood_pressure_effects: [blood pressure, hypertension, hypertensive, systolic, diastolic]
+      cardiac_remodeling: [cardiac hypertrophy, left ventricular hypertrophy, cardiac remodeling,
+                           cardiac remodelling, enlarged heart, heart enlargement, ventricular wall,
+                           heart size]
+      arrhythmia: [arrhythmia, arrhythmias, atrial fibrillation, palpitations, irregular heartbeat,
+                   tachycardia, bradycardia]
+      endothelial_function: [endothelial, endothelium, vascular function, arterial stiffness]
+      thrombotic_risk: [thrombosis, thrombotic, blood clot, blood clots, clotting, embolism, stroke]
+      atherosclerosis: [atherosclerosis, atherosclerotic, arterial plaque, coronary artery disease,
+                        plaque buildup]
+      cardiomyopathy: [cardiomyopathy, heart failure, ejection fraction, cardiac dysfunction]
+      ischemic_events: [ischemia, ischaemia, heart attack, myocardial infarction, angina]
+
+  hematologic:
+    description: Red cell mass, blood viscosity, platelets and iron status.
+    queries:
+      - "{drug} hematocrit"
+      - "{drug} hemoglobin"
+      - "{drug} polycythemia"
+      - "{drug} erythrocytosis"
+      - "{drug} red blood cell count"
+      - "{drug} blood viscosity"
+      - "{drug} platelets"
+      - "{drug} blood donation"
+    concerns:
+      erythrocytosis: [polycythemia, polycythaemia, erythrocytosis, elevated hematocrit,
+                       high hematocrit, raised hematocrit, red blood cell count, hemoglobin rise,
+                       # Measured: the corpus writes the change as a verb far more often
+                       # than as a noun, and "increase hematocrit" grounded nothing.
+                       increase hematocrit, increases hematocrit, increased hematocrit,
+                       raise hematocrit, raises hematocrit, hematocrit levels, hematocrit rises,
+                       hematocrit climbs, hematocrit goes up, thickens the blood]
+      blood_viscosity: [blood viscosity, thick blood, thicker blood, sludgy blood]
+      platelet_effects: [platelet, platelets, platelet aggregation, platelet count]
+      iron_status: [ferritin, iron levels, iron deficiency, iron overload]
+
+  hepatic:
+    description: Liver injury, enzyme elevation, cholestasis and hepatic lesions.
+    queries:
+      - "{drug} hepatotoxicity"
+      - "{drug} liver damage"
+      - "{drug} liver enzymes"
+      - "{drug} hepatic injury"
+      - "{drug} cholestasis"
+      - "{drug} jaundice"
+      - "{drug} ast alt"
+      - "{drug} liver values"
+    concerns:
+      hepatotoxicity: [hepatotoxic, hepatotoxicity, liver toxicity, liver damage, liver injury,
+                       hepatic injury, hard on the liver, liver strain]
+      liver_enzymes: [liver enzymes, elevated ast, elevated alt, transaminase, transaminases,
+                      liver values, liver markers]
+      cholestasis: [cholestasis, cholestatic, bile flow, jaundice, bilirubin]
+      hepatic_lesions: [liver tumor, liver tumour, hepatic adenoma, peliosis hepatis, liver cancer,
+                        liver cyst]
+
+  renal:
+    description: Kidney injury, filtration markers, protein loss and fluid balance.
+    queries:
+      - "{drug} kidney damage"
+      - "{drug} renal function"
+      - "{drug} kidney injury"
+      - "{drug} creatinine"
+      - "{drug} egfr"
+      - "{drug} proteinuria"
+      - "{drug} albuminuria"
+      - "{drug} fluid retention"
+    concerns:
+      kidney_injury: [kidney injury, renal injury, kidney damage, renal damage, nephrotoxic,
+                      nephrotoxicity, acute kidney injury, kidney failure]
+      filtration_markers: [creatinine, egfr, estimated glomerular filtration rate, cystatin c,
+                           filtration rate, kidney function]
+      proteinuria: [proteinuria, albuminuria, protein in the urine, uacr,
+                    albumin creatinine ratio]
+      fluid_balance: [fluid retention, water retention, edema, oedema, sodium retention, bloat,
+                      bloating, holding water, puffiness, swelling in the ankles]
+
+  metabolic:
+    description: Lipids, glucose regulation, insulin sensitivity and body weight.
+    queries:
+      - "{drug} lipids"
+      - "{drug} cholesterol"
+      - "{drug} hdl"
+      - "{drug} ldl"
+      - "{drug} triglycerides"
+      - "{drug} blood glucose"
+      - "{drug} hba1c"
+      - "{drug} insulin sensitivity"
+      - "{drug} insulin resistance"
+      - "{drug} metabolic risk"
+    concerns:
+      lipid_profile: [lipids, lipid profile, cholesterol, hdl, ldl, triglycerides, apob,
+                      lipoprotein, lipid panel]
+      glucose_regulation: [blood glucose, blood sugar, hba1c, fasting glucose, glucose tolerance,
+                           hyperglycemia, hypoglycemia, glycemic control]
+      insulin_sensitivity: [insulin sensitivity, insulin resistance, insulin resistant,
+                            insulin sensitising, insulin sensitizing]
+      weight_change: [weight gain, weight loss, body fat, fat gain, fat loss]
+
+  endocrine:
+    description: Suppression of the axis, estrogenic and prolactin effects, thyroid and adrenal.
+    queries:
+      - "{drug} suppression"
+      - "{drug} hpta suppression"
+      - "{drug} natural testosterone production"
+      - "{drug} estrogen"
+      - "{drug} aromatization"
+      - "{drug} prolactin"
+      - "{drug} thyroid"
+      - "{drug} cortisol"
+      - "{drug} endocrine effects"
+    concerns:
+      hpta_suppression: [suppression, suppressive, hpta, hypothalamic pituitary, shut down,
+                         shutdown, natural testosterone, endogenous testosterone,
+                         suppresses your natural]
+      estrogenic_effects: [aromatize, aromatise, aromatization, aromatisation, estrogen, oestrogen,
+                           estradiol, estrogenic, gynecomastia, gyno]
+      prolactin_effects: [prolactin, hyperprolactinemia, prolactinemia, progestogenic]
+      thyroid_function: [thyroid, tsh, hypothyroid, hyperthyroid, thyroid function]
+      adrenal_function: [cortisol, adrenal, adrenal suppression, adrenal insufficiency]
+
+  reproductive:
+    description: Fertility, gonadal size, sexual function, virilization and the prostate.
+    queries:
+      - "{drug} fertility"
+      - "{drug} sperm count"
+      - "{drug} testicular atrophy"
+      - "{drug} libido"
+      - "{drug} erectile dysfunction"
+      - "{drug} virilization"
+      - "{drug} menstrual cycle"
+      - "{drug} prostate"
+    concerns:
+      fertility: [fertility, infertility, infertile, sperm count, sperm production,
+                  semen analysis, semen volume, azoospermia, oligospermia, conceive,
+                  sperm, fertile]
+      testicular_atrophy: [testicular atrophy, testicle shrinkage, testes shrink, shrinkage,
+                           smaller testicles]
+      sexual_function: [libido, sex drive, erectile dysfunction, erectile function, impotence,
+                        sexual performance]
+      virilization: [virilization, virilisation, virilizing, deepening of the voice, clitoral,
+                     masculinization, masculinisation]
+      menstrual_disruption: [menstrual, amenorrhea, amenorrhoea, cycle disruption, periods stopped]
+      prostate_effects: [prostate, prostatic, psa, benign prostatic, prostate growth]
+
+  neurologic:
+    description: Headache, tremor, seizure risk, cognition and peripheral nerves.
+    queries:
+      - "{drug} headache"
+      - "{drug} tremor"
+      - "{drug} seizure"
+      - "{drug} cognition"
+      - "{drug} neurotoxicity"
+      - "{drug} neuropathy"
+      - "{drug} dizziness"
+      - "{drug} neurological effects"
+    concerns:
+      headache: [headache, headaches, migraine, migraines]
+      tremor: [tremor, tremors, shakes, shaky hands, hand shake]
+      seizure_risk: [seizure, seizures, convulsion, convulsions, epileptic]
+      cognitive_effects: [cognition, cognitive, memory, brain fog, concentration, focus]
+      neuropathy: [neuropathy, neuropathic, nerve damage, numbness, tingling, paresthesia]
+      dizziness: [dizziness, dizzy, vertigo, lightheaded, light-headed]
+
+  psychiatric:
+    description: Mood, aggression, anxiety, depression and psychotic features.
+    queries:
+      - "{drug} mood"
+      - "{drug} aggression"
+      - "{drug} anxiety"
+      - "{drug} depression"
+      - "{drug} irritability"
+      - "{drug} paranoia"
+      - "{drug} mental health"
+      - "{drug} psychiatric effects"
+    concerns:
+      aggression: [aggression, aggressive, rage, roid rage, hostility, short tempered, temper]
+      anxiety: [anxiety, anxious, panic attacks, on edge]
+      depression: [depression, depressed, depressive, low mood, suicidal]
+      irritability: [irritability, irritable, mood swings, moody, snapping at people]
+      psychotic_features: [psychosis, psychotic, paranoia, paranoid, hallucination, mania, manic,
+                           delusion]
+
+  sleep:
+    description: Sleep quality, night sweats and breathing during sleep.
+    queries:
+      - "{drug} sleep"
+      - "{drug} insomnia"
+      - "{drug} night sweats"
+      - "{drug} sleep apnea"
+      - "{drug} sleep quality"
+      - "{drug} waking up at night"
+    concerns:
+      insomnia: [insomnia, cannot sleep, trouble sleeping, sleeplessness, poor sleep,
+                 disrupted sleep, sleep quality, waking up at night]
+      night_sweats: [night sweats, sweating at night, soaked sheets, sweating through the sheets]
+      sleep_apnea: [sleep apnea, sleep apnoea, apnea, snoring]
+
+  respiratory:
+    description: Breathlessness, cough, and pulmonary and airway effects.
+    queries:
+      - "{drug} shortness of breath"
+      - "{drug} cough"
+      - "{drug} breathing"
+      - "{drug} pulmonary"
+      - "{drug} lung"
+      - "{drug} respiratory effects"
+    concerns:
+      dyspnea: [shortness of breath, short of breath, breathlessness, dyspnea, dyspnoea,
+                out of breath, winded, gasping for air, catch your breath, cannot breathe,
+                can't breathe, air hunger, breathing gets harder]
+      cough: [cough, coughing, coughing fit]
+      pulmonary_effects: [pulmonary, lung, lungs, pulmonary embolism, pulmonary edema,
+                          pulmonary oedema]
+      bronchospasm: [bronchospasm, wheezing, asthma, airway constriction]
+
+  dermatologic:
+    description: Acne, hair, skin oiliness and other cutaneous effects.
+    queries:
+      - "{drug} acne"
+      - "{drug} hair loss"
+      - "{drug} oily skin"
+      - "{drug} skin effects"
+      - "{drug} stretch marks"
+      - "{drug} body hair"
+    concerns:
+      acne: [acne, breakouts, cystic acne, pimples, spots on the back]
+      hair_loss: [hair loss, balding, baldness, male pattern, alopecia, receding hairline,
+                  thinning hair, shedding]
+      oily_skin: [oily skin, oiliness, greasy skin, sebum]
+      hirsutism: [hirsutism, body hair, facial hair growth]
+      striae: [stretch marks, striae]
+
+  musculoskeletal:
+    description: Tendons, joints, cramps, bone and nerve compression.
+    queries:
+      - "{drug} tendon"
+      - "{drug} joint pain"
+      - "{drug} muscle cramps"
+      - "{drug} injury risk"
+      - "{drug} bone density"
+      - "{drug} carpal tunnel"
+    concerns:
+      tendon_injury: [tendon, tendons, tendon rupture, tendonitis, tendinopathy,
+                      connective tissue]
+      joint_pain: [joint pain, joints ache, dry joints, arthralgia, sore joints]
+      cramps: [cramp, cramps, cramping, muscle cramps]
+      bone_effects: [bone density, bone growth, osteoporosis, epiphyseal, growth plate]
+      carpal_tunnel: [carpal tunnel, nerve compression, numb hands]
+
+  gastrointestinal:
+    description: Nausea, bowel habit, gastric irritation and appetite.
+    queries:
+      - "{drug} nausea"
+      - "{drug} vomiting"
+      - "{drug} diarrhea"
+      - "{drug} constipation"
+      - "{drug} stomach"
+      - "{drug} gastrointestinal side effects"
+      - "{drug} appetite"
+    concerns:
+      nausea: [nausea, nauseous, vomiting, throwing up, sick to the stomach]
+      diarrhea: [diarrhea, diarrhoea, loose stools]
+      constipation: [constipation, constipated]
+      gastric_irritation: [stomach pain, stomach upset, gastric, indigestion, reflux, heartburn,
+                           ulcer]
+      appetite_change: [appetite, appetite suppression, increased appetite, loss of appetite,
+                        hunger]
+      delayed_emptying: [gastroparesis, delayed gastric emptying, food sitting in the stomach]
+
+  injection_related:
+    description: What goes wrong at and around an injection site.
+    queries:
+      - "{drug} injection site"
+      - "{drug} injection pain"
+      - "{drug} post injection pain"
+      - "{drug} abscess"
+      - "{drug} injection site infection"
+      - "{drug} scar tissue"
+    concerns:
+      injection_site_pain: [injection site pain, painful injection, post injection pain, pip,
+                            site pain, sore for days]
+      infection: [abscess, infection, infected, cellulitis, staph, sterile technique]
+      scar_tissue: [scar tissue, fibrosis, lumps, nodules, knots]
+      nerve_or_vessel_damage: [nerve damage, hit a nerve, hit a vein, sciatic]
+      site_reaction: [injection site reaction, redness at the site, swelling at the site,
+                      irritation at the site]
+
+  other:
+    description: >-
+      Risks that are real and named but belong to none of the systems above.
+      Searched like every other domain rather than used as a bin for leftovers.
+    queries:
+      - "{drug} side effects"
+      - "{drug} adverse effects"
+      - "{drug} risks"
+      - "{drug} safety"
+      - "{drug} contraindications"
+      - "{drug} toxicity"
+    concerns:
+      immune_effects: [immune, immunosuppression, infection risk, autoimmune]
+      cancer_risk: [cancer, carcinogenic, tumor, tumour, neoplasm]
+      ocular_effects: [vision, eyesight, blurred vision, ocular, retinal]
+      hearing_effects: [hearing, tinnitus, ringing in the ears]
+      drug_interactions: [interaction, interactions, interacts with, contraindicated,
+                          contraindication]
+      dependence: [dependence, addiction, withdrawal, addictive]
+
+# The words that separate an assay misreading a marker from the compound actually
+# changing it. `lab_interferences` records the first and never the second, and
+# without one of these in the cited evidence an entry is a physiologic effect
+# wearing the wrong field's name.
+#
+# Deliberately absent: "artificially elevated" and "artificially high". The
+# corpus uses both for a level that is genuinely raised by an exogenous hormone,
+# which is the compound doing something rather than the test misreading it.
+lab_interference_terms:
+  - interfere
+  - interferes
+  - interfered
+  - interfering
+  - interference
+  - cross-react
+  - cross-reacts
+  - cross-reactive
+  - cross-reactivity
+  - cross reactivity
+  - assay
+  - assays
+  - immunoassay
+  - immunoassays
+  - false positive
+  - false negative
+  - falsely elevated
+  - falsely high
+  - falsely low
+  - falsely suppressed
+  - spurious
+  - unreliable
+  - uninterpretable
+  - cannot be interpreted
+  - invalidate
+  - invalidates
+  - skew the test
+  - skews the test
+  - throws off the test
+  - test is not accurate
+  - lab error
+  - measurement error
+
+# How a source might write each direction. `unknown_direction` has no spellings
+# of its own: it is what a grounded interference falls back to when the passage
+# says the result cannot be trusted without saying which way it moves.
+lab_directions:
+  falsely_high: [falsely high, falsely elevated, falsely increased, falsely raised, reads high,
+                 reads higher, overestimate, overestimates, overestimated, false positive]
+  falsely_low: [falsely low, falsely decreased, falsely suppressed, falsely reduced, reads low,
+                reads lower, underestimate, underestimates, underestimated, false negative]
+  unreliable: [unreliable, uninterpretable, cannot be interpreted, not interpretable, invalid,
+               meaningless, useless, no longer accurate]
+  unknown_direction: []
+
 esters:
   # canonical id -> the name a reader sees. An id is only ever derived from a
   # name the corpus wrote; this table decides which derived ids are recognised
@@ -347,11 +765,20 @@ pk_units:
 monitoring_markers:
   hematocrit: [hematocrit, haematocrit, hct]
   hemoglobin: [hemoglobin, haemoglobin, hgb]
-  red_blood_cells: [red blood cell, red blood cells, red blood cell count, rbc, erythrocytes]
+  red_blood_cells: [red blood cell, red blood cells, red blood cell count, rbc, erythrocytes,
+                    red cell count, red cells, red cell mass]
   platelets: [platelets, platelet count]
   ferritin: [ferritin]
   blood_pressure: [blood pressure, systolic, diastolic]
   heart_rate: [heart rate, resting heart rate, pulse]
+  # Not a blood test, and the vocabulary is none the worse for it: a marker here
+  # is something a cited passage gives a reason to watch, and the corpus gives a
+  # very direct one -- "prior to the start of administering clenbuterol the user
+  # should monitor his or her body temperature to obtain a normal reading.
+  # Throughout the use of clenbuterol the user should continue to monitor their
+  # body temperature". For a thermogenic that is the primary monitoring
+  # instruction, and it was being refused as an unknown marker.
+  body_temperature: [body temperature, temperature, basal body temperature, core temperature]
   hdl: [hdl, hdl cholesterol]
   ldl: [ldl, ldl cholesterol]
   total_cholesterol: [total cholesterol]
@@ -366,7 +793,9 @@ monitoring_markers:
   creatinine: [creatinine]
   cystatin_c: [cystatin c, cystatin-c]
   egfr: [egfr, estimated glomerular filtration rate]
-  uacr: [uacr, urine albumin creatinine ratio, albumin to creatinine ratio]
+  uacr: [uacr, urine albumin creatinine ratio, albumin to creatinine ratio,
+         urine albumin to creatinine ratio, urine albumin-to-creatinine ratio,
+         albumin creatinine ratio]
   bun: [bun, blood urea nitrogen]
   estradiol: [estradiol, oestradiol, e2]
   testosterone: [testosterone, total testosterone]
@@ -395,6 +824,7 @@ marker_categories:
   ferritin: hematology
   blood_pressure: cardiovascular
   heart_rate: cardiovascular
+  body_temperature: metabolic
   hdl: lipids
   ldl: lipids
   total_cholesterol: lipids
@@ -430,11 +860,43 @@ marker_categories:
   psa: reproductive
   semen_analysis: reproductive
 
-# One half of the human-applicability gate on `reported_dosing`. A dose is only
-# a reported human dose when the evidence around it indicates a human took it.
-# This list is a necessary condition and not a sufficient one -- the animal
-# check below runs first and is the one that does the real work.
+# Words that indicate a human, used to *rescue* a dose and never to refuse one.
+#
+# This was once half of a gate: a dose had to have one of these somewhere in its
+# evidence or it was refused. That gate is gone. It was rejecting the corpus's
+# most characteristic dosing material -- a cycle template reading "Weeks 1-16:
+# Equipoise, 200-250 mg, E3.5D" names no human, and nobody writes that for a
+# horse -- and measured across three compounds, two of them veterinary drugs, it
+# cost nine distinct human performance doses and caught nothing veterinary.
+#
+# What the list does now: an absolute dose whose cited evidence mentions an
+# animal anywhere is refused *unless* one of these words is also present. So it
+# only ever widens the animal check's blind spot back down. The animal list below
+# is what actually keeps veterinary dosing out.
 human_terms:
+  # Second person and collective address. A transcript talking to a listener --
+  # "I would recommend everybody to start lower and assess your tolerance" -- is
+  # talking to a person; a paper about rats is not addressed to anyone. These
+  # were added once the list could no longer refuse a dose, which is what makes
+  # being generous with it safe.
+  - you
+  - your
+  - yourself
+  - everybody
+  - everyone
+  - anyone
+  - somebody
+  - someone
+  - we
+  - our
+  # Performance-protocol vocabulary that no veterinary passage in this corpus
+  # uses. Measured against the equipoise evidence set: `pct` appears in 2
+  # passages and `post cycle therapy` in 1, and neither co-occurs with any animal
+  # term anywhere in it. Broader protocol words were tested and rejected --
+  # `bodybuilding` sits in 37 passages of which 15 also discuss animals, and
+  # `weeks` in 88 of which 44 do, so neither says anything about who took a dose.
+  - pct
+  - post cycle therapy
   - human
   - humans
   - man
@@ -475,11 +937,196 @@ human_terms:
   - i run
   - i use
 
-# The other half, and the strict one. A dose whose supporting span carries any
-# of these is refused outright: the evidence stays in the corpus and remains
+# Entity labels that atomic facts carry and that are not substances.
+#
+# `dmm/generation/metadata_grounding.substance_entities` reads the `entities`
+# payload of retrieved facts as a second vocabulary for the compound-locality
+# check, because the compound catalog does not record research chemicals, brands
+# it spells differently, or ordinary drugs outside the PED domain -- and a route
+# stated about one of those can otherwise leak onto the report compound.
+#
+# The fact extractor is asked for "the substances, hormones, biomarkers, organs,
+# or outcomes the fact concerns", so half of what it labels is not a name. The
+# markers, routes, forms, classes, units and population words are already written
+# down elsewhere in this file and are excluded automatically. What is left, and
+# what is listed here, is organs, tissues, symptoms, outcomes and the ordinary
+# nouns a transcript uses -- the words that would otherwise refuse a route for
+# sitting in the same clause as it.
+#
+# A name in this list can only ever cause something to be *kept*, so err towards
+# listing. A substance wrongly listed here is a locality check that does not run;
+# an outcome wrongly absent is a true route thrown away.
+non_substance_entities:
+  # organs, tissues and systems
+  - liver
+  - kidney
+  - kidneys
+  - heart
+  - lungs
+  - brain
+  - muscle
+  - muscles
+  - muscle tissue
+  - bone
+  - bones
+  - joints
+  - tendons
+  - ligaments
+  - skin
+  - hair
+  - hairline
+  - scalp
+  - prostate
+  - testes
+  - testicles
+  - testicle
+  - ovaries
+  - uterus
+  - thyroid
+  - pituitary
+  - hypothalamus
+  - adrenals
+  - adrenal glands
+  - pancreas
+  - stomach
+  - intestines
+  - colon
+  - bladder
+  - arteries
+  - veins
+  - blood vessels
+  - endothelium
+  - myocardium
+  - nervous system
+  - immune system
+  - central nervous system
+  - cardiovascular system
+  - endocrine system
+  - reproductive system
+  - digestive system
+  # outcomes, symptoms and effects
+  - acne
+  - aggression
+  - anxiety
+  - appetite
+  - atherosclerosis
+  - bloating
+  - cancer
+  - cognition
+  - depression
+  - energy
+  - erectile dysfunction
+  - fatigue
+  - fat loss
+  - fertility
+  - gynecomastia
+  - hair loss
+  - headache
+  - headaches
+  - hypertension
+  - inflammation
+  - injury
+  - insomnia
+  - irritability
+  - lethargy
+  - libido
+  - lipids
+  - liver damage
+  - liver toxicity
+  - hepatotoxicity
+  - lean mass
+  - mood
+  - muscle growth
+  - muscle mass
+  - nausea
+  - night sweats
+  - performance
+  - protein synthesis
+  - pumps
+  - recovery
+  - sleep
+  - sleep quality
+  - strength
+  - stamina
+  - suppression
+  - sweating
+  - toxicity
+  - neurotoxicity
+  - hepatotoxicity
+  - nephrotoxicity
+  - cardiotoxicity
+  - carcinogenicity
+  - bioavailability
+  - pharmacokinetics
+  - side effects
+  - adverse effects
+  - virilization
+  - water retention
+  - weight gain
+  - weight loss
+  - wellbeing
+  # ordinary nouns a transcript uses around a dose
+  - bloodwork
+  - blood work
+  - cardio
+  - cholesterol
+  - cycle
+  - cycles
+  - diet
+  - dosage
+  - dosages
+  - exercise
+  - genetics
+  - health
+  - hormones
+  - nutrition
+  - protocol
+  - protocols
+  - research
+  - sleep apnea
+  - studies
+  - study
+  - supplement
+  - supplements
+  - therapy
+  - training
+  - treatment
+  - workout
+
+# The strict half, and now the only gate: a dose whose supporting span carries
+# any of these is refused outright. The evidence stays in the corpus and remains
 # perfectly good support for a mechanism, toxicology, renal or hepatic
 # discussion, but `5 mg/kg/day in rats` is not a human dose and has no route
 # into `reported_dosing`.
+#
+# Every member has to earn its place against the corpus's *other* senses of the
+# word, because this is matched as a bag of words against dose evidence and this
+# is a lifting corpus. Six terms were removed after measuring that, and they
+# should not come back without a measurement that says otherwise:
+#
+#   calf, calves  "calves" is a muscle group. 324 occurrences, 261 of them a
+#                 muscle and 3 cattle; across 63 windows that also contain a
+#                 dose, not one is an animal being dosed. They are "Seated Calf
+#                 Raises 3 x 10-12" and "it felt like my calf muscle was going
+#                 to cramp" -- the second beside a human 2 mg dosing log, and
+#                 calf cramps are the signature complaint of the beta agonists,
+#                 so this term refused clenbuterol's own side effect discussion.
+#   dog           "dog crap" is Dante Trudel's training method, and the rest are
+#                 "hot dog" and "dog shit". Nine dose-bearing windows, no dosed
+#                 dog in any of them; one refuses a human 30-1600 mcg protocol
+#                 over the joke "identify as a female dog in heat". `dogs`
+#                 stays -- it carries the real veterinary estrus dosing.
+#   pig, porcine  These name a *source tissue*, not a dosed animal. Cerebrolysin
+#   bovine        is made from pig brains, collagen from hydrolyzed bovine skin,
+#                 and the binding assays are in vitro bovine and porcine
+#                 satellite cells. Keeping them refused doses of the very drugs
+#                 those tissues are made into. `pigs`, `swine`, `cattle`, `cow`,
+#                 `cows`, `steer` and `heifer` still cover a dosed animal.
+#
+# What stays does real work: `horses` and `cows` carry the trenbolone implant
+# and boldenone excretion studies, `rabbit` carries "a rabbit administered with
+# five milligram per one kilogram boldenone", and `horse` carries the equipoise
+# veterinary prescription that this gate exists for.
 animal_terms:
   - rat
   - rats
@@ -493,7 +1140,6 @@ animal_terms:
   - guinea pig
   - rabbit
   - rabbits
-  - dog
   - dogs
   - canine
   - cat
@@ -506,15 +1152,10 @@ animal_terms:
   - cow
   - cows
   - cattle
-  - bovine
   - steer
   - heifer
-  - calf
-  - calves
-  - pig
   - pigs
   - swine
-  - porcine
   - sheep
   - ovine
   - monkey

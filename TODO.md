@@ -10,16 +10,61 @@ contains or how reproducibly it is produced. Item 6 is compute, not
 architecture. Item 7 pays the one expensive regeneration, once, after everything
 above it has stopped changing the output. Doing 7 earlier means doing it twice.
 
-**Item 2 is done.** It is kept in place rather than deleted because it is the
-worked example the rest of the plan refers back to: a grounded field, extracted
-in an existing pass, with a locality rule chosen for the way that particular
-field fails. Item 1a is the same problem at fifteen times the size.
+**Items 1 to 5 are done and measured against the live index.** The schema is
+final at version 5 and nothing above item 6 is still changing what a report
+contains. They are kept in place rather than deleted because item 7 validates
+each of them by name, and because the figures they measured are the ones item 7
+plans against.
+
+**A fifth live run, on clenbuterol, found the worst defect yet and it is
+fixed.** Numbers written the way people say them were read a word at a time, so
+"two hundred micrograms" became "2 100 micrograms" — and because every amount
+check looks for a figure written directly against its unit, that span then
+*grounded a claim of 100 micrograms*. "twenty five milligrams" grounded 5 mg.
+Digit grouping failed the same way: "1,200 mg" grounded 200, and "a 1,000 mg
+dose" grounded 0. These are false groundings, not missed ones: the verifier
+confirming a dose no source stated, understating it by a factor of two to a
+thousand, with a real quotation behind it. The corpus contains 2,044 grouped
+numbers, and spelled-out amounts throughout the transcripts.
+
+`work/reground_doses.py` is how the before-and-after below was taken: it replays
+the grounding pass over a finished run's stored proposals, so a check can be
+measured against real material without regenerating anything.
+
+Four more came with it, all found on the same report:
+
+| | before | after |
+|---|---|---|
+| clenbuterol doses | 8 (5 with a weekly figure) | 10 (6) |
+| equipoise doses | 10 (8) | 11 (9) |
+
+- `{"value": 40, "max": 60}` published both keys at once, which FORMAT.md says
+  never happens; `{"value": 120, "max": 80}` published a value above its own
+  maximum. Four of twenty-five reports carried the malformed shape.
+- `term_in` rejected a digit before a unit, so `20mg` failed the unit check — on
+  the spelling this corpus uses most, 3,304 glued against 2,222 spaced.
+- The dosing shorthand went unread: ED 281, E3D 102, E3.5D 72, E2D–E7D 37. Only
+  EOD was understood.
+- Six `animal_terms` never marked a dosed animal here and were removed. `calves`
+  is a muscle group — and calf cramps are the signature beta-agonist complaint,
+  so the term refused clenbuterol's own side-effect material. `pig`, `porcine`
+  and `bovine` name a source tissue, so they refused doses of the drugs made
+  from it. The equipoise veterinary refusal still fires on `horse`.
+
+**The live runs found four defects that no stub could have found**, and all four
+are fixed: a dose unit carrying its own schedule (`mg/week`) lost every dose on
+the compound; a PK figure read out of a span that never named the parameter
+published two half-lives nobody stated; a monitoring marker named the way the
+passage writes it was refused instead of resolved; and the compound's own
+mis-transcribed name was being enrolled as a *foreign* substance, which is the
+transcription-variant failure arriving through the other door. Each is written up
+under its item with the span that produced it.
 
 **Engineering and compute are different kinds of work and stay apart.** Items
-1–5 are code, schema and tests, measured in hours of editing. Item 6 is a GPU
+1–5 were code, schema and tests, measured in hours of editing. Item 6 is a GPU
 running unattended for a working day, measured in wall-clock time and safe to
 interrupt. Item 7 is a multi-day machine run that must not start until the
-schema is final.
+schema is final — which it now is.
 
 One scheduling constraint ties item 6 to the rest: embedded Qdrant holds an
 exclusive directory lock, so an extraction run blocks `report`, `replay`,
@@ -28,218 +73,92 @@ in 1–5 that needs retrieval, are serial with each other whatever the plan says
 
 ---
 
-## 1. Finish structured metadata
+## 1. Finish structured metadata — done
 
-**Status:** seven of the nine intended fields extract and ground. Two are
-declared placeholders with no extractor. Two further fields currently in the
-schema are being dropped rather than implemented.
+**Status:** implemented and tested. All nine fields extract and ground, the two
+placeholders that were never going to be implemented are gone, and the schema is
+5. Left in place because items 6 and 7 both depend on what landed here, and
+because the cost figures below are the ones item 7 has to re-measure.
 
-`routes`, `forms`, `primary_formulation`, `esters`, `reported_dosing`,
-`pharmacokinetics` and `monitoring` are extracted by
-`dmm/generation/metadata_extractor.py` and checked by
-`dmm/generation/metadata_grounding.py`. `risk_domains` and `lab_interferences`
-are in `METADATA_FIELDS` and `UNPOPULATED_FIELDS` in
-`dmm/generation/metadata.py` and render as `[]` in every report.
+**What landed.** `risk_domains` and `lab_interferences` are populated.
+`reported_concentrations` and `source_disagreements` are removed rather than
+implemented: neither had an extractor, a grounding rule or a vocabulary, and a
+permanent empty placeholder promises a consumer a value nothing is going to
+supply. `UNPOPULATED_FIELDS` is now empty and stays as a constant, because that
+is where the next field declared ahead of its extractor belongs.
 
-**The final field list is nine, in this render order:**
+**The schema version was bumped, which was the open decision.** Removing a key
+is not what v4 promised — `FORMAT.md` §3 says the documented keys are not renamed
+or repurposed across versions — so 4 is now documented as a version that carried
+two keys nothing filled and 5 is the version that stopped. It cost one constant
+and a table row. `normalize()` carries unrecognised keys through, so the 23 v4
+reports in `drafts/rag/` keep their two dead keys and stay readable until item 7
+regenerates them.
 
-```text
-routes
-forms
-primary_formulation
-esters
-reported_dosing
-pharmacokinetics
-monitoring
-risk_domains
-lab_interferences
-```
+**1a. Risk domains.** Sixteen domains, closed in `RISK_DOMAINS`. `lipids` and
+`glucose_metabolism` folded into `metabolic` — they were marker granularity,
+which is the thing the design rejects — and `sleep`, `respiratory`,
+`musculoskeletal` and `gastrointestinal` were added. `marker_categories` in
+`config/metadata_objectives.yaml` still carries `lipids` and `glucose_metabolism`
+and is a different vocabulary; `tests/test_format_doc.py` fails if an id turns up
+in two of the three.
 
-**Two fields leave the schema entirely.** `reported_concentrations` and
-`source_disagreements` are to be removed, not implemented. A permanent empty
-placeholder is worse than an absent key: it promises a consumer a value that
-nothing is going to supply. Neither has an extractor, a grounding rule or a
-vocabulary, and `reported_concentrations` never resolved its one open question —
-its `context` is not one of the eight `DOSE_CONTEXTS` (an underground-lab
-concentration is not a dose report), so it would have needed a second small
-vocabulary of its own before a line of it could be written. Delete both instead.
+Each domain is a retrieval and extraction operation of its own: its own query
+list under `risk_domains:` in `config/metadata_objectives.yaml`, one retrieval,
+one structured call, and a concern vocabulary of its own (80 concerns across the
+sixteen). Concerns are grounded through `validate_term` beside routes and forms,
+at the loose locality bar rather than the strict one — a passage about this
+compound saying "blood pressure went through the roof" is about this compound,
+and demanding the name in the span would throw away most of what the corpus
+writes. A domain is emitted only when a concern under it grounds.
 
-**What the removal touches.** Do not edit any of it ahead of the
-implementation; this is the list to work through when it lands.
+Coverage is recorded per domain, which is what makes the invariant checkable:
+`StructuredMetadata.domain_coverage`, the dossier's `risk_domain_coverage`, and
+`debug/<drug>/metadata/risk_domain_coverage.json` each carry
+`{"domain", "searched", "queries", "retrieved", "evidence_found", "emitted"}` for
+all sixteen. A domain absent from the frontmatter and present in that record with
+`retrieved: 41, emitted: false` was explored and found nothing, which is the
+statement the field exists to be able to make.
 
-| file | what changes |
+**1b. Lab interferences.** A fourth objective, `lab_interference`, with its own
+queries and its own pass. The gate that keeps it narrow is a vocabulary of
+interference wording (`lab_interference_terms:`): the cited evidence has to say
+something about the *measurement*, so "trenbolone raises hematocrit" is refused
+however true it is and "cross-reacts with the immunoassay" is kept. `direction`
+falls back to `unknown_direction` rather than being inferred, and `assay` is free
+text held to the standard a supporting span is held to.
+
+**The cost, which is item 7's problem.** The stage was three model calls per
+compound and is now twenty: four objectives plus one per domain, with the same
+number of retrievals. `metadata.evidence_limit` went from 180 to 900 because the
+union is filled round-robin and a cap of 180 across twenty objectives left each
+of them nine passages to cite out of the sixty it retrieved.
+`metadata.risk_domains.enabled` turns the domain passes off in one edit.
+
+**Measured on trenbolone against the live index.** All sixteen domains searched,
+sixty passages retrieved each, thirteen emitted:
+
+| | |
 |---|---|
-| `dmm/generation/metadata.py` | `METADATA_FIELDS` drops two names; `UNPOPULATED_FIELDS` empties as 1a and 1b land; `RISK_DOMAINS` is revised (see 1a) |
-| `dmm/generation/report_builder.py` | `REPORT_SCHEMA_VERSION` — see the schema-version decision below |
-| `dmm/report_frontmatter.py` | reads `METADATA_FIELDS`, so it follows automatically; check `normalize()` still round-trips an existing v4 document |
-| `FORMAT.md` | §3 version table, §5 key table ("Eleven keys… Ten are always present"), §6.8 "The four declared-but-empty arrays", §10 vocabulary table |
-| `README.md` | the `schema_version: 4` example block under **Structured metadata**, and the "four remaining fields" wording under **Current limitations** |
-| `tests/test_format_doc.py` | `test_every_metadata_field_is_described`, `test_the_declared_but_unpopulated_vocabularies_are_documented_exactly`, `test_the_documented_schema_version_is_the_one_reports_carry` |
-| `tests/test_frontmatter.py` | the literal `SCHEMA_4` fixture block, `test_unpopulated_fields_are_empty_lists_not_placeholders`, `test_the_current_schema_version_is_four` |
-| `tests/test_metadata.py` | the four-key assertion in `test_the_frontmatter_parses_and_carries_every_key` (~line 1936) |
+| domains searched | 16 of 16 |
+| domains emitted | 13 |
+| searched and empty | `neurologic`, `gastrointestinal`, `other` |
+| concerns grounded | 35 |
+| lab interferences | 1 (`estradiol`, `unknown_direction`) |
 
-`README.md` and `FORMAT.md` are accurate about today's behaviour and are
-deliberately left alone until then. They go stale the moment the constants
-change, and the same commit must fix them; `tests/test_format_doc.py` checks the
-document against the constants and fails if it does not.
+The three empty domains are the case the coverage record exists for: each was
+explored over sixty passages and the corpus supported nothing, which is a
+different statement from never having looked and is now readable as one.
 
-**The schema-version decision, to be made during implementation.** Removing a
-key from v4 is not the kind of change v4 promised: `FORMAT.md` §3 tells a
-consumer that "the keys documented here are not renamed or repurposed across
-versions" and that an unknown version above 4 is "4 plus unknown extras". Two
-defensible answers — bump to schema 5 and document 4 as a version that carried
-two keys nothing ever filled, or treat an always-empty array as never having
-been part of the contract and leave the number alone. Prefer the bump; it costs
-one constant and a table row, and it is the honest description of what happened.
-23 of the 25 reports in `drafts/rag/` carry v4 frontmatter today and keep their
-two dead keys until item 7 regenerates them — `normalize()` carries
-unrecognised keys through rather than dropping them, so they stay readable
-either way.
+The interference gate was exercised in both directions on the same marker: one
+`estradiol` candidate was kept and another refused with "the cited evidence
+describes no interference with a measurement, only an effect on the marker
+itself". That is the distinction the field exists to make.
 
-**One measured gap this closes.** On the trenbolone run the extractor proposed
-`kidney`, `liver` and `liver function` as monitoring markers. Those are organ
-systems rather than markers and grounding correctly rejected all three — but
-they are exactly what `risk_domains` is for. The material is being retrieved
-already and currently has nowhere to go.
-
-### 1a. Risk domains
-
-**This is a retrieval and extraction operation of its own, not another field
-appended to an existing generic metadata prompt.** Systematic coverage is the
-point of the feature, and a generic instruction —
-
-```text
-list the risks of this compound
-```
-
-— cannot deliver it: what comes back is whatever the passages in front of the
-model happened to mention. The pipeline must explore **every defined domain for
-every compound**, one domain at a time, with queries named after the domain.
-
-**The vocabulary is broad systems, not markers.** Approximately:
-
-```text
-cardiovascular    hematologic       hepatic            renal
-metabolic         endocrine         reproductive       neurologic
-psychiatric       sleep             respiratory        dermatologic
-musculoskeletal   gastrointestinal  injection_related  other
-```
-
-Review this against the existing `RISK_DOMAINS` constant before writing
-anything. Today's constant is thirteen values and includes `lipids` and
-`glucose_metabolism`, which are the exact granularity the design principle
-rejects: LDL, HDL, glucose, HbA1c, hematocrit, ALT and AST are markers, and a
-marker belongs under `monitoring` or in concern-level metadata beneath a domain,
-never as a top-level domain. Those two most likely fold into `metabolic`. The
-proposed list also adds `sleep`, `respiratory`, `musculoskeletal` and
-`gastrointestinal`, which the current constant has no home for. `FORMAT.md` §6.7
-already tells a consumer that marker categories and risk domains are different
-vocabularies and must not be conflated; keep that true.
-
-`RISK_DOMAINS` is a closed vocabulary and stays a constant in
-`dmm/generation/metadata.py`, for the reason every closed vocabulary here does:
-a frontend switching on it must not meet a new value one morning because
-somebody edited a YAML file. The per-domain *queries* are corpus spelling policy
-and belong in `config/metadata_objectives.yaml` beside the existing `identity`,
-`dosing` and `pharmacology` objectives.
-
-**Each domain gets its own retrieval objectives.** Cardiovascular exploration
-should deliberately search for concepts such as:
-
-```text
-blood pressure
-cardiac remodeling / hypertrophy
-arrhythmia
-endothelial effects
-thrombotic effects
-atherosclerotic risk
-```
-
-Renal: kidney injury, renal function, proteinuria / albuminuria, filtration
-markers. Hepatic: hepatotoxicity, cholestasis, hepatic injury, liver enzymes.
-And so on for every defined domain — a domain with no query list of its own is a
-domain that is not really being explored.
-
-**The invariant is that every domain was explicitly searched.** That is not the
-same as every domain appearing in the report. Only positively supported domains
-are emitted into frontmatter, and absence keeps the meaning every other array in
-this block has:
-
-> the indexed corpus did not provide sufficient evidence for this report to
-> record it
-
-and never:
-
-> this compound has no risk in this domain.
-
-**Coverage has to be recorded, or the invariant is unverifiable.** Store enough
-per domain in the dossier and the debug output to tell a searched-and-empty
-domain from one that was never explored:
-
-```json
-{
-  "searched": true,
-  "evidence_found": 0,
-  "emitted": false
-}
-```
-
-`_write_debug` in `dmm/generation/metadata_extractor.py` already writes
-`retrieval_plan`, `retrieval_results`, `final_evidence`, `metadata_raw`,
-`metadata_grounded` and `metadata_rejected` for exactly this reason — the
-per-domain record is one more artifact in the same spirit, and
-`StructuredMetadata.objectives` is where the per-objective query lists already
-reach the dossier.
-
-**Shape**, conceptually; the concern vocabulary and schema can be settled during
-implementation:
-
-```yaml
-risk_domains:
-  - domain: cardiovascular
-    concerns:
-      - blood_pressure
-      - cardiac_remodeling
-    evidence_refs:
-      - E31
-      - E84
-```
-
-Every emitted domain and every concern under it must be source-grounded through
-`dmm/generation/metadata_grounding.py` like everything else in the block. A
-domain name that appears because the model knows the drug class is precisely the
-failure this repository exists to avoid.
-
-**Two traps.** Metadata retrieval calls the existing retriever with its own
-queries and its own `limit` and overrides nothing else — `span_reserve`,
-`max_items_per_source`, `fusion_mode`, the channel weights and hydration all
-come off the retriever exactly as a section leaves them, and
-`tests/test_metadata.py` fails if those names appear in the extractor at all.
-Sixteen domains must not become the reason that changes. And sixteen domains is
-sixteen more retrievals and at least sixteen more structured calls per compound,
-which is a real addition to the per-compound cost item 7 has to pay 138 times;
-measure one compound before assuming the existing estimate still holds.
-
-### 1b. Lab interferences
-
-Implement after risk domains, and keep it narrow. This records cases where a
-compound alters or interferes with the *interpretation* of a laboratory result —
-assay interference, a falsely high or falsely low measurement — and it is
-distinct from three neighbouring things it will otherwise absorb:
-
-- an actual physiologic change in the marker (that is the compound doing
-  something, not the assay misreading it);
-- an ordinary monitoring recommendation (that is `monitoring`);
-- general organ-system risk (that is `risk_domains`).
-
-`LAB_DIRECTIONS` already exists as a closed four-value vocabulary —
-`falsely_high`, `falsely_low`, `unreliable`, `unknown_direction` — and is
-documented in `FORMAT.md` §6.8. Require evidence grounding, and require the
-direction or interference type wherever the source supports one.
-
-This is the narrowest field in the block and the most valuable per entry: a
-compound that makes an immunoassay read falsely high is something a reader needs
-*before* they interpret a result, not after.
+**Cost, measured rather than estimated.** The metadata stage alone is **7m45s**
+per compound on this machine, and a full nine-section report is **26m36s** —
+against the 13 minutes item 7 was still planning with. `llm_calls` went from
+roughly 48 to 67. See item 7, whose estimate is corrected.
 
 ---
 
@@ -333,207 +252,291 @@ compound turns up needing one, not speculatively — an id in that file asserts
 nothing about any compound, but a long list of classes the corpus never writes
 is a list nobody can ground.
 
-## 3. Prefer body-weight dosing rules over worked examples
+## 3. Prefer body-weight dosing rules over worked examples — done
 
-**Status:** the units are supported. One extraction preference is not reliable.
+**Status:** implemented and tested.
 
-`mg/kg`, `mcg/kg`, `g/kg`, `IU/kg` and the `/lb` equivalents are in `DOSE_UNITS`,
-carry `basis: body_weight`, and normalize to a weekly figure that stays
-per-weight (`5 mg/kg/day` → `35 mg/kg/week`). Pounds are not converted to
-kilograms. Refusing to represent these was refusing to report what a source
-said, which is the wrong kind of caution. Keep all of it.
-
-**What is left.** When a passage states a rule and then works it out —
+**What landed.** `body_weight_rule` in `dmm/generation/metadata_grounding.py`
+reads a per-body-weight rule out of a verified span — a number written directly
+against `mg/lb`, `mg/kg` and the rest, with ranges kept whole — and
+`validate_dose` prefers it over the absolute amount the extractor recorded. So
 
 ```text
 1 mg/lb, therefore a 225 lb person would use 225 mg
 ```
 
-— the rule is the claim and the worked numbers illustrate it. The prompt asks
-for the rule; the extractor still tends to return the example, so trenbolone
-records
+now records `1 mg/lb` rather than `225 mg/week`, and the `reported_text` beside
+it becomes the wording that states the rule rather than the sentence about one
+particular body weight.
 
-```text
-225 mg/week
-```
+Deterministic post-processing, as the plan called for, rather than another prompt
+clause. The prompt does carry one paragraph about the case, but nothing depends
+on the model reading it.
 
-rather than the more general source claim
+**Two guards, because this could go wrong in a worse way than the failure it
+fixes.** `rule_explains` requires the recovered rule to account for the amount
+that was recorded — either the same number with its basis dropped ("one milligram
+per one pound" filed as `1 mg`) or that number multiplied by a body weight the
+span itself states — so a span reading "trials used 5 mg/kg but bodybuilders take
+500 mg a week" is refused rather than rewritten into the other claim. And a rule
+is never derived: dividing a stated dose by a body weight the passage happens to
+mention produces a per-weight figure nobody wrote, and a span with an absolute
+dose and a body weight in it keeps the absolute dose.
 
-```text
-1 mg/lb
-```
+Where no rule can be read the entry is still refused with the old reason, because
+inferring the unit means choosing between `mg/lb` and `mg/kg` on the speaker's
+behalf.
 
-Both are things the source said, so nothing published is false, but the entry is
-less general than the claim behind it and a reader at 180 pounds is shown a
-figure computed for somebody else.
+**The animal gate widens by itself, which is the good outcome.** An entry that
+becomes per-body-weight answers to the wider scope — an animal term anywhere in
+the cited evidence, not only in the span — so the recovery path cannot be used to
+launder a veterinary dose. There is a test for exactly that shape.
 
-**Prefer a deterministic post-processing/grounding rule to more prompting.**
-Look for the pattern
+**The human-dose gate was removed, and the animal gate now carries the rule
+alone.** A dose is human unless something says otherwise. The old gate required a
+word like "men" or "patients" somewhere in the evidence and it was refusing the
+corpus's most characteristic dosing material:
 
-```text
-X amount per kg/lb ... therefore at Y kg/lb that equals Z
-```
-
-and prefer the underlying per-body-weight rule. That is pattern work, which is
-in keeping with the rest of this feature, and it does not compete for a model's
-attention the way another prompt clause does. An explicit worked-example clause
-in the schema (`derived_from_rule`) is the alternative and the weaker one.
-
-**Never silently derive a rule the source did not state.** Dividing a stated
-absolute dose by a body weight the passage happens to mention produces a
-per-weight rule nobody wrote. The point is to prefer a rule that is *there*.
-
-**Preserve every existing safety and grounding gate.** Removing the old unit ban
-removed one of the three refusals keeping animal dosing out, so the remaining
-two were strengthened: for a per-body-weight dose an animal term **anywhere in
-the cited evidence** is disqualifying, not just one in the quoted span. Do not
-relax that without restoring a third gate.
-
-**Re-test the animal gate afterwards on a veterinary-heavy compound.**
-`boldenone` is the obvious candidate, and it sits at the top of the bulk triage
-ranking with 78 items, so there is plenty to test against. Do not assume the
-gate generalises from a compound whose corpus is mostly human.
-
----
-
-## 4. Improve compound locality where worthwhile
-
-**Status:** routes, forms and dose amounts are all locality-checked, and the
-check is narrow on purpose. Keep it. Do not redesign the matcher.
-
-A route or a form is refused when the clause containing it names a different
-compound from `catalog/compounds.json` and does not name this one. That closed
-the measured failure — `injection` on a trenbolone report grounded by
-"injectable testosterone", and `injectable_oil` grounded by "injection of
-oil-based testosterone". Everything else fails open, because a false rejection
-costs real information and a miss costs one unchecked span.
-
-Two of the three known gaps look worth the complexity. The third does not.
-
-### 4a. Recognise substances outside the compound catalog
-
-The locality vocabulary is `catalog/compounds.json` — 434 compounds, and the
-record this repository already builds rather than a hand-written list of words
-that are not substances. A passage naming a research chemical, a brand the
-catalog spells differently, or an ordinary drug outside the PED domain is not
-recognised, and a route or form statement attributed to it can leak onto the
-report compound.
-
-**The fix is a second vocabulary, not a smarter matcher.** Atomic fact payloads
-already carry entity labels (`entities` in `FACT_PROVENANCE`), they name
-substances the catalog does not, and they are already in the index. Investigate
-using those fact-level entities as a secondary substance vocabulary for the same
-clause-level check. Its coverage improves as item 6 progresses, which is one
-reason to re-measure this after that extraction rather than before it.
-
-### 4b. Recover obvious transcription variants of the report compound
-
-The dose-amount check refuses on the compound's own name when a transcript
-mis-hears it. A trenbolone dose was rejected because the span read
-
-```text
-250 milligrams Trembolone per week
-```
-
-and `Trembolone` matches nothing.
-
-**Add a conservative per-compound spelling/transcription-variant mechanism,
-preferably in catalog context or aliases** — the route `--alias` and
-`drafts/catalog-context/<slug>.json` already provide.
-
-**Do not introduce general fuzzy matching between arbitrary compounds.** One
-letter separates a mis-transcription from a different drug, and this pipeline
-already refused to fuzzy-match ester names for the same reason
-(`hexahydrobenzylcarbonate` was filed under `acetate` once). The asymmetry that
-makes this safe exists only because we already know which compound the report is
-being generated for: a near-spelling of *the target* is worth recovering, and a
-near-spelling of anything else is not.
-
-### Not worth doing yet
-
-Two locality cases stay open deliberately. Do not spend significant effort on
-them unless new measured failures show they matter:
-
-- **A name shorter than six characters.** `test`, `eq` and `gh` are ordinary
-  words at least as often as they are names; refusing a route because a span
-  contains the word "test" would cost more than it saves. The consequence is
-  that a span naming only a short alias goes unchecked.
-- **A claim in a different clause.** "Oral tablets, unlike insulin injections"
-  keeps its `oral`, which is right — but so does a sentence where the other
-  compound genuinely owns the route and a comma happens to sit between them.
-
----
-
-## 5. Make organizer fact selection reproducible
-
-**Status:** the writer half is done. The organizer is the remaining stochastic
-stage.
-
-"Make the writer use the specific figures it is given" is closed. The organizer
-promotes grounded `key_details` into the plan, each checked against the evidence
-it cites; the writer receives them above its evidence block as commitments; and
-`claim_coverage.json` says afterwards whether the prose kept them, with a narrow
-repair pass when it did not. `generation.writer_temperature` is `0` and
-`generation.writer_seed` exists. See **Grounded claims and hydration** in
-`README.md`.
-
-Measured on a full nine-section trenbolone report, same corpus, same models:
-
-| | before | after |
+| | with the gate | without it |
 |---|---|---|
-| `Active life: 2-3 days` | absent | Pharmacokinetics |
-| `Anabolic/Androgenic ratio: 500/500` | absent | Overview, A:A ratios |
-| `Molecular Weight of Base: 270.3706` | absent | Overview, chemical identity |
-| hexahydrobenzocarbonate half-life | present | Pharmacokinetics |
-| **the four facts this file opened for** | **1 of 4** | **4 of 4** |
-| planned details represented | n/a | 101 of 101 |
-| grounded claims rejected | n/a | 0 |
-| distinct documents | 288 | 296 |
-| distinct sources | 68 | 67 |
-| most items from one source | 8 of 45 | 8 of 45 |
-| evidence reaching a writer | 405 of 405 | 405 of 405 |
-| words | 7,867 | 6,544 |
+| equipoise | 0 of 12 | **12 of 12** |
+| trenbolone | 13 of 16 | 16 of 16 |
+| boldenone | 9 of 17 | 15 of 17 |
 
-Each of the four landed in the section it belongs to: the molecular weight and
-the A:A ratio in Overview rather than being dragged into Pharmacokinetics
-alongside the active life they share a header block with. That distinction is
-the whole point of promoting details by relevance instead of requiring every
-number in an evidence item.
+Every one of the nine distinct doses it cost was a human performance entry — a
+cycle template, a tiered range, "start at 5mg ED". Not one was veterinary, on two
+compounds that are veterinary drugs. A flat widening of the animal scope was
+measured as the alternative and rejected: it refuses "I would recommend everybody
+to start a little bit lower at maybe 250 to 300 milligrams per week" because the
+word "animal" appears elsewhere in the same chunk. What shipped is graded by
+proximity instead, and `work/dose_gate_policy.py` compares all four policies over
+real proposals.
 
-The word count is the cost, and it is a real one: 17% shorter. The retrieval
-breadth numbers are unmoved, so this is the writer saying less per fact, not the
-report reading less material.
+On the live re-run equipoise went from 0 grounded doses to 10, with the animal
+gate still refusing one for "horse".
 
-**What is left.** The organizer runs at `generation.organizer_temperature: 0.2`
-with no seed, so *which* facts it promotes varies run to run. Across three
-replays of the full report the active-life figure was promoted every time and
-the hexahydrobenzocarbonate half-life was promoted once; across five
-frozen-evidence replays of one section the active-life figure was promoted in
-three. Every detail that *was* promoted survived into the prose, so this is now
-a planning variance rather than a writing one, and it is visible in
-`outline.json` rather than only in the paragraph.
+**The boldenone re-test is done, and the gate holds.** Run against the live
+index, on the compound the plan named:
 
-**Do this and only this: add an `organizer_seed`** alongside
-`generation.writer_seed` in `config/pipeline.yaml`, and pass it through the
-organizer model call. The immediate goal is reproducibility —
+| | |
+|---|---|
+| doses the extractor proposed | 17 |
+| doses accepted | 7 |
+| refused by the animal gate | 1 (`horse, horses`) |
+| refused for no evidence of a human population | 6 |
+| refused as a per-weight span recorded as an absolute amount | 1 |
+| accepted doses carrying an animal term in their span | **0** |
 
-> identical evidence + identical configuration should produce the same plan
+Equipoise is the veterinary horse drug, so this is the hostile case rather than a
+compound whose corpus is mostly human, and nothing veterinary reached
+`reported_dosing`. The last row is checked directly against `animal_terms` rather
+than trusted from the gate's own accounting.
 
-— not better plans. A seed makes a plan repeatable; it does not make it right.
+**A second defect turned up on the same path and is fixed.** Every dose on the
+first live trenbolone run was refused: the extractor wrote the schedule into the
+unit — `{"unit": "mg/week"}` with no `frequency` on 14 of 17 entries — and
+`mg/week` is not a dose unit, so the report published `reported_dosing: []`.
+`split_unit_schedule` separates it, the implied frequency goes through the same
+wording check every other frequency does, and a per-body-weight unit is never
+split because it is not an amount with a schedule. Dosing went from 0 entries to
+9.
 
-**Do not, in this task,** raise `generation.claims.max_per_subsection` from 4, or
-restructure the organizer prompt to walk the section objective's named
-properties one at a time. Both are real options and both change what a plan
-contains, which makes them impossible to evaluate against a stage that is still
-varying on its own.
+---
 
-**Then measure with frozen-evidence replay.** `rag_pipeline.py replay <drug>
-<section>` re-runs organizing, writing and the planned-detail check over a saved
-`final_evidence.json` with no retrieval and no embedding, which is the only way
-to tell an organizer change from retrieval drift. Compare several seeded replays
-and check whether important details are now consistently promoted. Consider the
-broader organizer changes only if a *reproducible* failure remains — the failure
-this work opened for no longer reproduces.
+## 4. Improve compound locality where worthwhile — done
+
+**Status:** both gaps worth doing are implemented and tested. The two cases the
+plan set aside are still set aside, and the matcher was not redesigned.
+
+**4a. Substances outside the compound catalog.** A second vocabulary rather than
+a smarter matcher, as planned: `substance_entities` reads the `entities` payload
+of retrieved atomic facts and hands the qualifying names to the same clause-level
+check the catalog feeds.
+
+Precision is the whole problem there, because a name in that list can only ever
+*refuse* something, and the fact extractor is asked for "substances, hormones,
+biomarkers, organs, or outcomes" — so half of what it labels is not a name. Four
+gates: the label has to look like a name rather than a phrase (one word, or two
+where the second is an ester), it must not be a word one of the existing
+vocabularies already accounts for (routes, forms, classes, markers, units, PK
+parameters, populations, risk concerns, interference wording), it must not be in
+the `non_substance_entities:` stoplist, and two distinct sources have to have used
+it — the ester promotion rule applied to the same problem.
+
+`metadata.locality.use_fact_entities` turns it off in one edit and
+`debug/<drug>/metadata/substance_vocabulary.json` records what a run actually
+used.
+
+**Measured on trenbolone, and it found a defect in itself.** The entity half
+contributed 8 names to a vocabulary of 829. Three were what the feature is for —
+`Mastron`, `boldenone undecanoate`, and a brand the catalog spells differently.
+One, `neurotoxicity`, was an outcome that had slipped the stoplist and is now in
+it. **Five were the report compound's own name mis-heard** — `Trembolone`,
+`Tremblone`, `Tremblon`, `Tremblone acetate`, `tremolone` — enrolled as foreign
+substances, which made the locality check refuse trenbolone's own doses. One
+measured casualty: "250 milligrams of Trembolone per week" was refused with "the
+quoted span attributes this amount to 'trembolone per week'".
+
+That is fixed by excluding near-spellings of the report compound from the
+vocabulary, at a wider edit budget than recovery uses — see 4b. After the fix the
+same two Trembolone doses are accepted.
+
+**4b. Transcription variants of the report compound.** `transcription_variant`
+recovers a word one edit from the compound's own name, so the measured case —
+"250 milligrams of Trembolone per week" refused because `Trembolone` matches
+nothing — now grounds. Three gates hold it where it belongs: the name has to be
+at least eight characters, one edit is the whole budget, and a word the catalog
+records for some other substance is never a variant however close it sits. That
+last one is what makes `Trestolone` safe rather than lucky.
+
+The asymmetry the plan identified is the entire safety argument, and it is
+expressed in the code as an opt-in flag: `names_compound(..., recover_variants=)`
+is off by default, and the caller that builds the *foreign* name list does not
+pass it. There is no fuzzy matching between arbitrary compounds and there must
+not be.
+
+**The edit budget is measured, not chosen.** Across the 459 distinct catalog
+words of eight characters or more, **7 pairs are one edit apart** —
+`metatrutide`/`retatrutide`, `testolone`/`trestolone`, `sunifiram`/`unifiram` —
+and **39 pairs are two edits apart**, including `andarine`/`cardarine` and
+`aniracetam`/`piracetam`. Every one of those pairs is two different drugs. At two
+edits the neighbourhood is five times more crowded, so recovery stays at one edit
+and the plan's caution is vindicated rather than merely respected.
+
+**Exclusion gets the wider budget, because its failure direction is the safe
+one.** Refusing to enrol a word as foreign costs a locality check that does not
+run, which is the direction this check already fails towards; recovering wrongly
+attributes another drug's claim to this compound. So `EXCLUSION_EDITS` is 2 and
+`RECOVERY_EDITS` is 1, with the catalog guard on both — `Trestolone` is two edits
+from `Trenbolone` and stays foreign because the catalog records it.
+
+**What this corpus actually writes, and what is left open.** The measured
+variants are `Trembolone` (1 edit), `Tremblone` and `tremolone` (2), and
+`Tremblon` (3). The first three are handled. `Tremblon` is not: three edits on a
+ten-letter word is a third of the name, and stretching the budget until one
+example disappears is how the `andarine`/`cardarine` mistake gets made. It cost
+nothing measurable on this run — no dose or term was refused because of it — and
+the escape hatch the plan already named is `--alias Tremblon` or a
+`drafts/catalog-context/<slug>.json` record.
+
+**A third locality defect surfaced on the live run and is fixed.**
+`attributed_substance` reads "150 milligrams *of* trenbolone" and only that
+shape, so "750 milligrams testosterone intramuscularly weekly" — no `of` — was
+published as a trenbolone dose of 750 mg/week. Every other gate passed, because
+every other gate was satisfied: it is a real human dose, correctly quoted, of a
+different drug. The clause carrying the amount now answers the same locality
+question a route's clause has always answered, through the same function.
+
+**Still not worth doing, unchanged.** A name shorter than six characters, and a
+claim in a different clause. Both stay open deliberately.
+
+---
+
+## 5. Make fact selection reproducible — done
+
+**Status:** implemented. `generation.organizer_seed` sits beside
+`generation.writer_seed` in `config/pipeline.yaml`, defaults to `null`, and is
+passed through the organizer's model call.
+
+Exactly the one change the plan asked for.
+`generation.claims.max_per_subsection` is still 4 and the organizer prompt is
+unchanged, because both change what a plan contains and neither can be evaluated
+against a stage that is still varying on its own.
+
+**Measured, with frozen-evidence replay, and the result is unambiguous.** Six
+replays of `trenbolone pharmacokinetics` over one saved `final_evidence.json` —
+three seeded at `20260831`, three with the seed null — comparing plans rather
+than prose (`work/seed_replay.py`):
+
+| | seeded | unseeded |
+|---|---|---|
+| subsections | 4, 4, 4 | 3, 3, 4 |
+| promoted details | 8, 8, 8 | 8, 9, 8 |
+| subsection titles | identical | different every run |
+| details common to all three runs | 8 of 8 | **1 of 23 distinct** |
+
+One detail in twenty-three survived three unseeded replays of the same evidence.
+That is a much starker figure than the three-of-five this item opened with, and
+it is what "the organizer is the remaining stochastic stage" actually cost: two
+runs of an identical configuration over identical evidence were planning
+different reports. Seeded, the plan is byte-identical across three runs.
+
+The seed does not make a plan *better* and was not expected to. What it buys is
+that the next organizer change can be attributed, which is the precondition for
+the two options this item deliberately left alone
+(`generation.claims.max_per_subsection`, walking the objective's named properties
+one at a time). Both are now evaluable; neither is done.
+
+**A third stage turned out to need the same lever, and it was the worst of the
+three.** Generating the sample report twice, an hour apart, with an identical
+configuration over an identical corpus produced nine grounded doses and three
+routes on one run and three doses and no routes on the other. Every entry in both
+was grounded — this is which of the evidence a pass chose to transcribe, not a
+correctness difference — but a frontmatter field that swings that far between
+runs cannot be compared against itself, and a bulk run cannot be resumed into a
+consistent corpus of reports.
+
+`generation.metadata_seed` pins it, across all twenty passes. Measured the same
+way as the organizer: two seeded runs of the metadata stage over the same corpus
+produced byte-identical frontmatter and byte-identical domain coverage.
+
+All three generative stages now have a seed and all three default to `null`:
+
+```yaml
+generation:
+  writer_seed: null
+  organizer_seed: null
+  metadata_seed: null
+```
+
+---
+
+## 5a. Atomic facts that contradict their own passage
+
+**Status:** confirmed, measured, unfixed. This is a new item, opened by the
+equipoise run, and it sits here because it has to be decided before item 6 spends
+a day extracting more of them.
+
+**The defect.** From one chunk of `-b31WQQ0OBE` the extractor wrote both:
+
+```text
+Boldanone-deculinate (Equipoise) is post-injection pain free.
+Post-injection pain in boldanone-deculinate (Equipoise) occurs unless the
+injection is made into virgin muscle.
+```
+
+The second is what the source says. The first is the same conditional with its
+condition dropped, which inverts it. The neighbouring overlapping chunk wrote the
+same claim hedged — "is *reportedly* post-injection pain free" — so the extractor
+is inconsistent about the hedge as well.
+
+**Why nothing downstream catches it.** A fact is evidence. `span_in` matches
+against a fact's text, `numeric_values` reads numbers out of it, locality is
+judged on it. A fact that contradicts its parent chunk therefore grounds
+perfectly, quotes literally and cites correctly — and it did: the equipoise
+report emitted `injection_related / injection_site_pain` citing this fact
+alongside two others that say the opposite.
+
+**Scale, measured and honestly bounded.** `work/fact_contradictions.py` looks for
+two facts from one chunk that make the same claim with the polarity flipped. It
+finds **20 candidate pairs across 4,635 extracted chunks (0.4%)**, and on
+inspection roughly half are genuine — the rest are complementary statements the
+detector cannot tell apart ("Fish do not contain collagen type 2, 3, or 4" beside
+"Fish only contain collagen type 1"). So the true rate is under 0.4% of chunks
+and above zero. It is not a crisis and it is not nothing.
+
+**What a fix costs, which is why it is not done here.** The remedy is a rule in
+the extraction prompt — do not restate a conditional without its condition, and
+keep the hedge — and `agents.md` is explicit that changing that prompt means
+bumping `facts.prompt_version`, which invalidates all 53,968 cached facts and
+re-extracts them. That is days of GPU and it is not a decision to make as a side
+effect of a bug hunt.
+
+**The cheap thing that should happen anyway.** Item 6 is going to extract 7,818
+more chunks. If the prompt is going to change at all, it should change *before*
+that run rather than after, or the corpus ends up with two populations extracted
+under different rules. That is the scheduling constraint this item exists to
+raise.
 
 ---
 
@@ -681,6 +684,13 @@ every report at once, which is exactly why it has never been widened, and
 `dmm/report_frontmatter.py` reads both schema versions so nothing is broken in
 the meantime.
 
+**Several of these steps are now done, on trenbolone and boldenone, and are
+recorded under their own items.** What follows is still the checklist for the
+bulk run, but steps 4 to 9 have each been exercised once on a real compound
+rather than only on stubs — see the measured tables in items 1, 3, 4 and 5. What
+none of them has been exercised on is *breadth*: two compounds is not 138, and
+the failures that remain are the ones a second compound class shows.
+
 Once every item above that affects report output or schema is complete:
 
 1. run the full test suite (`python -m pytest tests/ -q`);
@@ -710,12 +720,37 @@ The expensive final command is approximately:
 python rag_pipeline.py bulk --force
 ```
 
-**The current measured estimate is roughly thirteen minutes a compound across
-the 138 compounds that clear the evidence floor — about thirty hours**, three
-model calls per compound more than the pre-metadata run that measured 21 hours.
-Item 1a adds at least one retrieval and one structured call per risk domain, so
-measure a single compound end to end before starting and expect that figure to
-grow; do not replace it with a guess.
+**Re-measured after items 1 to 5 landed, on this machine, against the live
+index.** The old figure of roughly thirteen minutes a compound is stale and the
+new one is not a guess:
+
+| | before | now |
+|---|---|---|
+| metadata stage alone | ~1 min (3 calls) | **7m45s** (20 calls) |
+| full nine-section report | ~13 min | **26m36s** |
+| `llm_calls` per compound | ~48 | 67 |
+| 138 compounds | ~30 h | **~61 h** |
+
+Sixty-one hours is two and a half days of GPU, and it is the number to plan the
+bulk run against. Two levers, both already in the configuration and both a real
+trade rather than a free saving:
+
+- `metadata.risk_domains.enabled: false` removes 16 retrievals and 16 calls per
+  compound and takes the report back to roughly the old cost. It also renders
+  `risk_domains: []` for every compound, which reads as "this document records
+  none" — accurate, and the whole point of item 1a discarded.
+- Generating the risk domains for a subset — the compounds with the deepest
+  coverage — and the rest without is possible but leaves two populations of
+  report that look identical and are not. If that is done, it has to be legible
+  from the dossier, and `risk_domain_coverage` already is: a report generated
+  with the domains off carries no coverage record at all, which is exactly the
+  "never explored" state the record exists to distinguish.
+
+Measure one compound again before committing the budget if anything above
+changes; the two probes in `work/` are how these figures were taken
+(`work/metadata_probe.py` runs the metadata stage alone, without the
+twenty-six minutes of prose that is noise when the metadata stage is what
+changed).
 
 `--force` is the right flag here and the deliberate escape hatch: it skips the
 conflict check and writes unguarded, which is what adopting a hand-edited or

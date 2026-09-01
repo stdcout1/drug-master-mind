@@ -48,9 +48,13 @@ from dmm.debug import DebugWriter
 from dmm.generation.metadata import (
     DOSE_CONTEXTS,
     FREQUENCY_PERIODS,
+    LAB_DIRECTIONS,
     MetadataPolicy,
     Objective,
     PK_PARAMETERS,
+    RISK_DOMAINS,
+    RiskDomain,
+    RiskDomainPolicy,
     StructuredMetadata,
     Term,
     load_policy,
@@ -59,9 +63,11 @@ from dmm.generation.metadata import (
 )
 from dmm.generation.metadata_grounding import (
     names_compound,
+    substance_entities,
     term_in,
     validate_dose,
     validate_ester,
+    validate_lab_interference,
     validate_marker,
     validate_pk,
     validate_term,
@@ -216,6 +222,54 @@ PHARMACOLOGY_SCHEMA: dict[str, Any] = {
     "required": ["pharmacokinetics", "monitoring"],
 }
 
+LAB_INTERFERENCE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "lab_interferences": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "marker": {"type": "string"},
+                    "direction": {"type": "string", "enum": list(LAB_DIRECTIONS)},
+                    "assay": {"type": "string"},
+                    **_PROVENANCE,
+                },
+                "required": ["marker", "evidence_ids", "supporting_spans"],
+            },
+        }
+    },
+    "required": ["lab_interferences"],
+}
+
+
+def risk_domain_schema(concerns: Sequence[str]) -> dict[str, Any]:
+    """One domain's response grammar, with its own concern list as the enum.
+
+    Built per domain rather than shared, because the vocabulary is what makes the
+    answer checkable: a model asked for "cardiovascular concerns" from a list of
+    eight can answer with one of them or with nothing, and both are useful. Given
+    a free string it answers with a sentence, and a sentence has no id.
+    """
+    return {
+        "type": "object",
+        "properties": {
+            "concerns": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "concern": {"type": "string", "enum": list(concerns)},
+                        **_PROVENANCE,
+                    },
+                    "required": ["concern", "evidence_ids", "supporting_spans"],
+                },
+            }
+        },
+        "required": ["concerns"],
+    }
+
+
 METADATA_SYSTEM = (
     "You extract structured metadata from retrieved source passages about drugs, "
     "hormones, and performance-enhancing substances. You report what the passages "
@@ -347,8 +401,12 @@ worse than a missing entry.
 
 ONLY HUMAN DOSES. Animal dosing is not a reported human dose and must never appear here. A passage \
 saying rats received 5 mg/kg/day is legitimate evidence about toxicology and it belongs in the \
-report elsewhere — it does not belong in this list, under any context value. If a passage does not \
-make clear that a human took the dose, leave it out.
+report elsewhere — it does not belong in this list, under any context value. Leave out any dose the \
+passage gives to an animal, and say so in the span you quote if the passage does.
+
+A passage does not have to use the word "human" for the dose to be one. A cycle template, a weekly \
+protocol, a tiered range for beginners and advanced users, or a recommendation to a listener is \
+about people. Extract those.
 
 `dose`: the amount as written. A range stays a range (`min` and `max`); a single figure is `value`.
 
@@ -417,16 +475,112 @@ fasting_glucose, hba1c, and similar. `relevance` is optional and may be high, mo
 
 Return JSON with keys: pharmacokinetics, monitoring."""
 
+LAB_INTERFERENCE_PROMPT = """From the passages below, extract the cases where {drug} changes what a \
+laboratory result MEANS.
+
+{common}
+
+This is a narrow field. It records only cases where the compound alters or interferes with the \
+*interpretation* of a measurement — the assay reads a value that is not the true one, or cannot be \
+trusted at all.
+
+Three things are NOT this, and all three are commoner than interference in these passages:
+
+- An actual change in the marker. "It raises hematocrit" is the compound doing something to the \
+blood, not the test misreading it. That is not an interference, however large the change is.
+- A recommendation to watch a marker. That is monitoring, and it belongs elsewhere.
+- General risk to an organ or a system. That belongs elsewhere too.
+
+Extract an entry ONLY when a passage says something about the measurement itself: that it \
+interferes with an assay, cross-reacts, reads falsely high or falsely low, gives a false positive \
+or a false negative, or cannot be interpreted while the compound is being used.
+
+`marker` is the laboratory value affected — hematocrit, psa, estradiol, testosterone, tsh, \
+creatinine, and so on. Use the marker's ordinary name.
+
+`direction` is which way the reading moves, and ONLY if the passage says: `falsely_high`, \
+`falsely_low`, `unreliable` when it says the result cannot be trusted without saying which way, or \
+`unknown_direction` when it says an interference exists and nothing more. Do not work the \
+direction out from what you know about the assay.
+
+`assay` is the name of the test the passage names, copied from it — "immunoassay", "LC-MS/MS", \
+"direct RIA". Omit it when the passage names none.
+
+If these passages describe no interference with a measurement, return an empty list. That is the \
+common answer and it is a correct one.
+
+Return JSON with key: lab_interferences."""
+
+RISK_DOMAIN_PROMPT = """From the passages below, extract what they report about the \
+{domain_label} effects of {drug}.
+
+{common}
+
+`concerns`: the specific {domain_label} concerns these passages attribute to {drug}. Use only \
+these ids:
+
+{concerns}
+
+Each concern must be something a passage states about {drug} itself. Two ways this goes wrong, and \
+both are common in passages that discuss several substances at once:
+
+- A concern belonging to a DIFFERENT drug the passage mentions. "Run it with an aromatase \
+inhibitor because that will wreck your lipids" is a sentence about the other drug.
+- A concern you know about this compound, or about the class it belongs to, that these passages do \
+not state. If the passages say nothing about {drug} in this area, return an empty list.
+
+An empty list is the expected answer for most compounds in most domains, and it is recorded as \
+"these passages did not say" — never as "this compound is safe here". Extracting a concern the \
+passages do not support is the one answer that cannot be corrected later.
+
+Return JSON with key: concerns."""
+
 PROMPTS: dict[str, str] = {
     "identity": IDENTITY_PROMPT,
     "dosing": DOSING_PROMPT,
     "pharmacology": PHARMACOLOGY_PROMPT,
+    "lab_interference": LAB_INTERFERENCE_PROMPT,
 }
 SCHEMAS: dict[str, dict[str, Any]] = {
     "identity": IDENTITY_SCHEMA,
     "dosing": DOSING_SCHEMA,
     "pharmacology": PHARMACOLOGY_SCHEMA,
+    "lab_interference": LAB_INTERFERENCE_SCHEMA,
 }
+
+# Objective ids for the per-domain risk passes. Prefixed rather than bare so a
+# domain called `dosing` could never collide with the objective of that name, and
+# so the extract loop can tell the two kinds of pass apart by their id alone.
+RISK_OBJECTIVE_PREFIX = "risk:"
+
+
+def risk_objectives(policy: MetadataPolicy) -> list[Objective]:
+    """One retrieval objective per configured risk domain, in contract order.
+
+    A domain is a retrieval and extraction operation of its own rather than
+    another field appended to a generic prompt. Systematic coverage is the point
+    of the feature, and a generic instruction cannot deliver it: what comes back
+    is whatever the passages in front of the model happened to mention. Each
+    domain is searched with queries named after the domain and asked about on its
+    own.
+    """
+    return [
+        Objective(
+            id=f"{RISK_OBJECTIVE_PREFIX}{spec.domain}",
+            description=spec.description,
+            queries=spec.queries,
+        )
+        for spec in policy.risk_domains.values()
+    ]
+
+
+def domain_of(objective_id: str) -> str:
+    """The domain a risk objective explores, or "" for any other objective."""
+    if not objective_id.startswith(RISK_OBJECTIVE_PREFIX):
+        return ""
+    domain = objective_id[len(RISK_OBJECTIVE_PREFIX) :]
+    return domain if domain in RISK_DOMAINS else ""
+
 
 # Every top-level key any pass may answer with. Used to tell "the envelope is
 # missing" from "the envelope is here and that field is empty".
@@ -565,6 +719,21 @@ class MetadataExtractor:
         return bool(self.config.get("metadata.enabled", True)) and self.retriever is not None
 
     @property
+    def seed(self) -> int | None:
+        """Sampling seed for every pass, beside the writer's and the organizer's.
+
+        The last stage that varied between runs of an identical configuration,
+        and it varies by more than the other two did. Measured on one compound
+        over two runs an hour apart, same corpus, same queries, same evidence:
+        nine grounded doses and three routes on one, three doses and no routes on
+        the other. Nothing was wrong in either -- every entry in both was
+        grounded -- but a stage whose output moves that far cannot be compared
+        against itself, and a report is not reproducible while it does.
+        """
+        value = self.config.get("generation.metadata_seed")
+        return None if value is None else int(value)
+
+    @property
     def policy(self) -> MetadataPolicy:
         """Spelling and vocabulary policy, read once per run."""
         if self._policy is None:
@@ -619,7 +788,48 @@ class MetadataExtractor:
             if not names_compound(name, compound_terms, ester_ids)
         ]
 
+    def substance_vocabulary(
+        self, compound_terms: Sequence[str], evidence: Sequence[Evidence]
+    ) -> list[str]:
+        """Every substance name the locality check may refuse a span for.
+
+        The compound catalog, plus the entity labels on whatever atomic facts
+        this stage retrieved. The catalog is the authority and the entities are
+        the supplement: they name the research chemicals, the brands spelled
+        another way and the ordinary drugs the catalog has no record of, which is
+        the gap the clause-level check could not see.
+        """
+        names = self.foreign_names(compound_terms)
+        if not self.config.get("metadata.locality.use_fact_entities", True):
+            return names
+        known = {name.casefold() for name in names}
+        extra = substance_entities(
+            evidence,
+            policy=self.policy,
+            compound_terms=compound_terms,
+            catalog_names=names,
+            min_sources=int(
+                self.config.get("metadata.locality.min_sources_for_entity", 2)
+            ),
+        )
+        names.extend(name for name in extra if name.casefold() not in known)
+        return sorted(set(names), key=len, reverse=True)
+
     # -- retrieval ---------------------------------------------------------
+    @property
+    def objectives(self) -> list[Objective]:
+        """Everything this stage searches for, in the order it searches.
+
+        The configured objectives first, then one per risk domain. The domains
+        are objectives like any other -- same retriever, same limit, same union,
+        same labels -- because the alternative is a second retrieval path that
+        would have to be kept honest separately.
+        """
+        objectives = list(self.policy.objectives)
+        if self.config.get("metadata.risk_domains.enabled", True):
+            objectives.extend(risk_objectives(self.policy))
+        return objectives
+
     def retrieve(
         self, *, drug: str, aliases: Sequence[str]
     ) -> tuple[list[Evidence], list[tuple[Objective, list[str], RetrievalRun]]]:
@@ -628,7 +838,7 @@ class MetadataExtractor:
         evidence_limit = int(self.config.get("metadata.evidence_limit", 180))
 
         passes: list[tuple[Objective, list[str], RetrievalRun]] = []
-        for objective in self.policy.objectives:
+        for objective in self.objectives:
             queries = expand_queries(objective, drug, aliases, query_limit)
             if not queries:
                 continue
@@ -662,6 +872,39 @@ class MetadataExtractor:
             system=METADATA_SYSTEM,
             temperature=float(self.config.get("generation.metadata_temperature", 0.1)),
             num_predict=int(self.config.get("generation.metadata_num_predict", 3000)),
+            seed=self.seed,
+            default={},
+        )
+
+    def _call_domain(
+        self, spec: RiskDomainPolicy, drug: str, evidence: Sequence[Evidence]
+    ) -> dict[str, Any]:
+        """One structured call about one risk domain."""
+        concerns = list(spec.concerns)
+        prompt = RISK_DOMAIN_PROMPT.format(
+            drug=drug,
+            domain_label=spec.domain.replace("_", " "),
+            concerns="\n".join(f"- {concern}" for concern in concerns),
+            common=COMMON_RULES.format(
+                drug=drug,
+                evidence=format_evidence(
+                    evidence,
+                    excerpt_chars=int(self.config.get("generation.evidence_excerpt_chars", 900)),
+                    context_chars=int(self.config.get("metadata.hydration.context_chars", 250)),
+                    context_budget=int(
+                        self.config.get("metadata.hydration.context_budget", 12000)
+                    ),
+                ),
+            ),
+        )
+        return self.llm.structured(
+            self.model,
+            prompt,
+            risk_domain_schema(concerns),
+            system=METADATA_SYSTEM,
+            temperature=float(self.config.get("generation.metadata_temperature", 0.1)),
+            num_predict=int(self.config.get("generation.metadata_num_predict", 3000)),
+            seed=self.seed,
             default={},
         )
 
@@ -687,11 +930,30 @@ class MetadataExtractor:
         by_label = {item.label: item for item in evidence}
         pass_limit = int(self.config.get("metadata.pass_evidence_limit", 45))
         parent_terms = [*alias_list, drug.lower()]
-        foreign = self.foreign_names(alias_list)
+        foreign = self.substance_vocabulary(alias_list, evidence)
         source_count = _source_counter(evidence)
         raw_outputs: dict[str, Any] = {}
 
         for objective, queries, run in passes:
+            domain = domain_of(objective.id)
+            if domain:
+                # A domain pass answers for itself and records that it ran,
+                # whatever it found. "Searched and empty" and "never explored"
+                # are different statements and the field's whole invariant is
+                # the difference between them.
+                window = evidence_for(run, evidence, pass_limit)
+                result = self._call_domain(self.policy.risk_domains[domain], drug, window)
+                raw_outputs[objective.id] = result
+                self._read_risk_domain(
+                    domain,
+                    result,
+                    by_label,
+                    metadata,
+                    retrieved=len(run.evidence),
+                    compound_terms=alias_list,
+                    foreign_names=foreign,
+                )
+                continue
             if objective.id not in PROMPTS:
                 continue
             window = evidence_for(run, evidence, pass_limit)
@@ -717,6 +979,8 @@ class MetadataExtractor:
                 )
             elif objective.id == "pharmacology":
                 self._read_pharmacology(result, by_label, metadata)
+            elif objective.id == "lab_interference":
+                self._read_lab_interferences(result, by_label, metadata)
 
         metadata.objectives = [
             {
@@ -728,7 +992,7 @@ class MetadataExtractor:
             }
             for objective, queries, run in passes
         ]
-        self._write_debug(drug, metadata, passes, raw_outputs)
+        self._write_debug(drug, metadata, passes, raw_outputs, foreign)
         return metadata
 
     # -- per-pass readers --------------------------------------------------
@@ -870,12 +1134,77 @@ class MetadataExtractor:
 
         markers = []
         for raw in entries(result, "monitoring"):
-            marker, rejection = validate_marker(raw, by_label, policy=self.policy)
+            found, rejection = validate_marker(raw, by_label, policy=self.policy)
             if rejection is not None:
                 metadata.rejected.append(rejection)
-            if marker is not None:
-                markers.append(marker)
+            markers.extend(found or [])
         metadata.monitoring = merge_entries(markers)
+
+    def _read_risk_domain(
+        self,
+        domain: str,
+        result: Mapping[str, Any],
+        by_label: Mapping[str, Evidence],
+        metadata: StructuredMetadata,
+        *,
+        retrieved: int,
+        compound_terms: Sequence[str] = (),
+        foreign_names: Sequence[str] = (),
+    ) -> None:
+        """Ground one domain's concerns, and record that the domain was searched.
+
+        The concerns go through ``validate_term`` beside routes and forms: in the
+        vocabulary, in the cited evidence, and not attributed by the span to some
+        other compound. The locality bar is the loose one rather than the strict
+        one `drug_classes` uses, for the same reason a route gets the loose bar --
+        a passage about this compound saying "blood pressure went through the
+        roof" is about this compound, and demanding the name in the span would
+        throw away most of what the corpus actually writes.
+        """
+        spec = self.policy.risk_domains[domain]
+        accepted: list[Term] = []
+        for raw in entries(result, "concerns"):
+            terms, rejection = validate_term(
+                raw,
+                by_label,
+                field=f"risk_domains.{domain}",
+                vocabulary=spec.concerns,
+                compound_terms=compound_terms,
+                foreign_names=foreign_names,
+                ester_ids=self.policy.ester_vocabulary,
+                noun="concern",
+            )
+            if rejection is not None:
+                metadata.rejected.append(rejection)
+            accepted.extend(terms or [])
+        concerns = merge_entries(accepted)
+        if concerns:
+            metadata.risk_domains.append(RiskDomain(domain=domain, concerns=concerns))
+        metadata.domain_coverage.append(
+            {
+                "domain": domain,
+                "searched": True,
+                "queries": len(spec.queries),
+                "retrieved": retrieved,
+                "evidence_found": len(concerns),
+                "emitted": bool(concerns),
+            }
+        )
+
+    def _read_lab_interferences(
+        self,
+        result: Mapping[str, Any],
+        by_label: Mapping[str, Evidence],
+        metadata: StructuredMetadata,
+    ) -> None:
+        entries_found = []
+        for raw in entries(result, "lab_interferences"):
+            item, rejection = validate_lab_interference(raw, by_label, policy=self.policy)
+            if rejection is not None:
+                metadata.rejected.append(rejection)
+            if item is not None:
+                entries_found.append(item)
+        metadata.lab_interferences = merge_entries(entries_found)
 
     # -- artifacts ---------------------------------------------------------
     def _write_debug(
@@ -884,6 +1213,7 @@ class MetadataExtractor:
         metadata: StructuredMetadata,
         passes: Sequence[tuple[Objective, list[str], RetrievalRun]],
         raw_outputs: Mapping[str, Any],
+        foreign_names: Sequence[str] = (),
     ) -> None:
         """Enough to tell four different failures apart.
 
@@ -909,6 +1239,22 @@ class MetadataExtractor:
         write(drug, DEBUG_SECTION, "metadata_raw", dict(raw_outputs))
         write(drug, DEBUG_SECTION, "metadata_grounded", metadata.fields())
         write(drug, DEBUG_SECTION, "metadata_rejected", {"rejected": metadata.rejected})
+        # The searched-and-empty record, in its own artifact because it answers a
+        # question the other five cannot: was this domain explored at all? A
+        # frontmatter with no `renal` entry and a coverage record saying renal was
+        # searched over 41 passages and grounded nothing is a report that looked;
+        # without this artifact the two are the same empty list.
+        write(
+            drug,
+            DEBUG_SECTION,
+            "risk_domain_coverage",
+            {"domains": metadata.domain_coverage},
+        )
+        # What "a different compound" meant on this run. The catalog half is
+        # stable and reviewable; the fact-entity half grows with extraction, and
+        # a refusal that reads oddly is answered by looking at this list rather
+        # than by guessing at what was in it.
+        write(drug, DEBUG_SECTION, "substance_vocabulary", {"names": list(foreign_names)})
 
 
 def _items(value: Any) -> list[Mapping[str, Any]]:

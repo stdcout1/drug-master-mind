@@ -272,6 +272,18 @@ class ContentOrganizer:
         self.config = config
         self.model = str(config.get("generation.organizer_model"))
 
+    @property
+    def seed(self) -> int | None:
+        """The organizer's sampling seed, beside the writer's.
+
+        The plan is an output like any other: identical evidence and identical
+        configuration should name the same details twice. Without this the stage
+        promoted a given grounded detail on one run and not the next, which makes
+        an organizer change impossible to tell from the stage varying on its own.
+        """
+        value = self.config.get("generation.organizer_seed")
+        return None if value is None else int(value)
+
     def organize(
         self,
         *,
@@ -325,6 +337,7 @@ class ContentOrganizer:
             system=ORGANIZER_SYSTEM,
             temperature=float(self.config.get("generation.organizer_temperature", 0.2)),
             num_predict=int(self.config.get("generation.organizer_num_predict", 2000)),
+            seed=self.seed,
             default={"subsections": []},
         )
 

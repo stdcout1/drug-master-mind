@@ -72,11 +72,16 @@
   testing. `rag_pipeline.py replay <drug> <section>` re-runs organizing,
   writing, and the planned-detail check over a saved `final_evidence.json` with
   no retrieval and no embedding, which is the only way to tell an organizer
-  change from retrieval drift. The writer runs at `generation.writer_temperature:
-  0` with an optional `writer_seed`; the organizer still runs at 0.2, so a plan
-  varies between runs even when the evidence does not. Check
-  `final_evidence.json`, `outline.json`, and `claim_coverage.json`, not the
-  paragraph.
+  change from retrieval drift. All three generative stages have a seed —
+  `writer_seed`, `organizer_seed`, `metadata_seed` — and all three default to
+  null. The metadata stage needed one most: two unseeded runs an hour apart over
+  the same corpus produced nine grounded doses and three, with every entry in
+  both grounded. Set the organizer seed before comparing
+  two plans: unseeded, which grounded details get promoted varies between runs
+  even when the evidence does not, and an organizer change is then
+  indistinguishable from the stage varying on its own. A seed makes a plan
+  repeatable; it does not make it right. Check `final_evidence.json`,
+  `outline.json`, and `claim_coverage.json`, not the paragraph.
 - A retrieval pass keeps a candidate pool wider than its final set, and
   `merge_runs` unions the pools. Truncating to the final size before merging
   makes the coverage loop decorative: its follow-up queries carry no accumulated
@@ -159,11 +164,22 @@
   encode what a performance-focused reader wants to know; an extractor that
   never receives the document cannot answer from it. Keep that a missing wire
   rather than a sentence in a prompt.
-- The eight `DOSE_CONTEXTS` and the PK parameter names are constants in
-  `dmm/generation/metadata.py`, not configuration. A consumer switches on them.
-  There is no veterinary or animal context and there must not be one: animal
-  literature stays legitimate evidence for mechanism and toxicology, and animal
-  dosing has no representation to leak into.
+- The eight `DOSE_CONTEXTS`, the PK parameter names, the sixteen `RISK_DOMAINS`
+  and the four `LAB_DIRECTIONS` are constants in `dmm/generation/metadata.py`,
+  not configuration. A consumer switches on them. There is no veterinary or
+  animal context and there must not be one: animal literature stays legitimate
+  evidence for mechanism and toxicology, and animal dosing has no representation
+  to leak into.
+- Nothing is declared in `METADATA_FIELDS` without an extractor behind it.
+  `UNPOPULATED_FIELDS` is empty and should stay that way: schema 4 carried four
+  permanently empty arrays, two of which were removed in 5 rather than
+  implemented, because a placeholder promises a consumer a value nothing is going
+  to supply. If a field must be declared ahead of its extractor, name it in
+  `UNPOPULATED_FIELDS` so `frontmatter()` and `FORMAT.md` both see it.
+- Removing a frontmatter key bumps `REPORT_SCHEMA_VERSION`; renaming or
+  repurposing one is not allowed at any version. `dmm/report_frontmatter.py`
+  reads every version in circulation and carries unrecognised keys through, which
+  is what lets a v4 report on disk keep two keys v5 does not have.
 - A reported dose is checked against the span the model quoted, not the whole
   passage, and four guards live there. Each was added after a real run
   published something nobody said: numbers must be in the span (`50 milligrams
@@ -171,9 +187,10 @@
   the unit than the entry uses is ambiguous and refused (`50 mg three times per
   week … 25 milligrams per week` became `75 mg/week`); the figure must be
   written against the unit, or body weights read as doses (`270 or 300 pounds`
-  became `270-350 mg`); and a per-body-weight span may not be recorded as an
-  absolute amount (`one milligram per one pound` became `1 mg/week`, wrong by a
-  factor of the reader's weight); and an amount the span attributes to a named
+  became `270-350 mg`); a per-body-weight span is read as the rule it states or
+  refused, never recorded as an absolute amount (`one milligram per one pound`
+  became `1 mg/week`, wrong by a factor of the reader's weight); and an amount
+  the span attributes to a named
   substance must be attributed to this compound (a passage about
   trenbolone-induced insomnia mentioned "100 to 200 milligrams of 5-HT", which
   became a trenbolone dose of 700-1400 mg/week). Retrieval returns passages
@@ -185,11 +202,169 @@
 - Prompt text competes for attention; a required schema field does not. When a
   field matters, require it in the grammar. A run once returned twelve correct
   dose entries with no `unit` on any of them, and every one was refused.
+- A required field does not stop the model choosing its own format for the value.
+  A live run wrote the schedule into the unit -- `{"unit": "mg/week"}` with no
+  `frequency` on 14 of 17 entries -- and `reported_dosing` came out empty. When a
+  refusal reason fires on every entry of a field, suspect the format before the
+  extraction: these entries were right. `split_unit_schedule` separates the two,
+  and the schedule it implies is grounded like any other. `mg/kg` is never split;
+  it is not an amount with a schedule.
+- A figure read out of a span rather than supplied by the model has to come from
+  a span that names the parameter, and it has to be read with the unit written
+  beside it. Both were added after a live run published `half_life: 140 day` from
+  a span about a 140 mg implant and `half_life: 72 day` from "detectable over 72
+  hours". The evidence containing the word "half-life" somewhere is not the same
+  as this quotation being about one.
+- A quotation is contiguous, ordered source text, and `span_in` enforces all
+  three. Literal containment first; the fallback exists for Whisper's phonetic
+  renderings and requires the span's numbers to survive, 85% of its words to be
+  present, and 80% of them to be present *in order inside one window*. The
+  ordering half was added after a live equipoise run published, as a verbatim
+  quotation, "Boldanone-deculinate (Equipoise) is post-injection pain free"
+  against a source saying post-injection pain *occurs*. Seven of eight tokens
+  matched, so a bag-of-words fallback scored 88%. Reordering is exactly what a
+  bag cannot see and exactly what separates a fabricated quotation from a
+  mis-heard one.
+- A span stitched across an ellipsis is two quotations, not one. Split it and
+  verify each fragment: the rest of this module reads amounts and schedules out
+  of a span *because* a span is contiguous, and a stitched one can pair a figure
+  from one sentence with a frequency from another.
+- A term's own quoted span has to contain the term. The evidence mentioning
+  `fluid retention` somewhere is not the same as this quotation supporting a
+  `fluid_balance` concern, and the dossier shows a reviewer the span as the
+  evidence for the item. Each accepted term keeps only the spans that write it.
+- **An atomic fact is evidence, so nothing downstream can check it.** Every
+  grounding gate treats a fact's text as source text -- spans match against it,
+  numbers are read out of it, locality is judged on it -- which means a fact that
+  contradicts its own parent chunk is unfalsifiable inside this pipeline. One is
+  confirmed in the store: the extractor wrote both "Boldanone-deculinate
+  (Equipoise) is post-injection pain free" and "Post-injection pain in
+  boldanone-deculinate (Equipoise) occurs unless the injection is made into
+  virgin muscle" from a single chunk, and the first reached a published report.
+  Fixing it means changing the extraction prompt, which means bumping
+  `facts.prompt_version` and re-extracting; do not do that casually.
+  `work/fact_contradictions.py` measures the shape.
+- Resolve a proposed vocabulary value through its spelling table, never by key
+  lookup. The model is told to read the passage, so it answers with the passage's
+  words: `monitoring` lost `c-reactive protein`, `red blood cell count` and
+  `AST/ALT/GGT` to a bare `in policy.markers` check while routes and forms had
+  resolved through `resolve_terms` since the first run.
+- **A dose is human unless something says otherwise.** There is no longer a gate
+  requiring positive evidence of a human, and it must not be restored without
+  new measurement: it was refusing this corpus's most characteristic dosing
+  material -- a cycle template reading "Weeks 1-16: Equipoise, 200-250 mg, E3.5D"
+  names no human, and nobody writes one for a horse. Measured across three
+  compounds, two of them veterinary drugs, it refused all 12 of equipoise's
+  doses, 3 of 16 on trenbolone and 6 of 17 on boldenone, and every one of the
+  nine distinct entries it cost was a human performance dose. Not one was
+  veterinary. Silence about the species is not evidence of a horse.
+- The animal check carries that alone, and it is graded by proximity: animal
+  wording in the quoted span always refuses; animal wording anywhere in the cited
+  evidence refuses a per-body-weight dose, because `mg/kg` is how nearly every
+  animal dose is written; and it refuses an absolute dose too, but only when
+  nothing in that evidence indicates a human. That last condition is load-bearing
+  -- "animal" appears in a chunk that also says "I would recommend everybody to
+  start a little bit lower at maybe 250 to 300 milligrams per week", and refusing
+  that for a passing mention is the false rejection this feature spends real
+  information on. Do not flatten it into a single scope; that variant was
+  measured and it costs plainly human doses.
+- `human_terms` can no longer refuse anything, only rescue a dose from the
+  widened animal scope. That is what makes it safe to be generous with it, which
+  is why second-person address ("you", "your", "everybody") is in it: a
+  transcript talking to a listener is talking to a person, and a paper about rats
+  is addressed to nobody.
+- A schedule is read from the entry's `frequency` field, then from a unit that
+  carries one (`mg/week`), then from the quoted span. All three are grounded
+  against the evidence wording afterwards, so none of them asserts a schedule the
+  source did not write. Ten equipoise doses published with no weekly figure while
+  "/ week" sat in the quotation.
+- **A number is read as the number it names, not as its parts.** Number words
+  were substituted one at a time, so "two hundred micrograms" became "2 100
+  micrograms" and "twenty five milligrams" became "20 5 milligrams" -- and since
+  every amount check looks for a figure written directly against the unit, those
+  spans went on to *ground claims of 100 mcg and 5 mg*. Digit grouping did the
+  same thing: "1,200 mg" read as "1 200 mg" and grounded 200, and "a 1,000 mg
+  dose" grounded 0. These are false groundings, not missed ones -- the verifier
+  confirming a dose the source never stated, always low. `_numeral_runs`
+  composes spoken numerals and `_THOUSANDS` keeps grouped digits whole.
+- That composition is deliberately conservative, because two numbers next to
+  each other are usually two numbers. Only tens-then-unit ("twenty five") and
+  anything a scale word multiplies or continues ("two hundred", "one hundred and
+  twenty", "a thousand") join up. A spoken range is written as two bare numerals
+  with nothing between them, so "twenty thirty" must never become fifty.
+- A unit may follow its number directly. `term_in` rejected a preceding digit,
+  so `20mg` failed the unit check -- on the spelling this corpus uses *most*,
+  3,304 glued against 2,222 spaced. The right-hand boundary is untouched, which
+  is what still keeps `mg` out of `mgcl`, and a digit-initial needle is
+  untouched, which keeps `20` out of `120`.
+- Quantities are one shape or the other, never both. `read_quantity` folded
+  `{"value": 75, "min": 75, "max": 350}` down to the range but not
+  `{"value": 40, "max": 60}`, which published both keys at once -- against
+  FORMAT.md, and leaving a consumer reading `value` seeing 40 where the source
+  said 40 to 60. `{"value": 120, "max": 80}` published a value above its own
+  maximum. Four of twenty-five reports carried the malformed shape.
+- The dosing shorthand is read as a schedule: ED, EOD, E2D through E7D, E3.5D.
+  Only EOD was understood, and the corpus writes the others 490 times. E3.5D
+  becomes `{count: 2, period: week}` because it is exactly twice weekly and
+  `Frequency.every` holds whole days -- an interval that cannot be represented
+  exactly is left unread rather than rounded, since rounding E3.5D to "every 3
+  days" would publish a weekly figure 14% high while looking just as grounded.
+  `ED` is only read against a quantity, because it is also erectile dysfunction:
+  of 417 in the corpus 238 sit against a number, 9 mean the condition, and none
+  does both.
+- `animal_terms` is matched as a bag of words against dose evidence, so every
+  member has to earn its place against this corpus's *other* senses of the word.
+  Six did not and were removed: `calves` and `calf` are a muscle group (324
+  occurrences, 261 the muscle, 3 cattle, and across 63 dose-bearing windows not
+  one dosed animal); `dog` is Dante Trudel's "dog crap" training method and "hot
+  dog"; `pig`, `porcine` and `bovine` name a *source tissue* -- cerebrolysin is
+  made from pig brains and collagen from bovine skin -- so they refused doses of
+  the very drugs those tissues become. `dogs`, `pigs`, `cattle`, `cow`, `cows`,
+  `steer` and `heifer` still cover a dosed animal, and `horses` and `horse` still
+  carry the equipoise veterinary prescription this gate exists for.
+- A monitoring marker does not have to be a blood test. `body_temperature` is in
+  the vocabulary because the corpus instructs it outright -- "prior to the start
+  of administering clenbuterol the user should monitor his or her body
+  temperature to obtain a normal reading" -- and on a thermogenic that is the
+  primary monitoring instruction. It was being refused as an unknown marker.
+  `liver_enzymes` is *not* a marker and its refusal is correct: it is a hepatic
+  concern id, and ALT, AST, ALP and GGT are the markers.
+- Two harnesses replay a finished run without paying for it again, and both
+  belong in front of any change to a check. `work/reground_doses.py` re-runs the
+  grounding pass over a run's stored `metadata_raw.json` and
+  `final_evidence.json`, so a check can be measured against real proposals in a
+  second rather than a 25-minute rerun; `work/animal_terms_audit.py` reports what
+  each animal term costs and catches over the same material.
+- `work/audit_report.py` re-checks a published report from the outside and
+  deliberately re-implements rather than imports, so that a finding means either
+  the pipeline is wrong or the checker is. That earned its keep twice over: it
+  independently reproduced the pipeline's own word-at-a-time numeral bug, and
+  separately tokenised "2.5" into 2 and 5 — so a real anavar dose was
+  unreadable to it. Keep it independent, and when a check here changes, ask
+  whether the same mistake is sitting in there too.
+- A known and accepted loss: a name three edits from the compound's own is
+  treated as a foreign substance, so "I reduced to 80 micrograms of Climbutrol"
+  is refused even though Climbutrol is plainly clenbuterol mis-heard. The
+  recovery budget is one edit and the exclusion budget two, and widening either
+  to catch this would start admitting real neighbouring drugs -- albuterol sits
+  close to clenbuterol in exactly this metric. The refusal is recorded, so the
+  loss is visible rather than silent.
 - Per-body-weight doses are represented, with `basis: body_weight`, and pounds
   are never converted to kilograms. Removing the old unit ban removed one of the
   three refusals keeping animal dosing out, so for a per-weight dose an animal
   term anywhere in the cited evidence disqualifies it, not only one in the span.
-  Do not relax that without restoring a third gate.
+  Do not relax that without restoring a third gate. Note that this gate widens
+  by itself when a rule is recovered: an entry that becomes per-body-weight
+  answers to the wider scope, which is what keeps veterinary dosing out of the
+  recovery path.
+- When a source states a per-body-weight rule and then works it out — "1 mg/lb,
+  therefore a 225 lb person would use 225 mg" — the rule is the claim and the
+  worked numbers illustrate it for one body. `body_weight_rule` reads the rule
+  out of the span deterministically and `rule_explains` requires it to account
+  for the amount that was recorded, either as the same number with its basis
+  dropped or multiplied by a body weight the span itself states. Never derive a
+  rule the source did not write: dividing a stated dose by a body weight the
+  passage happens to mention produces a per-weight figure nobody claimed.
 - Routes and forms answer the same locality question a dose does, by a different
   route. A dose says what it is *of*, so `attributed_substance` reads that; a
   route or a form is a noun phrase ("injectable testosterone", "testosterone
@@ -202,6 +377,53 @@
   by any of them. A missing catalog turns the check off rather than on, which is
   the opposite of how `load_policy` fails and is deliberate: this list only ever
   removes items, so an empty one must refuse nothing.
+- The catalog does not record research chemicals, brands it spells differently,
+  or ordinary drugs from outside this domain, so the entity labels on retrieved
+  atomic facts are read as a second substance vocabulary for the same check.
+  Precision is what matters there, because a name in that list can only ever
+  refuse something: an entity has to look like a name rather than a phrase, must
+  not be a word one of the existing vocabularies already accounts for, and must
+  have been used by two distinct sources. Grow the stoplist in
+  `non_substance_entities:` rather than loosening any of those.
+- A word one letter from the report compound's own name is recovered — the
+  measured case is a transcript writing `Trembolone` — and nothing else is. The
+  asymmetry is the whole safety argument: the compound the report is for is
+  already known, so a near-spelling of the *target* is worth recovering while a
+  near-spelling of anything else is a different drug. A word the catalog records
+  is never a variant. Do not generalise this into fuzzy matching between
+  compounds. The budget is measured: among the 459 catalog words of eight
+  characters or more, 7 pairs sit one edit apart and 39 sit two apart, and every
+  one of those pairs is two different drugs.
+- Recovery and exclusion do not get the same edit budget, and the reason is the
+  failure direction. Recovering wrongly attributes another drug's claim to this
+  compound; declining to enrol a word as foreign only costs a locality check that
+  does not run, which is where this check already fails. `RECOVERY_EDITS` is 1
+  and `EXCLUSION_EDITS` is 2.
+- Never let the report compound's own mis-spellings into the foreign-substance
+  vocabulary. A live run enrolled `Trembolone`, `Tremblone` and `tremolone` from
+  fact entities and then refused trenbolone's own doses with them — the
+  transcription-variant failure arriving through the other door.
+- `risk_domains` explores every defined domain for every compound, one domain at
+  a time, with queries named after the domain and one extraction call each. A
+  generic "list the risks of this compound" returns whatever the retrieved
+  passages happened to mention, which is not coverage and cannot be presented as
+  any. Only positively supported domains are emitted, so the search itself is
+  recorded in `StructuredMetadata.domain_coverage` and in
+  `risk_domain_coverage.json` — without that record the field's invariant is
+  unverifiable and an absent domain is indistinguishable from an unexplored one.
+  An absent domain means the corpus did not support one, never that the compound
+  has no risk there.
+- A risk domain is a body system and a concern is the thing within it; neither is
+  a marker. LDL, HbA1c, hematocrit and ALT are markers and belong under
+  `monitoring`, which is why `lipids` and `glucose_metabolism` are marker
+  categories and not domains. Keep the three vocabularies disjoint;
+  `tests/test_format_doc.py` fails if an id appears in two of them.
+- `lab_interferences` is about the measurement, never about the marker. An entry
+  requires interference wording in the cited evidence — "cross-reacts", "false
+  positive", "assay" — because "it raises hematocrit" is the compound doing
+  something to the blood and belongs to `risk_domains` and `monitoring`. The
+  direction falls back to `unknown_direction` rather than being inferred from the
+  mechanism, and an assay name is held to the same standard as a supporting span.
 - A drug class is a definition, so its span must name the compound. `routes`
   and `forms` fail open when a span names no other compound, which is right for
   them: "inject every other day" in a passage about this compound means this

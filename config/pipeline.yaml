@@ -144,6 +144,18 @@ generation:
   planner_temperature: 0.3
   coverage_temperature: 0.3
   organizer_temperature: 0.2
+  # The organizer plans at a low but non-zero temperature, so *which* grounded
+  # details it promotes varied run to run: across three replays of a full
+  # trenbolone report the active-life figure was promoted every time and the
+  # hexahydrobenzocarbonate half-life once. Every detail that was promoted
+  # survived into the prose, so the remaining variance is in the plan rather
+  # than in the writing -- and a plan that varies cannot be compared against
+  # itself. An integer here makes identical evidence and identical
+  # configuration produce the same outline; null lets Ollama choose.
+  #
+  # This is reproducibility, not better planning. A seed makes a plan
+  # repeatable; it does not make it right.
+  organizer_seed: null
   # The writer is the only stage whose output varies between runs of an
   # identical configuration, so it runs at zero: a figure that fails to reach
   # the prose should fail the same way twice and be attributable. This is
@@ -224,6 +236,15 @@ generation:
   # and every field is checked against those passages afterwards.
   metadata_model: qwen3.5:9b
   metadata_temperature: 0.1
+  # Beside `writer_seed` and `organizer_seed`. Temperature alone does not make
+  # this stage repeatable: measured on trenbolone across two runs of an identical
+  # configuration over the same corpus, one produced nine grounded doses and
+  # three routes and the other three doses and none. Every entry in both was
+  # grounded -- this is which of the evidence the pass chose to transcribe, not a
+  # correctness difference -- but a field that moves that far between runs cannot
+  # be compared against itself, and a bulk run cannot be resumed into a
+  # consistent corpus of reports. Set an integer to pin it.
+  metadata_seed: null
   # The dosing pass produces the biggest response of the three -- a dozen entries
   # each carrying an amount, a frequency, nuance lines and quoted spans. A
   # truncated structured response is worse than a failed one, so watch
@@ -238,8 +259,11 @@ metadata:
   # markers, each grounded in the corpus the same way a promoted claim is.
   #
   # On by default. The intended end state is one `report` command producing one
-  # coherent draft, not a second manual step to obtain frontmatter. It costs
-  # three model calls per compound against roughly forty-five for the sections.
+  # coherent draft, not a second manual step to obtain frontmatter. It costs four
+  # model calls per compound, plus one per risk domain below, against roughly
+  # forty-five for the sections -- so with all sixteen domains it is twenty,
+  # which is no longer a rounding error against a bulk run and is why
+  # `risk_domains.enabled` exists.
   enabled: true
   # Retrieval queries and corpus spelling policy. An editorial list about how
   # this corpus writes things, kept beside wiki_sources.yaml rather than here.
@@ -250,15 +274,36 @@ metadata:
   # be recovered by any later stage. Missing one legitimate ester or dose is the
   # expensive failure here; reading a few irrelevant passages is not.
   retrieval_limit: 60
-  # The union across the three objectives, labelled E1..En exactly once so an
+  # The union across every objective, labelled E1..En exactly once so an
   # `evidence_refs: [E12]` in the frontmatter names one passage in the dossier.
   # A safety cap rather than a cost control -- prompt size is bounded by
   # pass_evidence_limit below, and an item outside the union is an item no pass
   # can cite and no reviewer can resolve.
-  evidence_limit: 180
+  #
+  # Sized from the objective count rather than by taste. Four configured
+  # objectives and sixteen risk domains each select up to `retrieval_limit`, and
+  # the union is filled round-robin, so a cap of 180 across twenty objectives
+  # would leave each of them nine passages to cite out of the sixty it retrieved.
+  #
+  # It is also what the dossier's `structured_metadata.evidence` carries, so this
+  # number is the one to look at if dossier size becomes a problem -- lowering it
+  # costs citation reach for the later objectives, which is the trade to make
+  # deliberately rather than by accident.
+  evidence_limit: 900
   # What one pass is shown: its own objective's results, in its own ranked
   # order, carrying the shared labels.
   pass_evidence_limit: 45
+  risk_domains:
+    # Systematic risk-domain coverage: one retrieval and one structured call per
+    # domain, per compound, with queries named after the domain. That is what
+    # makes the field's invariant true -- every defined domain was explicitly
+    # searched -- and it is also its cost: sixteen more retrievals and sixteen
+    # more model calls than a run without it, which is a real addition to what a
+    # bulk regeneration pays 138 times.
+    #
+    # Off renders `risk_domains: []`, which reads the way every empty array here
+    # reads: this document records none.
+    enabled: true
   # Queries one objective issues. The expansion spends this budget on the bare
   # names first, then every template for the compound itself, then the aliases --
   # so this number decides how much alias breadth there is, never whether the
@@ -272,6 +317,23 @@ metadata:
   hydration:
     context_chars: 250
     context_budget: 12000
+  locality:
+    # A route or a form is refused when the clause carrying it names a different
+    # compound and not this one. The vocabulary behind "a different compound" is
+    # `catalog/compounds.json` -- 434 records this repository already builds --
+    # and what it does not contain is a research chemical, a brand spelled
+    # differently, or an ordinary drug outside the PED domain.
+    #
+    # Atomic fact payloads carry entity labels which name exactly those, so they
+    # are read as a second vocabulary for the same clause-level check. Coverage
+    # improves as fact extraction covers more of the corpus; the vocabulary a run
+    # actually used is written to debug/<drug>/metadata/substance_vocabulary.json
+    # so it can be reviewed rather than guessed at.
+    use_fact_entities: true
+    # Distinct sources that must label a fact with an entity before it counts as
+    # a substance name. The ester promotion rule, applied to the same problem:
+    # one transcript cannot tell a real name from a mis-hearing.
+    min_sources_for_entity: 2
   esters:
     # An ester name outside the known vocabulary is promoted only once this many
     # distinct sources write it. One source cannot tell a real ester this project

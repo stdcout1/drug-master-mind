@@ -5,21 +5,30 @@ the reports, and that consumer does not live here. This module is the reference
 implementation of the reading half: what the keys are, what a missing one means,
 and what a backend can rely on being present.
 
-Two schema versions are in circulation and both must work.
+Three schema versions are in circulation and all three must work.
 
 *Schema 3* is every report generated before structured metadata existed. It has
 ``schema_version``, ``name``, ``generic_name``, ``aliases`` and three empty
 placeholders. It carries no ``esters`` key at all.
 
-*Schema 4* adds the structured block. Every one of its arrays is always present,
-possibly empty.
+*Schema 4* adds the structured block, four of whose eleven keys were declared
+ahead of their extractors and are always ``[]``.
 
-``read`` normalises both into the same dictionary, so a consumer never branches
-on the version and never has to regenerate an old report before it can be read.
-A schema-3 document reads back with ``esters == []``, which is the same value a
-schema-4 metformin report has — and that is correct in both cases, because
-neither one carries ester metadata. What it never means is "this compound has no
-esters"; it means this document does not record any.
+*Schema 5* fills two of those four and removes the other two. Every key it
+carries has an extractor behind it.
+
+``read`` normalises all three into the same dictionary, so a consumer never
+branches on the version and never has to regenerate an old report before it can
+be read. A schema-3 document reads back with ``esters == []``, which is the same
+value a schema-5 metformin report has — and that is correct in both cases,
+because neither one carries ester metadata. What it never means is "this compound
+has no esters"; it means this document does not record any.
+
+The two removed keys are why ``normalize`` carrying unrecognised keys through
+matters rather than being a nicety. Every report on disk is v3 or v4, and a v4
+document keeps ``reported_concentrations`` and ``source_disagreements`` until it
+is regenerated. Dropping them would make this reader lossy against the documents
+it exists to read.
 """
 
 from __future__ import annotations

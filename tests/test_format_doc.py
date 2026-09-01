@@ -96,17 +96,67 @@ def test_the_pharmacokinetic_vocabularies_are_documented_exactly():
     assert words_in_block("`unit` is from `PK_UNITS`") == set(PK_UNITS)
 
 
-def test_the_declared_but_unpopulated_vocabularies_are_documented_exactly():
-    assert words_in_block("`RISK_DOMAINS` (13)") == set(RISK_DOMAINS)
+def test_the_risk_and_lab_vocabularies_are_documented_exactly():
+    assert words_in_block("`RISK_DOMAINS` (16)") == set(RISK_DOMAINS)
+    assert len(RISK_DOMAINS) == 16
     assert words_in_block("`LAB_DIRECTIONS` (4)") == set(LAB_DIRECTIONS)
+
+    # The line the whole feature turns on: a marker is not a domain. These are
+    # marker categories, they are documented as such in 6.7, and a reader must
+    # not find them in both lists.
+    assert not {"lipids", "glucose_metabolism", "inflammation", "hematology"} & set(RISK_DOMAINS)
+
+
+def test_every_risk_domain_is_actually_searched_for():
+    """A domain with no queries of its own is a domain nothing explores.
+
+    The field's invariant is that every defined domain was explicitly searched,
+    and it is only true if every one of them has a query list. `load_policy`
+    skips a domain that has none, so a missing block here is a domain silently
+    dropped from coverage rather than a configuration error somebody notices.
+    """
+    for domain in RISK_DOMAINS:
+        spec = POLICY.risk_domains.get(domain)
+        assert spec is not None, f"{domain} has no retrieval objectives"
+        assert spec.queries, f"{domain} has no queries"
+        assert spec.concerns, f"{domain} has no concern vocabulary"
+        for concern, spellings in spec.concerns.items():
+            assert spellings, f"{domain}.{concern} has no spellings"
+
+
+def test_no_risk_concern_is_a_marker_or_a_domain():
+    """Three vocabularies, three granularities, and they must not blur.
+
+    A marker belongs under `monitoring`; a body system is a domain; a concern is
+    the thing in between. Sharing an id across two of them is how a frontend ends
+    up rendering the same fact in two places under two meanings.
+    """
+    concerns = {
+        concern for spec in POLICY.risk_domains.values() for concern in spec.concerns
+    }
+    assert not concerns & set(POLICY.markers)
+    assert not concerns & set(RISK_DOMAINS)
 
 
 def test_every_metadata_field_is_described():
-    """All eleven keys, and the four that are always empty, are named."""
+    """All nine keys are named, and nothing is declared without an extractor."""
     described = cells("| key | type | always present | populated |")
     assert described == set(METADATA_FIELDS)
-    for name in UNPOPULATED_FIELDS:
-        assert f"`{name}`" in FORMAT
+    assert len(METADATA_FIELDS) == 9
+    assert UNPOPULATED_FIELDS == (), "schema 5 declares nothing it does not fill"
+
+
+def test_the_two_removed_keys_are_documented_as_removed():
+    """A key that disappears is the change a consumer has to be told about.
+
+    Both were empty in every v4 document ever written, so nothing that read them
+    lost data — but a parser modelling the v4 block needs to know they are gone
+    rather than merely absent from one report.
+    """
+    for name in ("reported_concentrations", "source_disagreements"):
+        assert name not in METADATA_FIELDS
+        assert f"`{name}`" in FORMAT, f"{name} is removed without being documented"
+    assert "**removed**" in FORMAT
 
 
 # -- open vocabularies: documented as a snapshot, and told to be treated so ----
@@ -115,7 +165,7 @@ def test_the_open_vocabularies_match_the_configuration():
     assert words_in_block("under `drug_classes:`") == set(POLICY.drug_classes)
     assert words_in_block("Same growth rule as routes.") == set(POLICY.forms)
     assert words_in_block("without corroboration (from") == set(POLICY.ester_vocabulary)
-    assert words_in_block("The 41 currently recognised:") == set(POLICY.markers)
+    assert words_in_block("The 42 currently recognised:") == set(POLICY.markers)
     assert words_in_block("`marker_categories:` in the same file") == set(
         POLICY.marker_categories.values()
     )

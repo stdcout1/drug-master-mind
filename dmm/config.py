@@ -121,6 +121,11 @@ DEFAULTS: dict[str, Any] = {
         "planner_temperature": 0.3,
         "coverage_temperature": 0.3,
         "organizer_temperature": 0.2,
+        # Beside `writer_seed`, and for the same reason one step earlier: which
+        # grounded details the organizer promotes varied run to run, so the plan
+        # was the last stage that could not be compared against itself. Null
+        # leaves Ollama to pick.
+        "organizer_seed": None,
         # The writer is the one stage whose output varies between runs of an
         # identical configuration. Zero, so a lost figure is reproducible and
         # can be attributed rather than re-rolled. Reproducibility, not the fix:
@@ -178,6 +183,10 @@ DEFAULTS: dict[str, Any] = {
         # passages say into fields.
         "metadata_model": "qwen3.5:9b",
         "metadata_temperature": 0.1,
+        # The third seed, and the one with the widest spread without it: two runs
+        # of the same configuration over the same corpus produced nine grounded
+        # doses and three, an hour apart. Null leaves Ollama to pick.
+        "metadata_seed": None,
         # The dosing pass is the large response -- a dozen entries, each with a
         # dose, a frequency, nuance lines and quoted spans. A truncated one is
         # read back from its complete prefix and reports through
@@ -197,8 +206,11 @@ DEFAULTS: dict[str, Any] = {
         "retrieval_limit": 60,
         # A safety cap on the labelled union, not a cost control: prompt size is
         # bounded by `pass_evidence_limit` below, and an item that no pass can
-        # cite is an item no pass can be grounded against.
-        "evidence_limit": 180,
+        # cite is an item no pass can be grounded against. Sized for the number
+        # of objectives: four configured plus one per risk domain, each selecting
+        # up to `retrieval_limit`, and a union too small starves the later ones
+        # of anything they could cite.
+        "evidence_limit": 900,
         # What one extraction pass is shown, from its own objective's results.
         "pass_evidence_limit": 45,
         "max_queries_per_objective": 40,
@@ -211,6 +223,18 @@ DEFAULTS: dict[str, Any] = {
             "min_sources_for_unlisted": 2,
         },
         "dosing": {"max_entries": 24, "reported_text_chars": 240},
+        "locality": {
+            # Fact entity labels as a second substance vocabulary for the
+            # compound-locality check, beside `catalog/compounds.json`.
+            "use_fact_entities": True,
+            "min_sources_for_entity": 2,
+        },
+        "risk_domains": {
+            # One retrieval and one structured call per defined domain, per
+            # compound. Off means the field renders empty, which reads as "this
+            # document records none" like every other empty array here.
+            "enabled": True,
+        },
     },
     "report": {
         "sections_file": "config/report_sections.yaml",

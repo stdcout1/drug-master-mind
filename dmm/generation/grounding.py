@@ -48,9 +48,41 @@ from dmm.retrieval.text import content_terms, tokenize
 MIN_SPAN_CHARS = 8
 
 # Share of a span's own tokens that must appear in the evidence for the token
-# fallback to accept it. The fallback exists for Whisper's phonetic renderings
-# ("tremolone", "Trimbalone"), not to let a loosely related sentence pass.
+# fallback to consider it at all. The fallback exists for Whisper's phonetic
+# renderings ("tremolone", "Trimbalone"), not to let a loosely related sentence
+# pass. This is now a cheap pre-filter in front of the sequence check below,
+# which is what actually decides.
 SPAN_TOKEN_THRESHOLD = 0.85
+
+# Share of a span's tokens that must appear **in order, inside one stretch of the
+# evidence** for the fallback to accept it.
+#
+# A bag of words was not enough, and the failure was the worst kind. Measured on
+# a live equipoise run, the source said:
+#
+#     Post-injection pain in boldanone-deculinate (Equipoise) occurs unless the
+#     injection is made into virgin muscle.
+#
+# and the extractor quoted:
+#
+#     Boldanone-deculinate (Equipoise) is post-injection pain free.
+#
+# Seven of those eight tokens are in the passage, so the bag check scored 88% and
+# published, as a verbatim quotation, a sentence inverting what the source said.
+# Reordering is exactly what a bag cannot see, and it is exactly what separates a
+# fabricated quotation from a mis-heard one.
+#
+# The threshold sits in a measured gap. Across 319 grounded spans from two full
+# reports, 286 matched literally and 33 fell to this fallback; scored by ordered
+# overlap inside a window, they separate into paraphrases and inversions at 38,
+# 44, 50, 55, 68, 71 and 78 per cent, and genuine phonetic renderings at 84 and
+# above. Nothing landed between.
+SPAN_SEQUENCE_THRESHOLD = 0.80
+
+# How much longer than the span the window may be. A quotation is contiguous
+# source text; this allows for a few words dropped while copying without letting
+# the match wander across a whole chunk.
+SPAN_WINDOW_SLACK = 1.6
 
 # Share of the detail's vocabulary that must come from the cited evidence.
 #
@@ -74,15 +106,25 @@ SPAN_TOKEN_THRESHOLD = 0.85
 # it is not close to the others.
 DEFAULT_TERM_OVERLAP = 0.25
 
-_NUMBER_WORDS: dict[str, str] = {
-    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
-    "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
-    "eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14",
-    "fifteen": "15", "sixteen": "16", "seventeen": "17", "eighteen": "18",
-    "nineteen": "19", "twenty": "20", "thirty": "30", "forty": "40",
-    "fifty": "50", "sixty": "60", "seventy": "70", "eighty": "80",
-    "ninety": "90", "hundred": "100",
+_UNIT_WORDS: dict[str, int] = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+    "nineteen": 19,
 }
+_TENS_WORDS: dict[str, int] = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+# Deliberately three tables and no flat word-to-digit map. A flat map is what
+# used to be here, and substituting through it a word at a time is precisely how
+# "two hundred" became "2 100". A numeral is composed from these; see
+# `_numeral_runs`.
+_SCALE_WORDS: dict[str, int] = {"hundred": 100, "thousand": 1000}
+# What may sit between two words of one spoken numeral. "twenty-five" is one
+# number written with a hyphen, and transcripts spell it both ways.
+_NUMERAL_JOIN = re.compile(r"^[\s-]*$")
 
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 # A number, or a range or ratio of numbers joined by a dash, a slash, or "to".
@@ -97,6 +139,13 @@ _QUOTES: dict[int, str] = {
 }
 # Everything that is not a letter, a digit, or part of how a number is written.
 _NOISE = re.compile(r"[^a-z0-9./\-:%\s]")
+# A digit-grouping comma, which is part of the number and not punctuation around
+# it. `_NOISE` turned "1,200 mg" into "1 200 mg", and since callers read the
+# number written against the unit, that span grounded a claim of *200* mg -- and
+# "a 1,000 mg dose" grounded 0 mg. The corpus writes 2,044 numbers this way. The
+# lookahead insists on exactly one group of three, so "1,2" and a date like
+# "January 1, 2024" keep their comma and stay two things.
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 
 
 def normalize(text: str) -> str:
@@ -109,6 +158,7 @@ def normalize(text: str) -> str:
     lowered = unicodedata.normalize("NFKC", str(text)).casefold()
     lowered = lowered.translate(_DASHES).translate(_QUOTES)
     lowered = _EMPHASIS.sub(" ", lowered)
+    lowered = _THOUSANDS.sub("", lowered)
     lowered = _NOISE.sub(" ", lowered)
     return " ".join(lowered.split())
 
@@ -120,14 +170,95 @@ def numeric_values(text: str) -> set[str]:
     digits can be grounded in a transcript that spelled the number out. Ranges
     split into both ends, because a detail may quote either.
     """
-    normalized = normalize(text)
-    values: set[str] = set()
-    for match in _NUMBER.findall(normalized):
-        values.add(_canonical(match))
-    for word in _WORD.findall(normalized):
-        if word in _NUMBER_WORDS:
-            values.add(_NUMBER_WORDS[word])
-    return values
+    # Read off the composed form so a spelled-out number contributes the value
+    # it names and not its parts: "two hundred" is 200, and emitting {2, 100}
+    # here let a claim of 100 pass a check the source never supported.
+    return {_canonical(match) for match in _NUMBER.findall(with_number_words(text))}
+
+
+def _numeral_runs(text: str) -> list[tuple[int, int, int]]:
+    """Every spoken numeral in ``text``, as ``(start, end, value)``.
+
+    A numeral is composed, not translated word by word. Replacing each word on
+    its own turned "two hundred micrograms" into "2 100 micrograms", and since
+    callers look for a number written directly against the unit, that span then
+    *grounded a claim of 100 micrograms* -- a figure the source never said, at
+    half the dose it did say. "twenty five milligrams" became "20 5 milligrams"
+    and grounded 5 mg the same way. This is the composition that stops it.
+
+    Composition is deliberately conservative, because two numbers standing next
+    to each other are usually two numbers. Only the shapes English actually uses
+    for one quantity are joined: a tens word followed by a unit ("twenty five"),
+    and anything multiplied or continued by a scale word ("two hundred", "one
+    hundred and twenty", "a thousand"). A unit after a unit, or a tens after a
+    tens, ends the run -- so "ten twelve reps" stays two numbers and a spoken
+    range like "twenty thirty" is never silently added into fifty.
+    """
+    words = list(_WORD.finditer(text))
+    runs: list[tuple[int, int, int]] = []
+    index = 0
+    while index < len(words):
+        total = 0
+        current: int | None = None
+        last = ""
+        end = index
+        cursor = index
+        while cursor < len(words):
+            word = words[cursor].group(0)
+            if cursor > index and not _NUMERAL_JOIN.match(
+                text[words[cursor - 1].end() : words[cursor].start()]
+            ):
+                break
+            if word in _UNIT_WORDS:
+                if current is None:
+                    current = _UNIT_WORDS[word]
+                elif last in ("tens", "scale", "and"):
+                    current += _UNIT_WORDS[word]
+                else:
+                    break
+                last = "unit"
+            elif word in _TENS_WORDS:
+                if current is None:
+                    current = _TENS_WORDS[word]
+                elif last in ("scale", "and"):
+                    current += _TENS_WORDS[word]
+                else:
+                    break
+                last = "tens"
+            elif word in _SCALE_WORDS:
+                scale = _SCALE_WORDS[word]
+                if current is None:
+                    # A bare "hundred" opening a run is a word, not a number;
+                    # "a hundred" reaches here with ``current`` already 1.
+                    if last != "article":
+                        break
+                    current = 1
+                if scale == 100:
+                    current *= 100
+                else:
+                    total += current * 1000
+                    current = None
+                last = "scale"
+            elif word in ("a", "an") and current is None and last == "":
+                # Only ever an article of a numeral, never a number on its own.
+                last = "article"
+                cursor += 1
+                continue
+            elif word == "and" and last == "scale":
+                last = "and"
+                cursor += 1
+                continue
+            else:
+                break
+            cursor += 1
+            end = cursor
+        value = total + (current or 0)
+        if end > index and (total or current is not None):
+            runs.append((words[index].start(), words[end - 1].end(), value))
+            index = end
+        else:
+            index += 1
+    return runs
 
 
 def with_number_words(text: str) -> str:
@@ -136,8 +267,19 @@ def with_number_words(text: str) -> str:
     "one milligram per one pound" becomes "1 milligram per 1 pound", so a caller
     matching a figure against how a source wrote it does not have to care which
     of the two forms a speaker used. Transcripts use both, often in one sentence.
+
+    Multi-word numerals are composed into the number they name; see
+    ``_numeral_runs`` for why that is not optional.
     """
-    return _WORD.sub(lambda m: _NUMBER_WORDS.get(m.group(0), m.group(0)), normalize(text))
+    normalized = normalize(text)
+    out: list[str] = []
+    previous = 0
+    for start, end, value in _numeral_runs(normalized):
+        out.append(normalized[previous:start])
+        out.append(str(value))
+        previous = end
+    out.append(normalized[previous:])
+    return "".join(out)
 
 
 def number_expressions(text: str, *, words: bool = True) -> set[tuple[str, ...]]:
@@ -198,13 +340,53 @@ def _token_overlap(needle: str, hay: str) -> float:
     return sum(1 for token in wanted if token in available) / len(wanted)
 
 
+def _ordered_overlap(needle: str, hay: str) -> float:
+    """Longest run of the span's tokens found *in order* within one window.
+
+    The difference from ``_token_overlap`` is the whole point: "pain occurs
+    unless" and "is pain free" hold nearly the same words and say opposite
+    things, and only order tells them apart. The window keeps the match local,
+    so a long passage cannot supply the tokens from three different places.
+    """
+    wanted = tokenize(needle)
+    available = tokenize(hay)
+    if not wanted or not available:
+        return 0.0
+    size = max(len(wanted), int(len(wanted) * SPAN_WINDOW_SLACK))
+    step = max(1, len(wanted) // 6)
+    best = 0.0
+    for start in range(0, max(1, len(available) - size + 1), step):
+        window = available[start : start + size]
+        previous = [0] * (len(window) + 1)
+        for token in wanted:
+            current = [0]
+            for index, other in enumerate(window, start=1):
+                current.append(
+                    previous[index - 1] + 1
+                    if token == other
+                    else max(previous[index], current[index - 1])
+                )
+            previous = current
+        best = max(best, previous[-1] / len(wanted))
+        if best >= 1.0:
+            break
+    return best
+
+
 def span_in(span: str, text: str) -> bool:
     """Is ``span`` quoted from ``text``?
 
     Normalised containment first, which is what an honest quotation produces.
-    The token fallback then covers a model that tidied a transcript's phonetic
-    spelling while copying it, but only when the span's numbers all survive --
-    a paraphrase that drops or changes a figure is not a quotation of it.
+    The fallback then covers a model that tidied a transcript's phonetic spelling
+    while copying it, under three conditions: the span's numbers all survive (a
+    paraphrase that drops or changes a figure is not a quotation of it), enough
+    of its words are present, and -- the one that matters -- they are present *in
+    order, in one place*.
+
+    Order is what separates a mis-heard quotation from an invented one. "Post-
+    injection pain in X occurs unless..." and "X is post-injection pain free"
+    share seven tokens of eight and mean opposite things, and a live run
+    published the second as a verbatim quotation of the first.
     """
     normalized_span = normalize(span)
     if len(normalized_span) < MIN_SPAN_CHARS:
@@ -214,7 +396,9 @@ def span_in(span: str, text: str) -> bool:
         return True
     if not numeric_values(span) <= numeric_values(text):
         return False
-    return _token_overlap(span, text) >= SPAN_TOKEN_THRESHOLD
+    if _token_overlap(span, text) < SPAN_TOKEN_THRESHOLD:
+        return False
+    return _ordered_overlap(span, text) >= SPAN_SEQUENCE_THRESHOLD
 
 
 @dataclass

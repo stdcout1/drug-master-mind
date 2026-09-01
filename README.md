@@ -542,10 +542,16 @@ missing does `generation.claim_repair` spend a model call, and it revises the
 prose the writer already produced rather than regenerating the section, because
 a re-roll changes every other decision that section made.
 
-`generation.writer_temperature` is now `0`, with an optional
-`generation.writer_seed`. That is reproducibility, not the fix — the point of
-the plan-and-check path is that it holds when a generative writer fails to
-notice something.
+`generation.writer_temperature` is now `0`, and all three generative stages have
+a sampling seed beside it: `generation.writer_seed`,
+`generation.organizer_seed` and `generation.metadata_seed`, each `null` by
+default. They are reproducibility, not the fix —
+the point of the plan-and-check path is that it holds when a generative writer
+fails to notice something. What the organizer seed buys is that the *plan* can be
+compared against itself: identical evidence and identical configuration name the
+same details twice, so a change to the organizer is attributable rather than
+being lost in the stage varying on its own. A seed makes a plan repeatable; it
+does not make it right.
 
 To measure any of this without retrieval variation being attributed to it:
 
@@ -601,9 +607,15 @@ everything else a consumer wanted lived in the prose, so "does this compound
 have an acetate ester" meant fuzzy-matching the body text and "what did each
 separate source report as a dose" was unanswerable.
 
+Schema 5 finishes the block. Every key in it now has an extractor behind it, and
+the two that were never going to get one — `reported_concentrations` and
+`source_disagreements` — are gone rather than emitted empty forever. A v4 report
+still carries them, and `dmm/report_frontmatter.py` passes unrecognised keys
+through, so nothing has to be regenerated before a consumer works.
+
 ```yaml
 ---
-schema_version: 4
+schema_version: 5
 name: Trenbolone
 generic_name: trenbolone
 aliases: [Tren, Parabolan]
@@ -632,10 +644,10 @@ pharmacokinetics:
   - {parameter: active_life, min: 2, max: 3, unit: day, evidence_refs: [E1]}
 monitoring:
   - {marker: hematocrit, category: hematology, evidence_refs: [E91]}
-reported_concentrations: []
-risk_domains: []
+risk_domains:
+  - {domain: hematologic, concerns: [erythrocytosis], evidence_refs: [E31]}
+  - {domain: cardiovascular, concerns: [blood_pressure_effects], evidence_refs: [E84]}
 lab_interferences: []
-source_disagreements: []
 ---
 ```
 
@@ -666,8 +678,9 @@ boldenone's. The second names no compound at all, so the fail-open rule that
 serves routes well would have handed it over. A class is a definition, and a
 definition names its subject.
 
-`config/metadata_objectives.yaml` holds the three objectives — `identity`,
-`dosing`, `pharmacology` — as deterministic `{drug}` query templates, expanded
+`config/metadata_objectives.yaml` holds the four objectives — `identity`,
+`dosing`, `pharmacology`, `lab_interference` — plus one per risk domain (below),
+as deterministic `{drug}` query templates, expanded
 over the compound and its first few aliases the way `seed_queries` are. The
 catalog already records "Trenbolone Acetate" and "Tren Hex" as aliases, so those
 names are issued as queries in their own right. The expansion spends
@@ -703,18 +716,45 @@ watching it fail on a real trenbolone run:
 | "the clinical dose is 50 milligrams every 10 to 14 days" | `100 mg` weekly | the numbers must be in the quoted span |
 | "50 mg three times per week … 25 milligrams per week" | `75 mg/week` | one amount per entry: two amounts in the unit means the pairing is ambiguous |
 | "if you're 270 or 300 pounds, the same amount in your weekly dose" | `270–300 mg` | the figure must be written *against* the unit; those are body weights |
-| "one milligram per one pound of body weight" | `1 mg/week` | a per-weight span may not be recorded as an absolute amount |
+| "one milligram per one pound of body weight" | `1 mg/week` | a per-weight span is read as the rule it states, or refused |
+| "1 mg/lb, therefore a 225 lb person would use 225 mg" | `225 mg/week` | the rule beats the worked example, when the span writes the rule |
+| "750 milligrams testosterone intramuscularly weekly" | `750 mg/week` of trenbolone | the clause carrying the amount may not name a different compound |
+| `{"unit": "mg/week"}` with no `frequency` | nothing — every dose refused | a unit carrying its own schedule is split, not rejected |
 | "my favorite sleep stack is 100 to 200 milligrams of 5-HT" | `700–1400 mg/week` of trenbolone | an amount the span attributes to a named substance must be attributed to *this* compound |
 
-The last two are the ones that matter most. `one milligram per one pound`
+The per-weight rows and the last one matter most. `one milligram per one pound`
 recorded as `1 mg` is wrong by a factor of the reader's own body weight — for a
-200-pound reader the source said 200 mg and the report said 1 — and the unit is
-not inferred, because that means guessing between `mg/lb` and `mg/kg`. The 5-HTP
+200-pound reader the source said 200 mg and the report said 1. Both per-weight
+rows are now handled by reading the rule out of the span deterministically:
+`1 mg/lb` is what that source is claiming, it is true for a reader of any weight,
+and `225 mg` is an illustration of it for somebody else. The rule has to be
+written in the span and has to account for the amount the extractor recorded —
+either as the same number with its basis dropped, or multiplied by a body weight
+the span itself states — so a passage carrying a rule and an unrelated absolute
+dose is refused rather than rewritten into the other claim, and a rule is never
+derived by dividing a dose by a weight the passage happens to mention. Where no
+rule can be read the entry is still refused, because inferring the unit means
+guessing between `mg/lb` and `mg/kg` on the speaker's behalf. The 5-HTP
 case is worse still: retrieval returns passages *about* trenbolone, and one
 discussing trenbolone-induced insomnia mentioned a sleep-stack dose of something
 else entirely. Every other check passed. Only spans that positively name a
 substance are checked, since most doses ("50 to 75 milligrams weekly") name none
 and correctly inherit whatever the passage is about.
+
+The testosterone row is the same failure without the word "of", found on a live
+run: "750 milligrams testosterone intramuscularly weekly" is a real human dose,
+correctly quoted, unambiguous, and belongs to a different drug. The clause
+carrying the amount now answers the same locality question a route's clause has
+always answered.
+
+The last row is not a false claim but a total loss, and it is worth its own note.
+On the first live trenbolone run the extractor wrote the schedule into the unit —
+`{"unit": "mg/week"}` with no `frequency` on 14 of 17 entries — and `mg/week` is
+not a dose unit, so every dose in the report was refused and the frontmatter
+published `reported_dosing: []`. The entries were right; the formatting was not.
+Splitting `mg/week` into `mg` once a week is exact, the implied schedule goes
+through the same wording check every stated schedule does, and a per-body-weight
+unit is never split because `mg/kg` is not an amount with a schedule on it.
 
 A duration is deliberately held to the looser, passage-wide standard, since "for
 twelve weeks" is routinely the clause next to the amount rather than inside it —
@@ -803,9 +843,10 @@ sources name more than one, and `injection` in it is the weaker claim "a source
 said this is injected without saying where".
 
 `dmm/report_frontmatter.py` is the reference reader. `read()` normalises schema
-3 and schema 4 into the same dictionary, so a consumer never branches on the
-version and no existing report has to be regenerated before the application
-works: a schema-3 document simply reads back with every structured field empty.
+3, 4 and 5 into the same dictionary, so a consumer never branches on the version
+and no existing report has to be regenerated before the application works: a
+schema-3 document simply reads back with every structured field empty, and a
+schema-4 one keeps the two keys schema 5 removed.
 
 ### PED.md is context, not evidence
 
@@ -840,13 +881,23 @@ The metadata stage writes one directory of its own, beside the nine sections:
 
 ```text
 debug/trenbolone/metadata/
-  retrieval_plan.json      the three objectives and the queries each expanded to
+  retrieval_plan.json      every objective and the queries each expanded to
   retrieval_results.json   what each objective retrieved, per channel
   final_evidence.json      the labelled union E1..En, with full provenance
   metadata_raw.json        what each extraction pass emitted, before grounding
   metadata_grounded.json   what survived, with its spans and evidence refs
   metadata_rejected.json   what did not, and the reason
+  risk_domain_coverage.json  every risk domain, and whether it was searched,
+                           what it retrieved, and whether anything was emitted
+  substance_vocabulary.json  what "a different compound" meant on this run
 ```
+
+`risk_domain_coverage.json` is the one that answers a question the others cannot.
+Only positively supported domains reach the frontmatter, so an absent domain has
+to be readable as "the corpus did not support it" and never as "no risk here" —
+and that is only verifiable if the search itself is recorded. A domain with
+`searched: true`, `retrieved: 41` and `emitted: false` was explored and found
+nothing.
 
 Those four answer "why is the enanthate missing" in the same way the section
 artifacts answer it for a paragraph: never retrieved (`retrieval_results`),
@@ -1040,13 +1091,22 @@ command to continue from the saved audio, transcript, or summary chunks.
   [Grounded claims and hydration](#grounded-claims-and-hydration). On a full
   nine-section trenbolone report all 101 promoted details reached the prose, and
   all four of the figures that motivated the work landed in the section each
-  belongs to. What remains is that the *organizer* is now the stochastic stage:
-  it runs at `generation.organizer_temperature: 0.2` with no seed, so which
-  facts get promoted varies between runs of identical configuration. Across five
-  frozen-evidence replays of one section the active-life figure was promoted in
-  three. That moves the variability from "did the writer notice" to "did the
-  plan ask", which is visible in `outline.json` rather than only in the
-  paragraph, and it is one seed away from being pinned.
+  belongs to. The *organizer* was then the stochastic stage — it runs at
+  `generation.organizer_temperature: 0.2`, and across five frozen-evidence
+  replays of one section the active-life figure was promoted in three, so which
+  facts got promoted varied between runs of identical configuration.
+  `generation.organizer_seed` pins that, and is `null` by default: set an integer
+  to make a plan repeatable. Measured over six frozen-evidence replays of
+  `trenbolone pharmacokinetics` — three seeded, three not — the seeded plans were
+  identical every time (4 subsections, 8 promoted details, same titles) while the
+  unseeded ones shared **1 of 23 distinct details** across three runs of the same
+  evidence. `work/seed_replay.py` is the harness.
+- The metadata stage varied more widely than the organizer did and now has the
+  same lever. Two unseeded runs an hour apart over the same corpus produced nine
+  grounded doses and three routes, and three doses and none; two seeded runs
+  produce byte-identical frontmatter. Nothing was wrong in either unseeded run —
+  every entry was grounded — but a bulk run cannot be resumed into a consistent
+  corpus of reports while a field moves that far.
 - Reports are shorter: 6,544 words against 7,867 for the same compound, with
   retrieval breadth unmoved (296 distinct documents against 288, 8 items from
   one source, 405 of 405 reaching a writer). That is the writer spending fewer
@@ -1058,31 +1118,74 @@ command to continue from the saved audio, transcript, or summary chunks.
   writer through backfill, so nothing is lost, but
   `generation.backfill_dispositions` is the knob if that judgement turns out to
   be worth acting on rather than only labelling.
-- Structured metadata covers seven fields. `reported_concentrations`,
-  `risk_domains`, `lab_interferences` and `source_disagreements` render as empty
-  arrays and have no extractor yet, so the frontmatter contract is complete but
-  four of its keys are always empty; `TODO.md` carries what each buys. Reports
-  written before schema 4 keep their schema-3 frontmatter until they are
-  regenerated, because `corpus_fingerprint` deliberately does not cover any of
-  the new configuration — `dmm/report_frontmatter.py` reads both, so nothing is
-  broken in the meantime.
-- Per-body-weight doses are represented, but when a passage states a rule and
-  then works it out — "one milligram per pound, so at 225 pounds that is 225
-  milligrams a week" — the extractor tends to record the worked example rather
-  than the rule. Both are things the source said, so nothing published is false,
-  but the entry is less general than the claim behind it. See `TODO.md`.
+- Structured metadata covers all nine fields of schema 5. On the trenbolone run
+  all sixteen risk domains were searched and thirteen emitted, with `neurologic`,
+  `gastrointestinal` and `other` searched and empty — the case the coverage
+  record exists to make readable. What has not been measured is breadth: two
+  compounds is not 138, and the concern vocabularies have only been checked
+  against what one steroid's corpus writes.
+- The stage is expensive now. A full report is **26m36s** per compound against
+  roughly 13 minutes before, and the metadata stage alone is **7m45s** of that —
+  sixteen extra retrievals and sixteen extra model calls. Across the 138
+  compounds that clear the evidence floor that is about **61 hours** rather than
+  30. `metadata.risk_domains.enabled: false` takes it back to the old cost and
+  renders `risk_domains: []`; `TODO.md` item 7 carries the trade.
+- Reports on disk are stale with respect to the schema, deliberately. Every
+  report in `drafts/rag/` was written under schema 3 or 4 and keeps that
+  frontmatter until it is regenerated, because `corpus_fingerprint` covers the
+  four model names and the retrieval block and nothing else — a metadata change
+  does not invalidate a report. `dmm/report_frontmatter.py` reads all three
+  versions and carries unrecognised keys through, so a v4 document keeps its two
+  removed keys and stays readable in the meantime.
 - `routes` and `forms` carry a compound-locality check, and it is a
   narrow one. A span that names the compound passes; a span that names a
   *different* compound from `catalog/compounds.json` in the same clause as the
   route or form word is refused; everything else is not judged. So "injectable
   testosterone" no longer supports a route on a trenbolone report, and "potent
-  injectable steroid" and "Use: Oral biguanide" still do. Three things it does
-  not catch, each failing open: a substance the catalog has no record of, a name
-  shorter than six characters (`test`, `eq`, `gh` are ordinary words as often as
-  they are names), and a claim in a different clause from the term. A term
-  supported by several spans needs only one clean one, which is why trenbolone's
-  `injection` survives on "use daily injections" while the "inject nandrolone
-  decanoate" span beside it carries nothing.
+  injectable steroid" and "Use: Oral biguanide" still do. The vocabulary is the
+  catalog plus the entity labels on retrieved atomic facts, which is what covers
+  a research chemical or an ordinary drug the catalog has no record of; that half
+  grows with fact extraction, `metadata.locality.use_fact_entities` turns it off
+  in one edit, and `debug/<drug>/metadata/substance_vocabulary.json` records what
+  a run used. On the trenbolone run it contributed 8 names out of 829. Two things
+  it still does not catch, each failing open: a name shorter than six characters
+  (`test`, `eq`, `gh` are ordinary words as often as they are names), and a claim
+  in a different clause from the term. A term supported by several spans needs
+  only one clean one, which is why trenbolone's `injection` survives on "use
+  daily injections" while the "inject nandrolone decanoate" span beside it
+  carries nothing.
+- Atomic facts are trusted as source text, and one in the store is wrong. The
+  extractor wrote "Boldanone-deculinate (Equipoise) is post-injection pain free"
+  and "Post-injection pain in boldanone-deculinate (Equipoise) occurs unless the
+  injection is made into virgin muscle" from the same chunk; the first is the
+  conditional with its condition dropped, and it reached a published report as a
+  correctly-quoted, correctly-cited piece of evidence. No grounding check can
+  catch this, because the fact *is* the evidence. `work/fact_contradictions.py`
+  finds 20 candidate pairs of this shape across 4,635 extracted chunks (0.4%),
+  of which roughly half survive inspection — so the rate is low and non-zero,
+  and the remedy is an extraction-prompt change plus a re-extraction, not a
+  downstream filter.
+- Spoken and grouped numbers were being read as their parts, which grounded
+  doses nobody stated. "two hundred micrograms" became "2 100 micrograms" and
+  then grounded a claim of *100* mcg; "twenty five milligrams" grounded 5 mg;
+  "1,200 mg" grounded 200 mg; "a 1,000 mg dose" grounded 0. Every one of those
+  is a false grounding rather than a missed one — the verifier confirming a
+  figure the source never wrote, always understating the dose — which is the
+  exact failure this layer exists to prevent. Numerals are now composed, and
+  composition is conservative enough that a spoken range like "twenty thirty"
+  never becomes fifty. Found on clenbuterol, where a real passage reads "sixty
+  to higher then two hundred micrograms".
+- A dose is now taken to be human unless something says otherwise, and the
+  animal check carries that alone. The gate that required positive evidence of a
+  human was refusing this corpus's most characteristic dosing material — a wiki
+  protocol table reading "Weeks 1-16: Equipoise, 200-250 mg, E3.5D (400-500mg per
+  week)" names no human, and nobody writes one for a horse. Measured across three
+  compounds, two of them veterinary drugs, it cost nine distinct human
+  performance doses and caught nothing veterinary; equipoise went from 0 grounded
+  doses to 10. What remains is graded by proximity — animal wording in the span
+  always refuses, and merely nearby refuses a per-body-weight dose always and an
+  absolute one when nothing in the evidence says human. On the regenerated
+  equipoise report the animal gate still refuses a dose for "horse".
 - A dose written as a fraction in words is refused: "half a milligram" does not
   ground `0.5`, and `numeric_values` must not learn that "half" is a number,
   because this corpus says "half-life" on nearly every page and `0.5` would then
@@ -1090,7 +1193,17 @@ command to continue from the saved audio, transcript, or summary chunks.
 - Entity linking leans on each transcript's `drugs_mentioned` summary field plus
   text matching. Those are unreviewed mention labels, so misspelled or ambiguous
   compound names still need aliases supplied by hand through `--alias` or a
-  `drafts/catalog-context/<slug>.json` record.
+  `drafts/catalog-context/<slug>.json` record. Grounding recovers a word that is
+  one letter from the report compound's own name — the measured case is a
+  transcript writing `Trembolone` — but only for the target compound, and never
+  for a word the catalog records as some other substance. There is no fuzzy
+  matching between arbitrary compounds and there must not be, and the budget is
+  measured rather than chosen: among the 459 catalog words of eight characters or
+  more, 7 pairs are one edit apart and 39 are two apart, every pair being two
+  different drugs. This corpus writes `Trembolone`, `Tremblone`, `tremolone` and
+  `Tremblon` for trenbolone; the first three are recovered or excluded and
+  `Tremblon`, at three edits, is not. Supply it with `--alias` if a compound needs
+  it.
 - Transcription errors propagate. Whisper renders some spoken terms
   phonetically, and a passage saying "Trencoff" for "tren cough" is retrievable
   only through the surrounding text. The lexical channel mitigates this but does

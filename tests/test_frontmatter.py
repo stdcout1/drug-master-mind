@@ -92,6 +92,52 @@ Equipoise is boldenone undecylenate.
 """
 
 
+SCHEMA_5 = """---
+schema_version: 5
+name: Equipoise
+generic_name: boldenone
+aliases:
+- EQ
+drug_classes:
+- anabolic_androgenic_steroid
+cas_number: ''
+atc_code: ''
+routes:
+- intramuscular
+forms:
+- injectable_oil
+esters:
+- id: undecylenate
+  name: Undecylenate
+  compound_name: Boldenone undecylenate
+  aliases: []
+  evidence_refs:
+  - E12
+reported_dosing: []
+pharmacokinetics: []
+monitoring: []
+risk_domains:
+- domain: hematologic
+  concerns:
+  - erythrocytosis
+  evidence_refs:
+  - E31
+lab_interferences:
+- marker: testosterone
+  direction: falsely_high
+  assay: immunoassay
+  evidence_refs:
+  - E44
+---
+
+# Equipoise
+
+## Overview
+
+Equipoise is boldenone undecylenate.
+"""
+
+
 def test_a_schema_3_report_still_parses():
     """Hundreds of these exist. None of them may need regenerating first."""
     front, body = report_frontmatter.read(SCHEMA_3)
@@ -137,15 +183,47 @@ def test_the_reported_and_the_derived_figures_stay_distinguishable():
     assert entry["dose"]["unit"] == "mg"
 
 
-def test_the_current_schema_version_is_four():
-    assert REPORT_SCHEMA_VERSION == 4
+def test_the_current_schema_version_is_five():
+    assert REPORT_SCHEMA_VERSION == 5
 
 
-def test_unpopulated_fields_are_empty_lists_not_placeholders():
+def test_nothing_is_declared_without_an_extractor_behind_it():
+    """The list that used to hold four names and now holds none.
+
+    Kept as a constant rather than deleted: the next field declared ahead of its
+    extractor belongs here, where `frontmatter()` and FORMAT.md both read it,
+    rather than in a comment somebody has to notice.
+    """
+    assert UNPOPULATED_FIELDS == ()
+    front, _ = report_frontmatter.read(SCHEMA_5)
+    for field in METADATA_FIELDS:
+        assert field in front
+
+
+def test_a_schema_5_report_carries_the_two_fields_that_were_placeholders():
+    front, _ = report_frontmatter.read(SCHEMA_5)
+    assert front["risk_domains"] == [
+        {"domain": "hematologic", "concerns": ["erythrocytosis"], "evidence_refs": ["E31"]}
+    ]
+    assert front["lab_interferences"][0]["direction"] == "falsely_high"
+    assert front["lab_interferences"][0]["assay"] == "immunoassay"
+
+
+def test_the_two_removed_keys_survive_in_a_v4_document():
+    """23 of the 25 reports on disk are v4 and keep their dead keys until item 7.
+
+    `normalize()` carries an unrecognised key through rather than dropping it, so
+    a v4 document reads back complete under a v5 reader -- which is what makes
+    the removal safe to ship before anything is regenerated.
+    """
     front, _ = report_frontmatter.read(SCHEMA_4)
-    for field in UNPOPULATED_FIELDS:
-        assert front[field] == []
-        assert front[field] is not None
+    assert front["schema_version"] == 4
+    assert front["reported_concentrations"] == []
+    assert front["source_disagreements"] == []
+    # And they are filled in for nobody: a v5 document does not gain them back.
+    front, _ = report_frontmatter.read(SCHEMA_5)
+    assert "reported_concentrations" not in front
+    assert "source_disagreements" not in front
 
 
 def test_rendering_survives_a_name_that_needs_quoting():
@@ -172,7 +250,7 @@ def test_a_document_with_no_frontmatter_is_not_an_error():
 
 
 def test_unknown_keys_from_a_future_schema_are_carried_through():
-    document = "---\nschema_version: 5\nname: X\nnew_field: [1, 2]\n---\n\n# X\n"
+    document = "---\nschema_version: 6\nname: X\nnew_field: [1, 2]\n---\n\n# X\n"
     front, _ = report_frontmatter.read(document)
     assert front["new_field"] == [1, 2]
     assert front["esters"] == [], "the reader still fills in what it knows about"

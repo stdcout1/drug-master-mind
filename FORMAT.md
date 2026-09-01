@@ -72,24 +72,37 @@ should know:
 
 ## 3. Schema versions
 
-`schema_version` is an integer. Two versions are in circulation.
+`schema_version` is an integer. Three versions are in circulation.
 
 | version | contains |
 |---|---|
 | 3 | `schema_version`, `name`, `generic_name`, `aliases`, `drug_classes`, `cas_number`, `atc_code` — and nothing else |
-| 4 | all of the above plus the structured metadata block in §5 |
+| 4 | all of the above plus a structured metadata block of eleven keys, four of which were always `[]` |
+| 5 | all of the above plus the structured metadata block in §5 |
 
-A schema-3 report carries no `esters` key at all. **Normalise both into one
+A schema-3 report carries no `esters` key at all. **Normalise all three into one
 shape**: fill every missing key with its empty value (`[]` for arrays, `""` for
 strings, `{}` for `primary_formulation`) so downstream code never branches on the
 version. That is what `normalize()` does, and it is the recommended behaviour for
 any reimplementation.
 
+**What changed in 5.** `risk_domains` and `lab_interferences` are populated
+rather than always empty. `reported_concentrations` and `source_disagreements`
+are **removed**: they were declared in 4 and nothing ever filled them, and a
+permanent empty placeholder is worse than an absent key because it promises a
+value nothing is going to supply. A v4 document still carries both, and a reader
+that keeps unrecognised keys keeps them.
+
+That removal is why the number moved. A key disappearing is not what 4 promised,
+so 4 is now documented as a version that carried two keys nothing filled, and 5
+is the version that stopped. **No key was renamed or repurposed**, in this
+version or any other; that guarantee still holds and is the one worth relying on.
+
 Two rules for forward compatibility:
 
 - Carry through any key you do not recognise rather than dropping it. A future
   schema will add keys before it changes existing ones.
-- Treat an unknown `schema_version` greater than 4 as 4 plus unknown extras. The
+- Treat an unknown `schema_version` greater than 5 as 5 plus unknown extras. The
   keys documented here are not renamed or repurposed across versions.
 
 ---
@@ -100,7 +113,7 @@ Present in every version.
 
 | key | type | notes |
 |---|---|---|
-| `schema_version` | int | `3` or `4`. Non-integer or missing reads as `0`. |
+| `schema_version` | int | `3`, `4` or `5`. Non-integer or missing reads as `0`. |
 | `name` | string | Display name, title-cased from the report's compound name. Never empty in practice. |
 | `generic_name` | string | The compound name lower-cased. **Not** a curated INN — it is `name.lower()`. |
 | `aliases` | list[string] | Alternative names from the compound catalog. May be empty. Free text, no vocabulary. |
@@ -149,9 +162,9 @@ only recorded when the quoted span names this compound and its class together.
 
 ---
 
-## 5. Frontmatter: the structured metadata block (v4)
+## 5. Frontmatter: the structured metadata block (v5)
 
-Eleven keys, listed here in the order they are written. **Ten are always
+Nine keys, listed here in the order they are written. **Eight are always
 present**, possibly empty. `primary_formulation` is the single exception: it is
 omitted entirely when unsupported, so a parser must default it rather than
 index it.
@@ -163,16 +176,15 @@ index it.
 | `primary_formulation` | object | **no** | yes |
 | `esters` | list[object] | yes | yes |
 | `reported_dosing` | list[object] | yes | yes |
-| `reported_concentrations` | list | yes | **no — always `[]`** |
 | `pharmacokinetics` | list[object] | yes | yes |
 | `monitoring` | list[object] | yes | yes |
-| `risk_domains` | list | yes | **no — always `[]`** |
-| `lab_interferences` | list | yes | **no — always `[]`** |
-| `source_disagreements` | list | yes | **no — always `[]`** |
+| `risk_domains` | list[object] | yes | yes |
+| `lab_interferences` | list[object] | yes | yes |
 
-The four unpopulated arrays have no extractor yet. They are emitted so the
-consumer contract is complete from v4 rather than growing keys per release; a
-parser should model them now and render nothing for them.
+Every key here has an extractor behind it and every one is grounded in the corpus
+the same way. There are no declared-but-empty arrays left; a v4 document may
+carry two (`reported_concentrations`, `source_disagreements`) and a reader should
+pass them through untouched and render nothing for them.
 
 ### 5.1 What an empty array means
 
@@ -522,26 +534,33 @@ monitoring:
 | `evidence_refs` | list[string] | always in practice |
 
 `marker` ids come from `config/metadata_objectives.yaml` under
-`monitoring_markers:` and **may grow**. The 41 currently recognised:
+`monitoring_markers:` and **may grow**. The 42 currently recognised:
 
 ```
-alp  alt  apob  ast  bilirubin  blood_glucose  blood_pressure  bun  cortisol
-creatinine  crp  cystatin_c  egfr  estradiol  fasting_glucose  fasting_insulin
-ferritin  free_testosterone  fsh  ggt  hba1c  hdl  heart_rate  hematocrit
-hemoglobin  igf_1  ldl  lh  lipoprotein_a  platelets  prolactin  psa
-red_blood_cells  semen_analysis  shbg  testosterone  total_cholesterol
+alp  alt  apob  ast  bilirubin  blood_glucose  blood_pressure  body_temperature
+bun  cortisol  creatinine  crp  cystatin_c  egfr  estradiol  fasting_glucose
+fasting_insulin  ferritin  free_testosterone  fsh  ggt  hba1c  hdl  heart_rate
+hematocrit  hemoglobin  igf_1  ldl  lh  lipoprotein_a  platelets  prolactin
+psa  red_blood_cells  semen_analysis  shbg  testosterone  total_cholesterol
 triglycerides  tsh  uacr  uric_acid
 ```
+
+Not all of them are blood tests. A marker here is something a cited passage
+gives a reason to watch, and `body_temperature` earns its place the same way any
+of the others do — on a thermogenic the corpus instructs it directly.
 
 `category` comes from `marker_categories:` in the same file. Currently:
 
 ```
 cardiovascular  endocrine  glucose_metabolism  hematology  hepatic
-inflammation  lipids  renal  reproductive
+inflammation  lipids  metabolic  renal  reproductive
 ```
 
-This is **not** the same vocabulary as `risk_domains` (§6.8) — `inflammation` is
-a marker category and not a risk domain. Do not conflate them.
+This is **not** the same vocabulary as `risk_domains` (§6.8). `inflammation` is a
+marker category and not a risk domain; `lipids` and `glucose_metabolism` are
+marker categories and are *deliberately* not risk domains, because they name a
+marker group rather than a body system. Do not conflate the two lists, and do not
+map one onto the other.
 
 A marker is here because a cited passage gave a reason to watch it **for this
 compound**. This is not a bloodwork panel and must not be presented as one. A
@@ -549,28 +568,102 @@ marker's absence means the indexed corpus gave no such reason — a statement ab
 the corpus, never about the compound, and never a statement that the compound
 does not affect it.
 
-### 6.8 The four declared-but-empty arrays
+### 6.8 `risk_domains` — list[object]
 
-`reported_concentrations`, `risk_domains`, `lab_interferences` and
-`source_disagreements` are always `[]` in v4. Their extractors are not written.
-
-Two vocabularies are declared in `dmm/generation/metadata.py` for when they land,
-and are given here so a parser can be built against the final shape:
-
-`RISK_DOMAINS` (13):
-
-```
-cardiovascular  hematologic  lipids  hepatic  renal  endocrine  reproductive
-psychiatric  neurologic  glucose_metabolism  injection_related  dermatologic  other
+```yaml
+risk_domains:
+- domain: cardiovascular
+  concerns: [blood_pressure_effects, cardiac_remodeling]
+  evidence_refs: [E31, E84]
+- domain: hepatic
+  concerns: [liver_enzymes]
+  evidence_refs: [E12]
 ```
 
-`LAB_DIRECTIONS` (4):
+| field | type | present |
+|---|---|---|
+| `domain` | string, closed vocabulary | always |
+| `concerns` | list[string] | always, never empty on an emitted domain |
+| `evidence_refs` | list[string] | always in practice |
+
+`domain` is from `RISK_DOMAINS` (16), which is **closed** and may be switched on
+exhaustively:
+
+```
+cardiovascular  hematologic  hepatic  renal  metabolic  endocrine  reproductive
+neurologic  psychiatric  sleep  respiratory  dermatologic  musculoskeletal
+gastrointestinal  injection_related  other
+```
+
+These are body systems, not markers. LDL, HbA1c, hematocrit and ALT are markers
+and appear under `monitoring` (§6.7); `lipids` and `glucose_metabolism` are
+marker categories, not domains, and both fold into `metabolic` here.
+
+`concerns` is the granularity a reader can act on — the specific thing within the
+domain that the sources named. Concern ids come from
+`config/metadata_objectives.yaml` under `risk_domains:` and are **open**: handle
+an unknown id by passing it through, the way route ids are handled (§6.1). A
+domain is emitted only when at least one concern under it is grounded, so an
+emitted domain never has an empty `concerns` list.
+
+**Every defined domain is explicitly searched for every compound**, with its own
+retrieval queries and its own extraction pass. That is what makes the field
+systematic rather than a list of whatever the retrieved passages happened to
+mention. It is also what makes the absence of a domain readable:
+
+> the indexed corpus did not provide sufficient evidence for this report to
+> record it
+
+and **never**:
+
+> this compound has no risk in this domain.
+
+A frontend that renders a missing domain as "no known risk" has made the one
+mistake this field cannot survive. The searched-and-empty record lives in the
+dossier under `structured_metadata.risk_domain_coverage`, one entry per domain,
+which is where a reviewer confirms a domain was explored rather than skipped —
+see §8.2. It is not in the frontmatter, because a reader is shown findings and a
+reviewer is shown the search.
+
+### 6.9 `lab_interferences` — list[object]
+
+```yaml
+lab_interferences:
+- marker: testosterone
+  direction: falsely_high
+  assay: immunoassay      # omitted when no passage named one
+  evidence_refs: [E44]
+```
+
+| field | type | present |
+|---|---|---|
+| `marker` | string | always |
+| `direction` | closed vocabulary | always |
+| `assay` | string | only when a passage named a test |
+| `evidence_refs` | list[string] | always in practice |
+
+This records a compound altering the **interpretation** of a laboratory result —
+the assay reading a value that is not the true one. It is not, and must never be
+displayed as, any of three neighbouring things: an actual physiologic change in
+the marker, a recommendation to watch a marker (that is `monitoring`), or general
+organ-system risk (that is `risk_domains`). A compound that genuinely raises
+hematocrit does not appear here; one that makes an immunoassay read high does.
+
+`marker` ids come from the same `monitoring_markers:` vocabulary as §6.7 and are
+open. `direction` is from `LAB_DIRECTIONS` (4), which is **closed**:
 
 ```
 falsely_high  falsely_low  unreliable  unknown_direction
 ```
 
-Build against `[]` today. Do not synthesise these fields from the prose.
+`unknown_direction` is a real and common answer: the sources said a measurement
+is affected without saying which way it moves. `unreliable` is the stronger
+statement that the result cannot be interpreted at all. Neither is a placeholder
+and neither should be rendered as "no interference".
+
+The most useful thing in an entry is often `assay`. It is free text copied from
+the passage — "immunoassay", "LC-MS/MS", "direct RIA" — and it is verified as a
+quotation, but there is no vocabulary behind it. Display it; do not switch on it.
 
 ---
 
@@ -675,13 +768,16 @@ metadata_items  metadata_rejected  metadata_error
 
 ```json
 {
-  "schema_version": 4,
+  "schema_version": 5,
   "model": "qwen3.5:9b",
   "objectives": [{"id": "identity", "description": "...", "queries": ["..."],
                   "candidates": 441, "retrieved": 60}],
   "fields":   {"routes": [...], "forms": [...], "primary_formulation": {},
                "esters": [...], "reported_dosing": [...],
-               "pharmacokinetics": [...], "monitoring": [...]},
+               "pharmacokinetics": [...], "monitoring": [...],
+               "risk_domains": [...], "lab_interferences": [...]},
+  "risk_domain_coverage": [{"domain": "renal", "searched": true, "queries": 8,
+                            "retrieved": 41, "evidence_found": 0, "emitted": false}],
   "rejected": [{"field": "reported_dosing", "value": "mg",
                 "evidence_ids": ["E2"], "reason": "the unit 'mg' is not in the cited evidence"}],
   "evidence": [ /* provenance records, E1..En */ ]
@@ -701,8 +797,27 @@ the reason. It is not an error log — it is the difference between "nothing
 proposed this" and "something proposed it and it did not hold up", and it is the
 first place to look when a field is emptier than expected.
 
-The three `objectives` are `identity`, `dosing` and `pharmacology`, each with the
-deterministic query list it expanded to.
+`risk_domain_coverage` carries **one entry per defined risk domain**, whether or
+not that domain was emitted, and it is what makes §6.8's invariant checkable from
+outside the pipeline:
+
+| key | meaning |
+|---|---|
+| `domain` | the domain id, from the closed 16 |
+| `searched` | that this domain had its own retrieval and its own extraction pass |
+| `queries` | how many queries that retrieval issued |
+| `retrieved` | passages the domain's own retrieval selected |
+| `evidence_found` | concerns that survived grounding |
+| `emitted` | whether the domain reached the frontmatter |
+
+A domain with `searched: true`, `retrieved: 41` and `emitted: false` was explored
+and the corpus supported nothing. A domain missing from this list was not
+explored, which is a different and much weaker statement — verify coverage here,
+never from the frontmatter.
+
+`objectives` are `identity`, `dosing`, `pharmacology` and `lab_interference`,
+followed by one `risk:<domain>` objective per configured risk domain, each with
+the deterministic query list it expanded to.
 
 ### 8.3 Resolving `evidence_refs`
 
@@ -769,10 +884,12 @@ A parser is correct when all of these hold.
 **Vocabularies**
 
 - [ ] `context` (8), dose `unit` (12), `period`/`unit` on frequency (2),
-      duration `unit` (3), PK `parameter` (8), PK `unit` (7) are modelled as
-      closed enums and may be switched on exhaustively.
-- [ ] Route ids, form ids, drug class ids, ester ids, marker ids and marker
-      categories are modelled as **open** strings; an unknown value passes through.
+      duration `unit` (3), PK `parameter` (8), PK `unit` (7), risk `domain` (16)
+      and lab `direction` (4) are modelled as closed enums and may be switched on
+      exhaustively.
+- [ ] Route ids, form ids, drug class ids, ester ids, marker ids, marker
+      categories and risk `concerns` are modelled as **open** strings; an unknown
+      value passes through.
 - [ ] No code path treats `[]` as "the compound does not have any".
 
 **Semantics**
@@ -786,6 +903,10 @@ A parser is correct when all of these hold.
       sources, not deduplicated.
 - [ ] `injection` is displayed as weaker than `intramuscular`/`subcutaneous`.
 - [ ] `monitoring` is not presented as a recommended panel.
+- [ ] A risk domain that is absent is never rendered as "no risk in this domain";
+      it is rendered as nothing, or as "not recorded".
+- [ ] `lab_interferences` is displayed as being about the measurement, never as a
+      change in the marker itself.
 - [ ] Prose is never parsed for structured values.
 
 **Provenance**

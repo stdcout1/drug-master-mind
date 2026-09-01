@@ -47,11 +47,25 @@ from dmm.retrieval.hybrid_retriever import Evidence, HybridRetriever, RetrievalR
 from dmm.retrieval.planner import RetrievalPlan, RetrievalPlanner
 from dmm.retrieval.reranker import Reranker, summarize_reranking
 
-# 4 adds the structured metadata block: esters, reported human dosing, routes,
+# 4 added the structured metadata block: esters, reported human dosing, routes,
 # forms, pharmacokinetic figures and monitoring markers. A schema-3 document
-# simply has none of those keys, and `dmm.report_frontmatter` reads both, so
-# nothing has to be regenerated before a consumer works.
-REPORT_SCHEMA_VERSION = 4
+# simply has none of those keys.
+#
+# 5 fills the last two declared arrays -- `risk_domains` and `lab_interferences`
+# -- and removes two that were never going to be filled. `reported_concentrations`
+# and `source_disagreements` were declared in v4 and carried nothing, and a
+# permanent empty placeholder promises a consumer a value nothing will supply.
+#
+# The bump is because removing a key is not what v4 promised: FORMAT.md 3 tells a
+# consumer that the keys documented there are not renamed or repurposed across
+# versions. Treating an always-empty array as never having been part of the
+# contract would have been defensible and would have cost nothing; this costs one
+# constant and a table row and is the honest description of what happened.
+#
+# `dmm.report_frontmatter` reads 3, 4 and 5, and carries unrecognised keys
+# through, so a v4 report keeps its two dead keys and stays readable until it is
+# regenerated. Nothing has to be regenerated before a consumer works.
+REPORT_SCHEMA_VERSION = 5
 
 
 @dataclass

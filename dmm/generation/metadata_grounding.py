@@ -60,9 +60,14 @@ from dmm.generation.metadata import (
     DOSE_CONTEXTS,
     DOSE_UNITS,
     DURATION_UNITS,
+    FREQUENCY_PERIODS,
+    LAB_DIRECTIONS,
+    RISK_DOMAINS,
+    WEIGHT_BASED_DOSE_UNITS,
     Ester,
     Frequency,
     Grounded,
+    LabInterference,
     MetadataPolicy,
     MonitoringMarker,
     PK_PARAMETERS,
@@ -121,6 +126,15 @@ def term_in(term: str, text: str) -> bool:
     such as ``/day`` has punctuation on its left, and demanding a boundary there
     made it unmatchable inside ``5 mg/kg/day`` -- which silently dropped the
     frequency off every per-body-weight dose.
+
+    A needle that starts with a letter may also follow a digit directly, because
+    a digit running into letters is a quantity written against its unit and
+    nothing else: ``20mg``, ``100mcg``, ``5iu``. That spelling is the majority
+    here -- 3,304 glued against 2,222 spaced -- and excluding it meant a dose
+    could fail the unit check on evidence that stated the unit plainly. The
+    right-hand boundary is untouched, so ``mg`` still cannot match inside
+    ``mgcl``, and a needle that starts with a digit still cannot, so ``20`` does
+    not match inside ``120``.
     """
     needle = normalize(term)
     if not needle:
@@ -130,7 +144,9 @@ def term_in(term: str, text: str) -> bool:
         # A symbol such as "%" has no word boundary at either end, and "50%"
         # would fail a lookbehind on its own digit.
         return needle in haystack_text
-    before = r"(?<![a-z0-9])" if needle[0].isalnum() else ""
+    before = r"(?<![a-z])" if needle[0].isalpha() else (
+        r"(?<![a-z0-9])" if needle[0].isdigit() else ""
+    )
     after = r"(?![a-z0-9])" if needle[-1].isalnum() else ""
     if re.search(rf"{before}{re.escape(needle)}{after}", haystack_text):
         return True
@@ -160,6 +176,33 @@ def _cited(raw: Mapping[str, Any], by_label: Mapping[str, Evidence]) -> list[str
     ]
 
 
+# "first sentence ... third sentence", quoted as though it were one. Models do
+# this when the two halves make their point together and the middle does not.
+_ELLIPSIS = re.compile(r"\s*(?:\.\s*\.\s*\.|\u2026)\s*")
+
+
+def split_quotation(candidate: str) -> list[str]:
+    """One quotation per contiguous fragment.
+
+    Measured: a risk-domain span arrived as "It is also the mechanism behind the
+    night sweats women on tamoxifen reliably report. ... But I'd argue it's the
+    most likely explanation for the night sweats ... Tren users describe." Both
+    halves are really in the passage and two hundred characters of other material
+    sit between them, so the joined string is a quotation of nothing --
+    ``span_in``'s literal check fails and only its token fallback lets it
+    through.
+
+    Splitting is better than refusing, because both fragments are real evidence.
+    It also restores something the rest of this module depends on: adjacency. A
+    dose reads its amount and its schedule out of one span precisely because a
+    span is contiguous source text, and a stitched one could pair a figure from
+    one sentence with a frequency from another -- which is the "75 mg/week"
+    failure `validate_dose` already guards against, arriving by a different road.
+    """
+    parts = [" ".join(part.split()) for part in _ELLIPSIS.split(str(candidate or ""))]
+    return [part for part in parts if part]
+
+
 def _grounded_spans(
     raw: Mapping[str, Any],
     cited: Sequence[str],
@@ -167,16 +210,23 @@ def _grounded_spans(
     *,
     max_spans: int = 3,
 ) -> list[GroundedSpan]:
-    """Verified quotations, matched the way a `key_detail`'s spans are matched."""
+    """Verified quotations, matched the way a `key_detail`'s spans are matched.
+
+    A quotation stitched together across an ellipsis becomes one entry per
+    fragment, and every fragment has to be found on its own.
+    """
     found: list[GroundedSpan] = []
-    for candidate in strings(raw.get("supporting_spans"), limit=6):
-        for identifier in cited:
-            item = by_label[identifier]
-            if span_in(candidate, item.text):
-                found.append(GroundedSpan(candidate, identifier, "text"))
-                break
-            if span_in(candidate, merged_context(item)):
-                found.append(GroundedSpan(candidate, identifier, "context"))
+    for raw_candidate in strings(raw.get("supporting_spans"), limit=6):
+        for candidate in split_quotation(raw_candidate):
+            for identifier in cited:
+                item = by_label[identifier]
+                if span_in(candidate, item.text):
+                    found.append(GroundedSpan(candidate, identifier, "text"))
+                    break
+                if span_in(candidate, merged_context(item)):
+                    found.append(GroundedSpan(candidate, identifier, "context"))
+                    break
+            if len(found) >= max_spans:
                 break
         if len(found) >= max_spans:
             break
@@ -457,8 +507,131 @@ _MIN_FOREIGN_CHARS = 6
 _MIN_NAME_CHARS = 4
 
 
+# A transcript that mis-hears the compound's own name is worth recovering, and
+# nothing else about a near-spelling is. `Trembolone` cost a real trenbolone
+# dose: the span read "250 milligrams Trembolone per week", the name matched
+# nothing, and the amount was refused as belonging to some other substance.
+#
+# There is no general fuzzy matching here and there must not be -- one letter
+# separates a mis-transcription from a different drug, and this pipeline already
+# refused to fuzzy-match ester names for that reason. What makes this case safe
+# is an asymmetry that exists nowhere else: the compound the report is being
+# generated for is already known, so a near-spelling *of the target* can be
+# recovered while a near-spelling of anything else stays unrecognised.
+#
+# Three gates hold it there. The name has to be long, the edit budget is small
+# and measured, and a word that is itself a catalog name is never a variant of
+# anything -- `Trestolone` is two edits from `Trenbolone` and the catalog check
+# is what makes that a rule rather than an arithmetic accident.
+_MIN_VARIANT_CHARS = 8
+
+# One edit, and the budget is measured rather than chosen. Across the 459
+# distinct catalog words of eight characters or more there are seven pairs one
+# edit apart -- `metatrutide`/`retatrutide`, `testolone`/`trestolone`,
+# `sunifiram`/`unifiram` -- and thirty-nine pairs two edits apart, including
+# `andarine`/`cardarine` and `aniracetam`/`piracetam`. Every one of those pairs
+# is two different drugs. The catalog check below covers each of them by name,
+# but the density is what matters: at two edits the neighbourhood is five times
+# more crowded, so a word the catalog happens not to record is correspondingly
+# more likely to be a real and different substance.
+RECOVERY_EDITS = 1
+
+# Excluding a word from the *foreign* vocabulary is the safe direction, so it
+# gets the wider budget. Measured on a live trenbolone run: the corpus writes
+# `Trembolone`, `Tremblone`, `Tremblon` and `tremolone`, and only the first is
+# one edit away. The other three were being enrolled as foreign substances --
+# the compound's own name, mis-heard, refusing the compound's own material.
+#
+# Getting this wrong costs a locality check that does not fire, which is the
+# failure this whole check already fails towards. Getting recovery wrong
+# attributes another drug's claim to this compound. The two are not symmetric
+# and they do not get the same budget.
+EXCLUSION_EDITS = 2
+
+_WORD_CHARS = re.compile(r"[a-z0-9]+")
+
+
+def within_edits(candidate: str, name: str, budget: int = RECOVERY_EDITS) -> bool:
+    """Is the Levenshtein distance between two words within ``budget``?
+
+    Banded, and abandoned as soon as every cell in a row exceeds the budget, so
+    the cost is bounded by the budget rather than by the length of the words.
+    """
+    if abs(len(candidate) - len(name)) > budget:
+        return False
+    if candidate == name:
+        return True
+    previous = list(range(len(name) + 1))
+    for row, left in enumerate(candidate, start=1):
+        current = [row]
+        for column, right in enumerate(name, start=1):
+            current.append(
+                min(
+                    previous[column] + 1,
+                    current[column - 1] + 1,
+                    previous[column - 1] + (left != right),
+                )
+            )
+        if min(current) > budget:
+            return False
+        previous = current
+    return previous[-1] <= budget
+
+
+def _distinctive_names(compound_terms: Sequence[str], ester_ids: Mapping[str, str]) -> set[str]:
+    """The words long enough to identify the compound on their own."""
+    names: set[str] = set()
+    for term in compound_terms:
+        for word in normalize(term).split():
+            if len(word) >= _MIN_VARIANT_CHARS and word not in ester_ids:
+                names.add(word)
+    return names
+
+
+def transcription_variant(
+    text: str,
+    compound_terms: Sequence[str],
+    *,
+    ester_ids: Mapping[str, str] | None = None,
+    foreign_names: Sequence[str] = (),
+    budget: int = RECOVERY_EDITS,
+) -> str:
+    """A word in ``text`` that is a near miss of this compound's own name.
+
+    Returns the name it was recovered as, or "" when nothing in the text is one.
+    A word that the compound catalog records for some other substance is never a
+    variant, however close it sits: that is a different drug spelled correctly,
+    not this one spelled badly.
+
+    ``budget`` is one edit for recovery and wider for exclusion; see
+    ``RECOVERY_EDITS`` and ``EXCLUSION_EDITS`` for why those are different
+    numbers and not one number used twice.
+    """
+    names = _distinctive_names(compound_terms, ester_ids or {})
+    if not names:
+        return ""
+    known = {
+        word
+        for name in foreign_names
+        for word in normalize(name).split()
+        if len(word) >= _MIN_VARIANT_CHARS
+    }
+    for token in _WORD_CHARS.findall(normalize(text)):
+        if len(token) < _MIN_VARIANT_CHARS or token in names or token in known:
+            continue
+        for name in names:
+            if within_edits(token, name, budget):
+                return name
+    return ""
+
+
 def names_compound(
-    text: str, compound_terms: Sequence[str], ester_ids: Mapping[str, str] | None = None
+    text: str,
+    compound_terms: Sequence[str],
+    ester_ids: Mapping[str, str] | None = None,
+    *,
+    foreign_names: Sequence[str] = (),
+    recover_variants: bool = False,
 ) -> bool:
     """Does ``text`` refer to the compound this report is about?
 
@@ -471,6 +644,12 @@ def names_compound(
     compound's alias list carries one, so matching on `acetate` would read a
     passage about any acetate as a passage about this one -- which is the mistake
     this section exists to stop, made in the other direction.
+
+    ``recover_variants`` adds the last resort: a word that is one letter away
+    from this compound's own name and is not a catalog name in its own right.
+    Off by default, because the caller that builds the foreign-name list asks
+    this question about *other* compounds and a near-spelling there would quietly
+    shrink the vocabulary the locality check runs on.
     """
     if any_term_in(list(compound_terms), text):
         return True
@@ -482,6 +661,12 @@ def names_compound(
                 continue
             if term_in(cleaned, text):
                 return True
+    if recover_variants:
+        return bool(
+            transcription_variant(
+                text, compound_terms, ester_ids=esters, foreign_names=foreign_names
+            )
+        )
     return False
 
 
@@ -505,6 +690,135 @@ def foreign_substance(
             if len(name) >= _MIN_FOREIGN_CHARS and term_in(name, clause):
                 return name
     return ""
+
+
+# How many distinct sources have to label an entity before it is treated as a
+# substance. The same rule the ester promotion gate runs on, for the same reason:
+# one transcript is not enough to tell a real name from a mis-hearing.
+DEFAULT_MIN_SOURCES_FOR_ENTITY = 2
+
+# An entity longer than this many words is a phrase rather than a name. Two words
+# are allowed only when the second is an ester, which is how the corpus writes
+# "boldenone undecylenate".
+_MAX_ENTITY_WORDS = 2
+
+
+def _policy_terms(policy: MetadataPolicy) -> set[str]:
+    """Every word this policy already recognises as something other than a name.
+
+    A route, a form, a class, a marker, a unit, a PK parameter, a population word
+    or a marker category is not a substance, and each of them is already written
+    down. Reusing those lists is what keeps the stoplist below to the words no
+    other vocabulary has a reason to carry.
+    """
+    known: set[str] = set()
+    tables = (
+        policy.routes,
+        policy.forms,
+        policy.drug_classes,
+        policy.markers,
+        policy.dose_units,
+        policy.pk_parameters,
+        policy.pk_units,
+        policy.duration_units,
+    )
+    for table in tables:
+        for key, spellings in table.items():
+            known.add(normalize(key.replace("_", " ")))
+            known.update(normalize(spelling) for spelling in spellings)
+    known.update(normalize(value) for value in policy.marker_categories.values())
+    known.update(normalize(term) for term in policy.human_terms)
+    known.update(normalize(term) for term in policy.animal_terms)
+    known.update(normalize(term) for term in policy.non_substance_entities)
+    known.update(normalize(domain.replace("_", " ")) for domain in RISK_DOMAINS)
+    # Risk concerns and interference wording are the largest source of entity
+    # labels that are outcomes rather than names -- `gynecomastia`, `insomnia`,
+    # `cross-reactivity`. They are already written down for their own fields, so
+    # this list does not have to repeat them in the stoplist.
+    for spec in policy.risk_domains.values():
+        for concern, spellings in spec.concerns.items():
+            known.add(normalize(concern.replace("_", " ")))
+            known.update(normalize(spelling) for spelling in spellings)
+    known.update(normalize(term) for term in policy.interference_terms)
+    for direction, spellings in policy.lab_directions.items():
+        known.add(normalize(direction.replace("_", " ")))
+        known.update(normalize(spelling) for spelling in spellings)
+    return {term for term in known if term}
+
+
+def substance_entities(
+    evidence: Sequence[Evidence],
+    *,
+    policy: MetadataPolicy,
+    compound_terms: Sequence[str] = (),
+    catalog_names: Sequence[str] = (),
+    min_sources: int = DEFAULT_MIN_SOURCES_FOR_ENTITY,
+) -> list[str]:
+    """Substance names from atomic fact payloads that the catalog does not record.
+
+    The locality vocabulary is `catalog/compounds.json`, which is the record this
+    repository already builds rather than a hand-written list of words. What it
+    does not contain is a research chemical, a brand the catalog spells
+    differently, or an ordinary drug outside the PED domain -- and a route or a
+    form stated about one of those can leak onto the report compound.
+
+    The fix is a second vocabulary rather than a smarter matcher. Atomic facts
+    already carry entity labels, they already name substances the catalog does
+    not, and they are already in the index; this reads them off the evidence the
+    stage retrieved anyway, so it costs no call and no pass over the store.
+
+    Precision is what matters, because a name in this list can only ever *refuse*
+    something. Five gates: the label has to look like a name rather than a
+    phrase, it must not be a word one of the existing vocabularies already
+    accounts for, it must not be a name of the compound being reported on, it
+    must not be a near-spelling of one either, and two distinct sources have to
+    have labelled a fact with it. Coverage grows as fact extraction covers more
+    of the corpus, which is the reason to re-measure this after that extraction
+    rather than before it.
+
+    ``catalog_names`` is the guard on the near-spelling gate: a word the catalog
+    records is a different drug spelled correctly and stays foreign.
+    """
+    known = _policy_terms(policy)
+    esters = policy.ester_vocabulary
+    sources: dict[str, set[str]] = {}
+    surfaces: dict[str, str] = {}
+    for item in evidence:
+        for raw in item.payload.get("entities") or []:
+            surface = " ".join(str(raw).split())
+            key = normalize(surface)
+            words = key.split()
+            if len(key) < _MIN_FOREIGN_CHARS or not words:
+                continue
+            if len(words) > _MAX_ENTITY_WORDS:
+                continue
+            if len(words) == _MAX_ENTITY_WORDS and words[-1] not in esters:
+                continue
+            if key in known or any(word in known for word in words):
+                continue
+            if names_compound(surface, compound_terms, esters):
+                continue
+            # Measured, and it inverted the feature: a live trenbolone run
+            # enrolled `Trembolone`, `Tremblone`, `Tremblon` and `tremolone` as
+            # foreign substances. Those are the compound's own name mis-heard,
+            # and listing them here makes the locality check refuse the
+            # compound's own material -- the exact failure the transcription
+            # recovery exists to fix, arriving through the other door.
+            if transcription_variant(
+                surface,
+                compound_terms,
+                ester_ids=esters,
+                foreign_names=catalog_names,
+                budget=EXCLUSION_EDITS,
+            ):
+                continue
+            sources.setdefault(key, set()).add(item.source_id or item.key)
+            surfaces.setdefault(key, surface)
+    return sorted(
+        (surfaces[key] for key, seen in sources.items() if len(seen) >= min_sources),
+        key=len,
+        reverse=True,
+    )
 
 
 def local_to_compound(
@@ -536,7 +850,13 @@ def local_to_compound(
         # route, and it is that one the route has to answer for.
         if not any_term_in(list(spellings), span):
             continue
-        if names_compound(span, compound_terms, ester_ids):
+        if names_compound(
+            span,
+            compound_terms,
+            ester_ids,
+            foreign_names=foreign_names,
+            recover_variants=True,
+        ):
             return True, ""
         named = foreign_substance(span, spellings, foreign_names)
         if not named:
@@ -550,6 +870,7 @@ def _stated_of_compound(
     spellings: Sequence[str],
     compound_terms: Sequence[str],
     ester_ids: Mapping[str, str] | None = None,
+    foreign_names: Sequence[str] = (),
 ) -> bool:
     """Does one span write this term *and* name this compound?
 
@@ -567,7 +888,13 @@ def _stated_of_compound(
     if not compound_terms:
         return True
     return any(
-        names_compound(span, compound_terms, ester_ids)
+        names_compound(
+            span,
+            compound_terms,
+            ester_ids,
+            foreign_names=foreign_names,
+            recover_variants=True,
+        )
         for span in spans
         if any_term_in(list(spellings), span)
     )
@@ -633,26 +960,44 @@ def validate_term(
     if rejection is not None:
         return None, rejection
     assert grounding is not None
-    span_texts = [span.text for span in grounding.spans]
 
-    supported: list[str] = []
+    supported: list[tuple[str, list[GroundedSpan]]] = []
     elsewhere = ""
+    unquoted = ""
     for key in keys:
         spellings = [key.replace("_", " "), *vocabulary[key]]
         if not any_term_in(spellings, grounding_text):
+            continue
+        # The item's own quotation has to contain the term it asserts. Measured:
+        # a `fluid_balance` concern was published quoting "Some progestins lower
+        # nitric oxide ... so the vessels stiffen", which says nothing about
+        # fluid. The passage did mention fluid retention elsewhere, which is why
+        # the check above passed -- but a reviewer opening the dossier is shown
+        # the span as the evidence for the concern, and that span was evidence
+        # for something else. Same standard a dose's amount is held to.
+        carrying = [span for span in grounding.spans if any_term_in(spellings, span.text)]
+        if not carrying:
+            unquoted = unquoted or key
             continue
         # The term is in the evidence. Whether the evidence was talking about
         # this compound when it wrote it is a separate question, and one a
         # presence check cannot ask: a trenbolone report published `injection`
         # on the strength of a span reading "injectable testosterone".
+        # The term is in the evidence. Whether the evidence was talking about
+        # this compound when it wrote it is a separate question, and one a
+        # presence check cannot ask: a trenbolone report published `injection`
+        # on the strength of a span reading "injectable testosterone".
+        carried = [span.text for span in carrying]
         if require_compound_named:
-            if not _stated_of_compound(span_texts, spellings, compound_terms, ester_ids):
+            if not _stated_of_compound(
+                carried, spellings, compound_terms, ester_ids, foreign_names
+            ):
                 elsewhere = elsewhere or "another substance"
                 continue
-            supported.append(key)
+            supported.append((key, carrying))
             continue
         local, named = local_to_compound(
-            span_texts,
+            carried,
             spellings,
             compound_terms=compound_terms,
             foreign_names=foreign_names,
@@ -661,7 +1006,7 @@ def validate_term(
         if not local:
             elsewhere = named
             continue
-        supported.append(key)
+        supported.append((key, carrying))
     if not supported:
         if elsewhere:
             return None, _rejection(
@@ -671,10 +1016,33 @@ def validate_term(
                 f"the quoted span attributes this {noun} to {elsewhere!r}, "
                 "not to this compound",
             )
+        if unquoted:
+            return None, _rejection(
+                field,
+                unquoted,
+                grounding.evidence_ids,
+                f"the evidence mentions this {noun} but no quoted span does",
+            )
         return None, _rejection(
             field, keys[0], grounding.evidence_ids, "the term is not in the cited evidence"
         )
-    return [Term(id=key, grounding=grounding) for key in supported], None
+    # Each term keeps only the spans that write it, so the dossier shows a
+    # reviewer the quotation that supports *this* term rather than every
+    # quotation the entry happened to carry.
+    return [
+        Term(
+            id=key,
+            grounding=Grounded(
+                evidence_ids=list(
+                    dict.fromkeys(
+                        [span.evidence_id for span in spans] + list(grounding.evidence_ids)
+                    )
+                ),
+                spans=list(spans),
+            ),
+        )
+        for key, spans in supported
+    ], None
 
 
 # -- dosing -------------------------------------------------------------------
@@ -696,6 +1064,50 @@ def _canonical_unit(raw: Any, table: Mapping[str, Sequence[str]], allowed: Seque
             if folded == str(spelling).casefold():
                 return canonical
     return spelled
+
+
+# "500 mg/week" written as a unit. Measured, and it cost every dose on a full
+# trenbolone run: the extractor answered `{"unit": "mg/week"}` with no
+# `frequency` on 14 of 17 entries and `{"unit": "mg/day"}` on the other 3, and
+# `mg/week` is not a dose unit -- so all seventeen were refused as "no amount
+# with a supported unit" and the report published `reported_dosing: []`.
+#
+# The entries were right. "50 to 75 milligrams intramuscularly or subcutaneously
+# weekly" is an amount and a schedule, and writing the schedule into the unit is
+# a formatting choice rather than a different claim. Splitting it is exact
+# arithmetic on a string: `mg/week` is `mg` once a week and nothing else.
+#
+# It is not the same as `mg/kg`. A per-body-weight unit is a different kind of
+# quantity -- it is not a dose until a body mass is chosen -- and it stays whole,
+# which is why only the two `FREQUENCY_PERIODS` are read as a suffix here.
+_UNIT_SCHEDULE = re.compile(
+    rf"^(?P<unit>.+?)\s*/\s*(?P<period>{'|'.join(FREQUENCY_PERIODS)})s?$", re.IGNORECASE
+)
+
+
+def split_unit_schedule(raw: Any) -> tuple[str, Frequency | None]:
+    """Separate a unit that has a schedule written into it.
+
+    ``mg/week`` becomes ``mg`` once a week. Anything else is returned unchanged
+    with no frequency, including every per-body-weight unit.
+
+    The frequency this produces is a candidate, not a fact: it goes through the
+    same wording check every other frequency does, so an entry whose evidence
+    never says "weekly" loses it exactly as it would have if the extractor had
+    put it in the field.
+    """
+    text = str(raw or "").strip()
+    match = _UNIT_SCHEDULE.match(text)
+    if not match:
+        return text, None
+    unit = match.group("unit").strip()
+    if not unit or unit.casefold() in {value.casefold() for value in WEIGHT_BASED_DOSE_UNITS}:
+        return text, None
+    # A per-body-weight unit with a schedule on it -- `mg/kg/day` -- is already a
+    # spelling of `mg/kg` in the policy table, so leaving it whole is right.
+    if any(unit.casefold().endswith(f"/{basis}") for basis in ("kg", "lb")):
+        return text, None
+    return unit, Frequency(count=1, period=match.group("period").casefold())
 
 
 def _quantity(
@@ -746,7 +1158,11 @@ def validate_dose(
     # Read before the population gate, because how strict that gate has to be
     # depends on what shape the dose is.
     raw_dose = raw.get("dose") if isinstance(raw.get("dose"), dict) else {}
-    dose = _quantity(raw_dose, table=policy.dose_units, allowed=DOSE_UNITS)
+    # A schedule written into the unit is separated before the unit is read, so
+    # `{"unit": "mg/week"}` is the amount it plainly is rather than a unit this
+    # schema has never heard of.
+    bare_unit, implied = split_unit_schedule(raw_dose.get("unit"))
+    dose = _quantity({**raw_dose, "unit": bare_unit}, table=policy.dose_units, allowed=DOSE_UNITS)
     if dose is None:
         return None, _rejection(
             "reported_dosing",
@@ -766,6 +1182,50 @@ def validate_dose(
             grounding.evidence_ids,
             "a dose of zero is a statement that it is not taken, not a reported dose",
         )
+    # -- the rule, rather than the arithmetic somebody did with it ----------
+    # Two failures share one shape: a span that states a dose per unit of body
+    # weight, and an entry that records an absolute amount.
+    #
+    # Measured, and the largest error this feature has produced: the span "one
+    # milligram per one pound of body weight" was recorded as `1 mg` weekly. For
+    # a 200-pound reader the source said 200 mg and the report said 1 -- wrong
+    # by a factor of the reader's own body weight, and far worse than saying
+    # nothing. Measured again on the same compound, in the other direction: "1
+    # mg/lb, therefore a 225 lb person would use 225 mg" was recorded as `225
+    # mg/week`. Nothing published was false, but the entry was the worked
+    # example rather than the claim behind it, and a reader at 180 pounds was
+    # shown a figure computed for somebody else.
+    #
+    # So the rule is preferred over the example, deterministically, and only
+    # when the span writes the rule out. This is pattern work over verified
+    # source text rather than another clause competing for a model's attention,
+    # and it never derives a rule the source did not state -- dividing an
+    # absolute dose by a body weight the passage happens to mention would invent
+    # a per-weight figure nobody wrote. When the span states a per-weight dose
+    # and no rule can be read from it unambiguously, the entry is still refused:
+    # the unit is not guessed at, because guessing is choosing between `mg/lb`
+    # and `mg/kg` on the speaker's behalf. And the rule has to account for the
+    # amount the extractor recorded -- see `rule_explains` -- so a span carrying
+    # a rule and an unrelated absolute dose beside it is refused rather than
+    # rewritten into the other claim.
+    rule_span = ""
+    if not dose.weight_based and _PER_BODY_WEIGHT.search(with_number_words(span_text)):
+        for span in grounding.spans:
+            rule = body_weight_rule(span.text, policy)
+            if rule is not None and rule_explains(rule, dose, span.text):
+                dose, rule_span = rule, span.text
+                break
+        else:
+            return None, _rejection(
+                "reported_dosing",
+                dose.unit,
+                grounding.evidence_ids,
+                "the quoted span states a dose per unit of body weight, but the entry "
+                f"records an absolute amount in {dose.unit}",
+            )
+
+    # Checked after the substitution above, so a recovered rule answers for its
+    # own unit rather than for the one the extractor wrote.
     if not any_term_in([dose.unit, *policy.dose_units.get(dose.unit, ())], grounding_text):
         return None, _rejection(
             "reported_dosing",
@@ -773,57 +1233,67 @@ def validate_dose(
             grounding.evidence_ids,
             f"the unit {dose.unit!r} is not in the cited evidence",
         )
-    if not dose.weight_based and _PER_BODY_WEIGHT.search(with_number_words(span_text)):
-        # Measured, and the largest error this feature has produced: the span
-        # "one milligram per one pound of body weight" was recorded as `1 mg`
-        # weekly. For a 200-pound reader the source said 200 mg and the report
-        # said 1 -- wrong by a factor of the reader's own body weight, and far
-        # worse than saying nothing. The unit is not inferred here, because
-        # inferring it would be guessing at which of `mg/lb` and `mg/kg` the
-        # speaker meant; the entry is refused and the reason recorded.
-        return None, _rejection(
-            "reported_dosing",
-            dose.unit,
-            grounding.evidence_ids,
-            "the quoted span states a dose per unit of body weight, but the entry "
-            f"records an absolute amount in {dose.unit}",
-        )
 
     # -- population ---------------------------------------------------------
     # A dose from an animal experiment must not reach this schema at all: not
     # with a caveat, not under a different context value. The evidence itself is
     # untouched and stays available to a toxicology, renal or mechanism section.
     #
-    # Two gates, and the scope of the first widens for a per-body-weight dose.
-    # `mg/kg` is how nearly every animal dose is written, and it used to be
-    # refused outright on that basis -- which also threw away true human figures,
-    # so the ban is gone and this carries the weight instead. For an absolute
-    # dose an animal term has to appear in the quoted span; for a per-kg dose it
-    # only has to appear anywhere in the cited evidence, because "5 mg/kg/day"
-    # beside a paragraph about rats is not a human dose however the span reads.
-    animal_scope = grounding_text if dose.weight_based else span_text
+    # The animal check carries this alone. There used to be a second gate
+    # requiring positive evidence of a human, and it was removed because it was
+    # refusing the corpus's most characteristic dosing material: a wiki cycle
+    # template reading "Weeks 1-16: Equipoise, 200-250 mg, E3.5D (400-500mg per
+    # week)" names no human, and nobody writes that for a horse. Measured across
+    # three compounds, two of them veterinary drugs: it refused all 12 of
+    # equipoise's doses, 3 of 16 on trenbolone and 6 of 17 on boldenone, and
+    # every one of the nine distinct entries it cost was a human performance dose
+    # -- tiered ranges, cycle protocols, "start at 5mg ED". Not one was
+    # veterinary. In a corpus of performance-use material, silence about the
+    # species is not evidence of a horse.
+    #
+    # So the rule is now: a dose is human unless something says otherwise. What
+    # "says otherwise" means is graded by how close the animal wording sits and
+    # by whether anything human is present at all.
+    #
+    #   in the quoted span            always refuses
+    #   anywhere in the cited evidence  refuses a per-body-weight dose, because
+    #                                   `mg/kg` is how nearly every animal dose
+    #                                   is written
+    #   anywhere in the cited evidence  refuses an absolute dose too, but only
+    #                                   when nothing in that evidence indicates a
+    #                                   human
+    #
+    # The last line is the backstop that replaces the old gate, and the condition
+    # on it is what keeps it honest: "animal" appears in a chunk that also says
+    # "I would recommend everybody to start a little bit lower at maybe 250 to
+    # 300 milligrams per week and assess your tolerance", and refusing that
+    # measured, plainly human recommendation for a passing mention elsewhere in
+    # the same 1,400 characters is the false rejection this feature spends real
+    # information on.
+    #
+    # `human_terms` is therefore no longer a gate. It only ever rescues a dose
+    # from the widened animal scope; it can never refuse one.
+    human = any_term_in(policy.human_terms, grounding_text)
+    wide = dose.weight_based or not human
+    animal_scope = grounding_text if wide else span_text
     animal = [term for term in policy.animal_terms if term_in(term, animal_scope)]
     if animal:
-        where = "cited evidence" if dose.weight_based else "supporting span"
+        where = "cited evidence" if wide else "supporting span"
         return None, _rejection(
             "reported_dosing",
             context,
             grounding.evidence_ids,
             f"the {where} describes animal dosing ({', '.join(animal[:3])})",
         )
-    if not any_term_in(policy.human_terms, grounding_text):
-        return None, _rejection(
-            "reported_dosing",
-            context,
-            grounding.evidence_ids,
-            "no evidence that this dose describes humans",
-        )
 
     # A schedule is grounded on its wording, not on its digits -- see
     # `frequency_terms`. An unsupported one is dropped rather than failing the
     # entry, leaving an amount with no frequency, which is a shape this schema
     # is built to carry and which produces no derived weekly figure.
-    frequency = read_frequency(raw.get("frequency"))
+    # The entry's own field first; the unit's suffix next; the quoted span last.
+    # Where more than one exists they nearly always agree, and where they do not,
+    # the field the schema asks for is the one the extractor meant to fill.
+    frequency = read_frequency(raw.get("frequency")) or implied or frequency_from_span(span_text)
     if frequency is not None and not any_term_in(frequency_terms(frequency), grounding_text):
         frequency = None
     duration = _quantity(raw.get("duration"), table=policy.duration_units, allowed=DURATION_UNITS)
@@ -881,13 +1351,55 @@ def validate_dose(
     # 100 to 200 milligrams of 5-HT" -- which was published as a trenbolone dose
     # of 700-1400 mg/week. Every other check passed: human, in-span, unit
     # present, unambiguous. It was simply a dose of a different substance.
+    # Read through `names_compound` rather than by direct comparison, so a
+    # transcript that mis-hears the compound's own name does not hand its dose
+    # to a substance that does not exist. Measured: "250 milligrams Trembolone
+    # per week" was refused because `Trembolone` matches nothing.
     named = attributed_substance(span_text, dose.unit, policy.dose_units.get(dose.unit, ()))
-    if named and compound_terms and not any_term_in(list(compound_terms), named):
+    if (
+        named
+        and compound_terms
+        and not names_compound(
+            named,
+            compound_terms,
+            policy.ester_vocabulary,
+            foreign_names=foreign_names,
+            recover_variants=True,
+        )
+    ):
         return None, _rejection(
             "reported_dosing",
             named,
             grounding.evidence_ids,
             f"the quoted span attributes this amount to {named!r}, not to this compound",
+        )
+
+    # `attributed_substance` reads "150 milligrams *of* trenbolone" and only that
+    # shape. Sources write the other one just as often and it slipped through:
+    # the span "750 milligrams testosterone intramuscularly weekly" was published
+    # as a trenbolone dose of 750 mg/week, with no `of` for the check above to
+    # find. Every other gate passed, because every other gate was satisfied -- it
+    # is a real human dose, correctly quoted, of a different drug.
+    #
+    # So the clause carrying the amount answers the same locality question a
+    # route's clause answers, through the same function: a clause that names
+    # another catalog compound and not this one is not about this one. A dose
+    # naming no substance at all still inherits whatever the passage is about,
+    # which is the common case and stays untouched.
+    unit_spellings = [dose.unit, *policy.dose_units.get(dose.unit, ())]
+    local, elsewhere = local_to_compound(
+        [span.text for span in grounding.spans],
+        unit_spellings,
+        compound_terms=compound_terms,
+        foreign_names=foreign_names,
+        ester_ids=policy.ester_vocabulary,
+    )
+    if not local:
+        return None, _rejection(
+            "reported_dosing",
+            elsewhere,
+            grounding.evidence_ids,
+            f"the quoted span attributes this amount to {elsewhere!r}, not to this compound",
         )
 
     # The duration is a secondary attribute and routinely sits in the clause next
@@ -935,6 +1447,11 @@ def validate_dose(
         for item in cited_items
     ):
         reported = grounding.spans[0].text if grounding.spans else ""
+    if rule_span:
+        # The published amount is the rule now, so the wording beside it has to
+        # be the wording that states the rule. Leaving the extractor's own
+        # quotation would print `1 mg/lb` under a sentence about 225 pounds.
+        reported = rule_span
     if len(reported) > reported_text_chars:
         reported = reported[: reported_text_chars - 1].rstrip() + "…"
 
@@ -969,7 +1486,21 @@ def frequency_terms(frequency: Frequency) -> list[str]:
     """
     if frequency.count is not None and frequency.period:
         period = frequency.period
-        terms = [f"per {period}", f"a {period}", f"/{period}", f"each {period}", f"every {period}"]
+        # Both slash spellings: `normalize` keeps punctuation, so "/week" does not
+        # match a source that wrote "150 mg / week" -- which is how this corpus
+        # writes it often enough to have cost two grounded doses their weekly
+        # figure on one equipoise run.
+        terms = [
+            f"per {period}", f"a {period}", f"/{period}", f"/ {period}",
+            f"each {period}", f"every {period}",
+        ]
+        # The E-code spellings, so a schedule read out of "20mg ED" or "250 mg
+        # E3.5D" can be grounded on the wording the source actually used. Every
+        # other spelling here is prose; this corpus mostly writes the code.
+        if period == "day" and frequency.count == 1:
+            terms.append("ed")
+        if period == "week" and frequency.count in (1, 2):
+            terms.append("e7d" if frequency.count == 1 else "e3.5d")
         if frequency.count == 1:
             terms += [f"{period}ly" if period == "week" else "daily", f"once a {period}"]
         else:
@@ -983,11 +1514,133 @@ def frequency_terms(frequency: Frequency) -> list[str]:
         return terms
     if frequency.every is not None and frequency.unit:
         unit = frequency.unit
-        terms = [f"every {frequency.every} {unit}s", f"every {frequency.every} {unit}"]
+        terms = [
+            f"every {frequency.every} {unit}s",
+            f"every {frequency.every} {unit}",
+            f"e{frequency.every}d" if unit == "day" else "",
+        ]
         if frequency.every == 2:
             terms += [f"every other {unit}", f"every second {unit}", "eod" if unit == "day" else ""]
         return [term for term in terms if term]
     return []
+
+
+# The schedules a span may state, each with the wording that identifies *it*.
+#
+# `frequency_terms` cannot be reused wholesale here, and the reason is worth
+# stating: it emits the shared base spellings -- "per day", "a day", "each day"
+# -- for every count, because its job is to check a schedule the extractor
+# already chose. Reading a schedule *out* of a span is the opposite direction,
+# so "50mgs per day" matched once-a-day, twice-a-day and three-times-a-day alike
+# and was discarded as ambiguous. Each candidate below carries only the spellings
+# that distinguish it.
+_SPECIFIC_SCHEDULES: tuple[tuple[Frequency, tuple[str, ...]], ...] = (
+    (Frequency(every=2, unit="day"),
+     ("every other day", "every second day", "eod", "every 2 days", "every two days")),
+    (Frequency(count=2, period="day"),
+     ("twice a day", "twice daily", "2 times a day", "2 times per day", "two times a day")),
+    (Frequency(count=3, period="day"),
+     ("three times a day", "3 times a day", "3 times per day", "thrice a day")),
+    (Frequency(count=2, period="week"),
+     ("twice a week", "twice weekly", "2 times a week", "2 times per week",
+      "two times a week")),
+    (Frequency(count=3, period="week"),
+     ("three times a week", "3 times a week", "3 times per week", "thrice a week")),
+)
+
+_GENERIC_SCHEDULES: tuple[tuple[Frequency, tuple[str, ...]], ...] = (
+    (Frequency(count=1, period="week"),
+     ("per week", "a week", "each week", "every week", "weekly", "once a week")),
+    (Frequency(count=1, period="day"),
+     ("per day", "a day", "each day", "every day", "daily", "once a day")),
+)
+
+# "50-75 mg / week". The slash idiom is the commonest way this corpus writes a
+# schedule and `normalize` turns the slash into a space, so matching on the bare
+# period word is the only thing left -- and that would read "for one week", a
+# duration, as a weekly schedule. Requiring the slash keeps the two apart.
+_SLASH_PERIOD = re.compile(r"/\s*(day|week)s?\b", re.IGNORECASE)
+
+# The dosing shorthand, which this corpus writes far more often than it writes
+# the schedule out in words: ED 281 times, EOD 208, E3D 102, E3.5D 72, and a
+# tail of E2D/E4D/E5D/E7D at 37. Only EOD was understood, so about 490 stated
+# schedules were reaching the reader as an amount with no schedule at all.
+#
+# `ED` is the member that needs care, because it is also erectile dysfunction --
+# a frequent enough subject here to matter. Requiring a quantity immediately
+# before it separates the two cleanly: of 417 bare "ED"s in the corpus 238 sit
+# against a number and 9 mean the condition, and not one of the 9 does both.
+_EVERY_DAY_CODE = re.compile(r"\d\s*(?:mg|mcg|ug|g|iu)?\s*/?\s*\bED\b", re.IGNORECASE)
+_EVERY_N_DAYS_CODE = re.compile(r"\bE\s?(\d+(?:\.\d+)?)\s?D\b", re.IGNORECASE)
+
+
+def _code_frequency(span: str) -> Frequency | None:
+    """The schedule an E-code states, when it can be represented exactly.
+
+    ``Frequency.every`` is a whole number of days, so a fractional interval is
+    only representable when it divides the week evenly -- which E3.5D does, at
+    exactly twice a week. An interval that does not is left unread rather than
+    rounded, because rounding E3.5D to "every 3 days" would publish a weekly
+    figure 14% too high while looking just as grounded as a true one.
+    """
+    text = str(span or "")
+    codes = {match.group(1) for match in _EVERY_N_DAYS_CODE.finditer(text)}
+    if _EVERY_DAY_CODE.search(text):
+        codes.add("1")
+    if len(codes) != 1:
+        return None
+    days = float(codes.pop())
+    if days <= 0:
+        return None
+    if days == 1:
+        return Frequency(count=1, period="day")
+    if days.is_integer():
+        if days % 7 == 0:
+            return Frequency(count=1, period="week") if days == 7 else None
+        return Frequency(every=int(days), unit="day")
+    if (7 / days).is_integer():
+        return Frequency(count=int(7 / days), period="week")
+    return None
+
+
+def frequency_from_span(span: str) -> Frequency | None:
+    """The schedule a span states, when it states exactly one.
+
+    Measured on equipoise: ten grounded doses reached the frontmatter reading
+    "Dosage: 50-75 mg / week" and "Beginner / intermediate: 200-600 mg/week",
+    and every one of them published with no ``normalized`` figure -- the
+    extractor put the schedule in neither the `frequency` field nor the unit, and
+    it was sitting in the quotation the whole time.
+
+    Read from the span rather than the passage, for the reason every other
+    reading here is: the span is the model's own quotation of the claim it is
+    making. A span that states two different schedules determines neither, so
+    nothing is returned and the entry keeps its amount without a weekly figure.
+
+    A specific schedule beats a generic one, because "twice a day" contains "a
+    day" and only one of them is what the source said.
+    """
+    coded = _code_frequency(span)
+    if coded is not None:
+        return coded
+
+    specific = [
+        frequency for frequency, terms in _SPECIFIC_SCHEDULES if any_term_in(list(terms), span)
+    ]
+    if specific:
+        return specific[0] if len(specific) == 1 else None
+
+    generic = [
+        frequency for frequency, terms in _GENERIC_SCHEDULES if any_term_in(list(terms), span)
+    ]
+    slashed = {match.group(1).casefold() for match in _SLASH_PERIOD.finditer(str(span or ""))}
+    for period in slashed:
+        candidate = Frequency(count=1, period=period)
+        if not any(existing.period == period for existing in generic):
+            generic.append(candidate)
+    if len(generic) != 1:
+        return None
+    return generic[0]
 
 
 def amounts_in(span: str, unit: str, spellings: Sequence[str]) -> set[str]:
@@ -1012,6 +1665,115 @@ def amounts_in(span: str, unit: str, spellings: Sequence[str]) -> set[str]:
             number = float(match.group(1))
             found.add(str(int(number)) if number.is_integer() else str(number))
     return found
+
+
+# A figure written directly against a unit, keeping a range whole. Both ends are
+# optional in the sense that "1 mg/lb" has one and "0.5 to 1 mg/kg" has two, and
+# a range is one claim rather than two figures that happen to be adjacent.
+_AMOUNT_RANGE = r"(\d+(?:\.\d+)?)(?:\s*(?:-|–|to|through)\s*(\d+(?:\.\d+)?))?"
+
+
+def body_weight_rule(span: str, policy: MetadataPolicy) -> Quantity | None:
+    """The per-body-weight rule a span states, when it states exactly one.
+
+    A source that gives a rule and then works it out has claimed the rule:
+
+        no more than one milligram per pound, so at 225 pounds that is 225
+        milligrams a week
+
+    ``1 mg/lb`` is what that source is asserting, and it is true for a reader of
+    any weight. ``225 mg`` is an illustration of it for somebody else, and a
+    reader at 180 pounds shown 225 has been given a figure computed for a body
+    that is not theirs. Both are things the passage says; only one is the claim.
+
+    The rule is *read*, never derived. Dividing a stated absolute dose by a body
+    weight the passage happens to mention would produce a per-weight figure
+    nobody wrote, which is the opposite of the point -- so the number and the
+    per-weight unit both have to be written against each other in the span.
+
+    ``None`` unless the reading is unambiguous. A span naming two different
+    per-weight amounts, or amounts in two different per-weight units, does not
+    determine which one the entry is about, and guessing is how a figure gets
+    invented.
+    """
+    text = with_number_words(span)
+    readings: dict[str, set[tuple[float, ...]]] = {}
+    for unit in WEIGHT_BASED_DOSE_UNITS:
+        for spelling in {unit, *policy.dose_units.get(unit, ())}:
+            cleaned = with_number_words(spelling)
+            if not cleaned:
+                continue
+            pattern = rf"{_AMOUNT_RANGE}\s*{re.escape(cleaned)}(?![a-z0-9])"
+            for match in re.finditer(pattern, text):
+                low = float(match.group(1))
+                high = None if match.group(2) is None else float(match.group(2))
+                numbers = (low,) if high is None else (min(low, high), max(low, high))
+                readings.setdefault(unit, set()).add(numbers)
+    if len(readings) != 1:
+        return None
+    ((unit, values),) = readings.items()
+    if len(values) != 1:
+        return None
+    numbers = next(iter(values))
+    raw = (
+        {"value": numbers[0]}
+        if len(numbers) == 1
+        else {"min": numbers[0], "max": numbers[1]}
+    )
+    return read_quantity({**raw, "unit": unit}, units=DOSE_UNITS)
+
+
+# Body weights a span states, per per-weight unit. Only the weight word that
+# matches the rule's own basis counts: a rule in `mg/lb` is worked out against
+# pounds, and multiplying it by a figure in kilograms would produce a number
+# neither the source nor this code has any business writing down.
+_WEIGHT_WORDS: dict[str, str] = {
+    "kg": r"(?:kg|kgs|kilo|kilos|kilogram|kilograms)",
+    "lb": r"(?:lb|lbs|pound|pounds)",
+}
+
+# How far a worked example may sit from the arithmetic and still be recognised as
+# that example. Sources round -- "half a milligram per pound, so about a hundred
+# milligrams at 205" is off by 2.4% and is plainly the same claim -- while an
+# unrelated figure in the same span misses by an order of magnitude.
+_WORKED_EXAMPLE_TOLERANCE = 0.05
+
+
+def _body_weights(span: str, unit: str) -> list[float]:
+    """Every body weight the span states in the rule's own weight unit."""
+    word = _WEIGHT_WORDS.get(unit.rsplit("/", 1)[-1])
+    if not word:
+        return []
+    text = with_number_words(span)
+    return [float(match) for match in re.findall(rf"(\d+(?:\.\d+)?)\s*{word}\b", text)]
+
+
+def rule_explains(rule: Quantity, dose: Quantity, span: str) -> bool:
+    """Is ``dose`` this rule, written without its basis, or worked out from it?
+
+    The gate that keeps rule preference from swapping one claim for another. A
+    span reading "trials used 5 mg/kg but bodybuilders take 500 mg a week" states
+    a rule and an unrelated absolute dose, and quietly replacing the second with
+    the first would publish a figure about a different population entirely.
+
+    Two shapes count, and nothing else does. The recorded amount is the rule's
+    own number with the per-weight part dropped -- "one milligram per one pound"
+    filed as `1 mg` -- or it is that number multiplied by a body weight the span
+    itself states, which is what a worked example is.
+    """
+    recorded = sorted(dose.numbers)
+    stated = sorted(rule.numbers)
+    if not recorded or not stated or len(recorded) != len(stated):
+        return False
+    if recorded == stated:
+        return True
+    for weight in _body_weights(span, rule.unit):
+        if all(
+            abs(value - number * weight) <= _WORKED_EXAMPLE_TOLERANCE * max(value, 1.0)
+            for value, number in zip(recorded, stated)
+        ):
+            return True
+    return False
 
 
 def _as_text(number: float) -> str:
@@ -1074,7 +1836,13 @@ def _note_is_grounded(note: str, grounding_text: str, min_term_overlap: float) -
 
 
 # -- pharmacokinetics ---------------------------------------------------------
-def _quantity_from_spans(spans: Sequence[str], *, unit: str) -> Quantity | None:
+def _quantity_from_spans(
+    spans: Sequence[str],
+    *,
+    unit: str,
+    parameter_terms: Sequence[str] = (),
+    unit_table: Mapping[str, Sequence[str]] | None = None,
+) -> Quantity | None:
     """Read a figure out of an already-verified span.
 
     Only an unambiguous one. A span carrying exactly one number is a value and a
@@ -1083,15 +1851,38 @@ def _quantity_from_spans(spans: Sequence[str], *, unit: str) -> Quantity | None:
     guessing about which number the parameter refers to. "eight days" and "2-3
     days" both work, since `number_expressions` reads word-numbers and keeps a
     range whole.
+
+    Two conditions on the span itself, and both were added after a live
+    trenbolone run published figures nobody stated.
+
+    *The span has to name the parameter.* The evidence containing the word
+    "half-life" somewhere is not the same as this quotation being about one. The
+    span "140 milligrams tremble acetate implants" carries exactly one number and
+    was filed as a half-life of 140 days; it is a dose. This is the same standard
+    a dose's amount is already held to -- the span is the model's own quotation
+    of the claim it is making, so the claim has to be in it.
+
+    *The unit comes from the span too.* "detectable over 72 hours" was recorded
+    as 72 **days**, because the extractor named the unit separately and named it
+    wrongly. A number and its unit are written together or the reading is a
+    guess, so the unit beside the number in the span is the one that is used, and
+    it has to be the unit the entry claims.
     """
     if unit not in PK_UNITS:
         return None
+    spellings = [unit, *(unit_table or {}).get(unit, ())]
     for span in spans:
+        if parameter_terms and not any_term_in(list(parameter_terms), span):
+            continue
         expressions = number_expressions(span)
         if len(expressions) != 1:
             continue
         values = next(iter(expressions))
         numbers = [float(value) for value in values]
+        # The unit has to sit against the figure in this span, not merely
+        # somewhere in the passage the span came from.
+        if not amounts_in(span, unit, spellings) & {_as_text(number) for number in numbers}:
+            continue
         if len(numbers) == 1:
             return Quantity(unit=unit, value=numbers[0])
         if len(numbers) == 2:
@@ -1149,6 +1940,8 @@ def validate_pk(
         quantity = _quantity_from_spans(
             [span.text for span in grounding.spans],
             unit=_canonical_unit(raw.get("unit"), policy.pk_units, PK_UNITS),
+            parameter_terms=spellings,
+            unit_table=policy.pk_units,
         )
     if quantity is None:
         return None, _rejection(
@@ -1181,6 +1974,93 @@ def validate_pk(
     )
 
 
+# -- lab interferences --------------------------------------------------------
+def validate_lab_interference(
+    raw: Mapping[str, Any],
+    by_label: Mapping[str, Evidence],
+    *,
+    policy: MetadataPolicy,
+) -> tuple[LabInterference | None, dict[str, Any] | None]:
+    """Accept one case of a compound altering how a lab result reads.
+
+    The narrow field, and the gate that keeps it narrow is the interference
+    vocabulary. Three neighbouring things would otherwise be absorbed into this
+    list, and all three are commoner in the corpus than interference itself:
+
+    * an actual physiologic change in the marker -- the compound doing something,
+      not the assay misreading it;
+    * an ordinary recommendation to watch a marker, which is ``monitoring``;
+    * general organ-system risk, which is ``risk_domains``.
+
+    So the cited evidence has to contain the marker *and* wording about the
+    measurement. "Trenbolone raises hematocrit" is a physiologic effect and is
+    refused here however true it is; "trenbolone cross-reacts with the
+    immunoassay" is what this field records.
+
+    The direction is required wherever the source supports one and falls back to
+    ``unknown_direction`` when it does not -- a passage saying a result cannot be
+    trusted without saying which way it moves is still worth recording, and
+    inferring the direction from the mechanism would be inventing the half the
+    source withheld.
+    """
+    marker = str(raw.get("marker") or "").strip().casefold().replace(" ", "_").replace("-", "_")
+    if marker not in policy.markers:
+        return None, _rejection(
+            "lab_interferences", raw.get("marker"), _cited(raw, by_label), "not a known marker"
+        )
+
+    grounding, grounding_text, rejection = base(
+        raw, by_label, field="lab_interferences", value=marker
+    )
+    if rejection is not None:
+        return None, rejection
+    assert grounding is not None
+    if not any_term_in([marker.replace("_", " "), *policy.markers[marker]], grounding_text):
+        return None, _rejection(
+            "lab_interferences",
+            marker,
+            grounding.evidence_ids,
+            "the marker is not in the cited evidence",
+        )
+    if not any_term_in(policy.interference_terms, grounding_text):
+        return None, _rejection(
+            "lab_interferences",
+            marker,
+            grounding.evidence_ids,
+            "the cited evidence describes no interference with a measurement, only an "
+            "effect on the marker itself",
+        )
+
+    direction = (
+        str(raw.get("direction") or "").strip().casefold().replace(" ", "_").replace("-", "_")
+    )
+    if direction not in LAB_DIRECTIONS:
+        direction = ""
+    if direction and direction != "unknown_direction":
+        spellings = [direction.replace("_", " "), *policy.lab_directions.get(direction, ())]
+        if not any_term_in(spellings, grounding_text):
+            # Dropped to the honest value rather than failing the entry: the
+            # interference is grounded, and only the claim about which way it
+            # moves is not.
+            direction = ""
+    direction = direction or "unknown_direction"
+
+    # A named assay is the most useful thing in the entry and the easiest to
+    # invent, so it is held to the standard a supporting span is held to.
+    assay = " ".join(str(raw.get("assay") or "").split())
+    if assay:
+        cited = [by_label[identifier] for identifier in grounding.evidence_ids]
+        if not any(
+            span_in(assay, item.text) or span_in(assay, merged_context(item)) for item in cited
+        ):
+            assay = ""
+
+    return (
+        LabInterference(marker=marker, direction=direction, assay=assay, grounding=grounding),
+        None,
+    )
+
+
 # -- monitoring ---------------------------------------------------------------
 _RELEVANCE = ("high", "moderate", "low")
 
@@ -1190,32 +2070,50 @@ def validate_marker(
     by_label: Mapping[str, Evidence],
     *,
     policy: MetadataPolicy,
-) -> tuple[MonitoringMarker | None, dict[str, Any] | None]:
-    """Accept one marker the sources give a reason to watch for this compound."""
-    marker = str(raw.get("marker") or "").strip().casefold().replace(" ", "_").replace("-", "_")
-    if marker not in policy.markers:
+) -> tuple[list[MonitoringMarker] | None, dict[str, Any] | None]:
+    """Accept the markers the sources give a reason to watch for this compound.
+
+    Resolved through the spelling table rather than by key lookup, for the two
+    reasons ``resolve_terms`` already exists for and which cost seven markers on
+    a live trenbolone run. The model answers with the words the passage used --
+    "c-reactive protein", "red blood cell count" -- because it was told to read
+    the passage, and both of those are spellings this file already records for
+    `crp` and `red_blood_cells`. And it answers with several at once,
+    "AST/ALT/GGT", because the passage listed them.
+
+    Returns a list, like ``validate_term``: one proposed value may legitimately
+    name more than one marker, and each is grounded on its own wording so a list
+    whose second half is unsupported keeps its first half.
+    """
+    proposed = " ".join(str(raw.get("marker") or "").split())
+    keys = resolve_terms(proposed, policy.markers)
+    if not keys:
         return None, _rejection(
             "monitoring", raw.get("marker"), _cited(raw, by_label), "not a known marker"
         )
 
     grounding, grounding_text, rejection = base(
-        raw, by_label, field="monitoring", value=marker
+        raw, by_label, field="monitoring", value=keys[0]
     )
     if rejection is not None:
         return None, rejection
     assert grounding is not None
-    if not any_term_in([marker.replace("_", " "), *policy.markers[marker]], grounding_text):
-        return None, _rejection(
-            "monitoring", marker, grounding.evidence_ids, "the marker is not in the cited evidence"
-        )
 
     relevance = str(raw.get("relevance") or "").strip().casefold()
-    return (
-        MonitoringMarker(
-            marker=marker,
-            category=policy.marker_categories.get(marker, ""),
-            relevance=relevance if relevance in _RELEVANCE else "",
-            grounding=grounding,
-        ),
-        None,
-    )
+    found: list[MonitoringMarker] = []
+    for marker in keys:
+        if not any_term_in([marker.replace("_", " "), *policy.markers[marker]], grounding_text):
+            continue
+        found.append(
+            MonitoringMarker(
+                marker=marker,
+                category=policy.marker_categories.get(marker, ""),
+                relevance=relevance if relevance in _RELEVANCE else "",
+                grounding=grounding,
+            )
+        )
+    if not found:
+        return None, _rejection(
+            "monitoring", keys[0], grounding.evidence_ids, "the marker is not in the cited evidence"
+        )
+    return found, None

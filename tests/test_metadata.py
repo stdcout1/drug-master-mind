@@ -26,6 +26,8 @@ import yaml
 from dmm import report_frontmatter
 from dmm.generation.metadata import (
     DOSE_CONTEXTS,
+    METADATA_FIELDS,
+    RISK_DOMAINS,
     Frequency,
     Quantity,
     StructuredMetadata,
@@ -33,11 +35,18 @@ from dmm.generation.metadata import (
     read_quantity,
     weekly_amount,
 )
+from dmm.generation.grounding import numeric_values, with_number_words
 from dmm.generation.metadata_extractor import MetadataExtractor, expand_queries
 from dmm.generation.metadata_grounding import (
+    frequency_from_span,
+    term_in,
+    split_unit_schedule,
+    substance_entities,
+    transcription_variant,
     validate_dose,
     names_compound,
     validate_ester,
+    validate_lab_interference,
     validate_marker,
     validate_pk,
     validate_term,
@@ -553,6 +562,306 @@ def test_without_a_catalog_the_locality_check_does_not_run():
     assert [item.id for item in terms] == ["injection"]
 
 
+# -- substances the compound catalog does not record ---------------------------
+# The locality vocabulary is `catalog/compounds.json`, and what it does not carry
+# is a research chemical, a brand spelled differently, or an ordinary drug from
+# outside this domain. Atomic facts already label those, so their entities are
+# read as a second vocabulary for the same clause-level check.
+def entity_fact(label: str, text: str, entities: list[str], source: str) -> Evidence:
+    return fact(label, text, entities=entities, source_id=source)
+
+
+def test_a_substance_two_sources_label_becomes_part_of_the_vocabulary():
+    names = substance_entities(
+        [
+            entity_fact("E1", "Cardarine raises endurance.", ["cardarine"], "src-a"),
+            entity_fact("E2", "Cardarine is taken orally.", ["cardarine"], "src-b"),
+        ],
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+    )
+    assert names == ["cardarine"]
+
+
+def test_one_source_is_not_enough_to_name_a_substance():
+    """The ester promotion rule, applied to the same problem.
+
+    One transcript repeating a mis-heard word is one source having heard it
+    wrong once, and a name in this vocabulary can only ever refuse something.
+    """
+    names = substance_entities(
+        [
+            entity_fact("E1", "Cardarine raises endurance.", ["cardarine"], "src-a"),
+            entity_fact("E2", "It also raises endurance.", ["cardarine"], "src-a"),
+        ],
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+    )
+    assert names == []
+
+
+def test_an_organ_or_an_outcome_is_never_a_substance():
+    """The fact extractor labels organs and outcomes beside substances.
+
+    Treating those as names would refuse a route for sitting in the same clause
+    as the word `sleep`, which costs real information to catch nothing.
+    """
+    names = substance_entities(
+        [
+            entity_fact("E1", "It affects the liver.", ["liver", "sleep", "hair loss"], "src-a"),
+            entity_fact("E2", "It affects sleep.", ["liver", "sleep", "hair loss"], "src-b"),
+        ],
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+    )
+    assert names == []
+
+
+def test_a_word_another_vocabulary_already_owns_is_never_a_substance():
+    """Markers, routes, forms and classes are written down once, over there."""
+    names = substance_entities(
+        [
+            entity_fact(
+                "E1",
+                "It raises hematocrit.",
+                ["hematocrit", "intramuscular", "anabolic steroid", "bioavailability"],
+                "src-a",
+            ),
+            entity_fact(
+                "E2",
+                "It raises hematocrit.",
+                ["hematocrit", "intramuscular", "anabolic steroid", "bioavailability"],
+                "src-b",
+            ),
+        ],
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+    )
+    assert names == []
+
+
+def test_the_report_compound_is_never_foreign_to_itself():
+    names = substance_entities(
+        [
+            entity_fact("E1", "Tren is harsh.", ["trenbolone acetate"], "src-a"),
+            entity_fact("E2", "Tren is harsh.", ["trenbolone acetate"], "src-b"),
+        ],
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+    )
+    assert names == []
+
+
+def test_a_phrase_is_not_a_name():
+    """Two words only when the second is an ester, which is how names are written."""
+    evidence = [
+        entity_fact(
+            f"E{index}",
+            "Text.",
+            ["muscle protein synthesis", "boldenone undecylenate", "igf"],
+            source,
+        )
+        for index, source in enumerate(("src-a", "src-b"), start=1)
+    ]
+    names = substance_entities(evidence, policy=POLICY, compound_terms=TREN_TERMS)
+    assert names == ["boldenone undecylenate"], "'igf' is too short, the phrase is a phrase"
+
+
+def test_the_compounds_own_mis_spellings_never_become_foreign_substances():
+    """Measured on a live trenbolone run, and it inverted the feature.
+
+    The corpus writes `Trembolone`, `Tremblone` and `tremolone`, atomic facts
+    label them as entities, and two distinct sources use each — so all three were
+    enrolled as *foreign* substances. The compound's own name, mis-heard, was
+    being used to refuse the compound's own material.
+    """
+    evidence = [
+        entity_fact(
+            f"E{index}",
+            "Text.",
+            ["Trembolone", "Tremblone", "tremolone", "Mastron"],
+            source,
+        )
+        for index, source in enumerate(("src-a", "src-b"), start=1)
+    ]
+    names = substance_entities(
+        evidence,
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+        catalog_names=OTHERS,
+    )
+    assert names == ["Mastron"], "a mis-spelled Masteron is foreign; a mis-spelled tren is not"
+
+
+def test_a_catalog_compound_stays_foreign_however_close_it_sits():
+    """The exclusion budget is wider than the recovery budget, so this matters.
+
+    `Trestolone` is two edits from `Trenbolone` and is a different drug. It is
+    the catalog check, not the arithmetic, that keeps it in the vocabulary.
+    """
+    evidence = [
+        entity_fact(f"E{index}", "Text.", ["Trestolone"], source)
+        for index, source in enumerate(("src-a", "src-b"), start=1)
+    ]
+    assert substance_entities(
+        evidence,
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+        catalog_names=[*OTHERS, "Trestolone"],
+    ) == ["Trestolone"]
+
+
+def test_the_two_edit_budgets_are_different_numbers_on_purpose():
+    """Recovery attributes a claim; exclusion only declines to check one.
+
+    Measured across the 459 catalog words of eight characters or more: seven
+    pairs are one edit apart and thirty-nine are two apart, every pair being two
+    different drugs. Recovery therefore stays at one edit, and exclusion — whose
+    failure is a check that does not run — is allowed two.
+    """
+    from dmm.generation.metadata_grounding import EXCLUSION_EDITS, RECOVERY_EDITS
+
+    assert RECOVERY_EDITS == 1
+    assert EXCLUSION_EDITS > RECOVERY_EDITS
+    # A two-edit variant is not recovered onto the compound...
+    assert not transcription_variant("250 mg of Tremblone", TREN_TERMS, foreign_names=OTHERS)
+    # ...but it is still kept out of the foreign vocabulary.
+    assert transcription_variant(
+        "Tremblone", TREN_TERMS, foreign_names=OTHERS, budget=EXCLUSION_EDITS
+    )
+
+
+def test_a_route_attributed_to_a_non_catalog_substance_is_refused():
+    """The gap this closes, end to end through the same check routes already use."""
+    span = "cardarine is taken orally in the mornings"
+    terms, rejected = validate_term(
+        {"route": "oral", "evidence_ids": ["E1"], "supporting_spans": [span]},
+        by_label(chunk("E1", span)),
+        field="routes",
+        vocabulary=POLICY.routes,
+        compound_terms=TREN_TERMS,
+        foreign_names=[*OTHERS, "cardarine"],
+        ester_ids=POLICY.ester_vocabulary,
+    )
+    assert terms is None
+    assert "cardarine" in rejected["reason"]
+
+
+def test_the_fact_entity_vocabulary_can_be_switched_off():
+    """One flag, because this half of the vocabulary is the measured-later half.
+
+    The catalog half is stable. The entity half grows with fact extraction and
+    is meant to be re-measured after it, so turning it off has to be one edit.
+    """
+    from dmm.config import load_config
+
+    shipped = load_config(Path("config/pipeline.yaml"))
+    evidence = [
+        entity_fact("E1", "Cardarine raises endurance.", ["cardarine"], "src-a"),
+        entity_fact("E2", "Cardarine is taken orally.", ["cardarine"], "src-b"),
+    ]
+    extractor = MetadataExtractor(ScriptedLLM([]), shipped, retriever=StubRetriever(evidence))
+    assert "cardarine" in extractor.substance_vocabulary(TREN_TERMS, evidence)
+
+    shipped.data["metadata"]["locality"]["use_fact_entities"] = False
+    assert "cardarine" not in extractor.substance_vocabulary(TREN_TERMS, evidence)
+
+
+# -- transcription variants of the report compound ----------------------------
+# The one near-spelling worth recovering, and the only one. Whisper mis-hears the
+# compound the report is being generated for; a near-spelling of anything else is
+# a different drug and stays unrecognised.
+def test_a_mis_transcribed_compound_name_still_owns_its_dose():
+    """Measured: `Trembolone` matched nothing and cost a real dose.
+
+    Every other check passed — human, in-span, unit present, unambiguous. The
+    span attributed the amount to a substance by name, and the name was this
+    compound with one letter wrong.
+    """
+    evidence = by_label(
+        chunk("E1", "Guys were running 250 milligrams of Trembolone per week on that cycle.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "community_report",
+            ["E1"],
+            ["250 milligrams of Trembolone per week"],
+            dose={"value": 250, "unit": "mg"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+        foreign_names=OTHERS,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"value": 250, "unit": "mg"}
+
+
+def test_a_near_spelling_of_a_different_compound_is_not_recovered():
+    """The asymmetry is the whole safety argument.
+
+    A near-spelling of the *target* is worth recovering because the target is
+    already known. A near-spelling of anything else is a different drug, and one
+    letter is all that separates the two.
+    """
+    evidence = by_label(
+        chunk("E1", "Guys had 250 milligrams of Trestolone per week in the stack as well.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "community_report",
+            ["E1"],
+            ["250 milligrams of Trestolone per week"],
+            dose={"value": 250, "unit": "mg"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+        foreign_names=OTHERS,
+    )
+    assert report is None
+    assert "trestolone" in rejected["reason"].lower()
+
+
+def test_a_word_the_catalog_records_is_never_a_variant():
+    """A drug spelled correctly is not this drug spelled badly.
+
+    `Nandrolone` is two edits from `Trenbolone` and would be refused on distance
+    alone. The catalog check is what makes that a rule rather than an arithmetic
+    accident, so it is asserted against a name that is one edit away.
+    """
+    assert transcription_variant("250 mg of Trembolone", TREN_TERMS, foreign_names=OTHERS)
+    assert not transcription_variant(
+        "250 mg of Trembolone", TREN_TERMS, foreign_names=[*OTHERS, "Trembolone"]
+    ), "a catalog compound is spelled correctly, whatever it is close to"
+
+
+def test_a_short_name_is_never_recovered_by_near_spelling():
+    """One letter in a short word is a different word, not a mis-hearing."""
+    assert not transcription_variant("he ran tren and eq", ["Tren", "EQ"], foreign_names=OTHERS)
+
+
+def test_a_transcribed_route_span_is_recovered_the_same_way():
+    """Routes and forms use the same locality check, so they get the same fix."""
+    terms, rejected = term(
+        "intramuscular", ["Trembolone is injected intramuscularly"], field="routes"
+    )
+    assert rejected is None
+    assert [item.id for item in terms] == ["intramuscular"]
+
+
+def test_one_edit_is_the_whole_budget():
+    from dmm.generation.metadata_grounding import within_edits
+
+    assert within_edits("trembolone", "trenbolone"), "one substitution"
+    assert within_edits("trenbolon", "trenbolone"), "one deletion"
+    assert within_edits("trenbollone", "trenbolone"), "one insertion"
+    assert not within_edits("trestolone", "trenbolone"), "two substitutions"
+    assert not within_edits("boldenone", "trenbolone")
+
+
 # -- drug classes -------------------------------------------------------------
 # Same machinery as routes and forms, one gate stricter: a class span has to name
 # the compound. A class is a definition, sources write it as one, and the phrases
@@ -981,6 +1290,200 @@ def test_a_figure_the_source_spelled_as_a_fraction_is_still_refused():
     assert rejected["reason"] == "numbers not in the quoted span: 0.5"
 
 
+def test_a_unit_written_against_its_number_is_still_the_unit():
+    """"20mg" is the majority spelling here, and it was failing the unit check.
+
+    Measured on the corpus: 3,304 doses write the unit glued to the number
+    against 2,222 that space it. The left word boundary rejected a preceding
+    digit, so a dose could be refused for a unit its evidence stated plainly.
+    The right boundary is unchanged, which is what still keeps "mg" out of
+    "mgcl", and a digit-initial needle is unchanged, which keeps "20" out of
+    "120".
+    """
+    assert term_in("mg", "I ran 20mg ED")
+    assert term_in("iu", "250iu daily")
+    assert not term_in("mg", "5mgcl of it")
+    assert not term_in("20", "120 mg per week")
+    assert not term_in("rat", "hydrated tissue")
+
+
+def test_the_dosing_shorthand_is_read_as_a_schedule():
+    """This corpus writes the code far more often than it writes the words.
+
+    Measured: ED 281 times, EOD 208, E3D 102, E3.5D 72, and a tail of
+    E2D/E4D/E5D/E7D at 37. Only EOD was understood, so roughly 490 stated
+    schedules were reaching the reader as an amount with no schedule at all.
+    """
+    assert frequency_from_span("20mg ED") == Frequency(count=1, period="day")
+    assert frequency_from_span("600mg E3D") == Frequency(every=3, unit="day")
+    assert frequency_from_span("300 mg E7D") == Frequency(count=1, period="week")
+
+
+def test_a_half_day_interval_is_read_as_the_weekly_count_it_names():
+    """E3.5D is exactly twice a week, and `every` holds whole days only.
+
+    Rounding it to "every 3 days" would publish a weekly figure 14% too high
+    while looking every bit as grounded as a true one, so an interval that
+    cannot be represented exactly is left unread instead.
+    """
+    assert frequency_from_span("250 mg E3.5D") == Frequency(count=2, period="week")
+    assert frequency_from_span("250 mg E4.5D") is None
+
+
+def test_the_daily_code_is_only_read_against_a_quantity():
+    """"ED" is also erectile dysfunction, and this corpus discusses both.
+
+    Of 417 bare "ED"s in the corpus 238 sit against a number and 9 mean the
+    condition — and not one of the 9 does both, so adjacency to a quantity
+    separates them cleanly.
+    """
+    assert frequency_from_span("he has ED and low libido") is None
+    assert frequency_from_span("50mcg/ED") == Frequency(count=1, period="day")
+
+
+def test_two_different_codes_in_one_span_determine_neither():
+    """Same rule as every other reading here: ambiguity yields nothing."""
+    assert frequency_from_span("250mg E3.5D and 100mg E3D") is None
+
+
+def test_a_dose_written_in_shorthand_publishes_its_weekly_figure():
+    """End to end, on the wording the corpus actually uses."""
+    evidence = by_label(chunk("E1", "For the first six weeks I ran 20mg ED and felt fine."))
+    report, rejected = validate_dose(
+        dose(
+            "performance_use_report",
+            ["E1"],
+            ["I ran 20mg ED"],
+            dose={"value": 20, "unit": "mg"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.frequency.as_dict() == {"count": 1, "period": "day"}
+    assert report.normalized.as_dict() == {"value": 140, "unit": "mg/week"}
+
+
+def test_a_value_beside_one_bound_becomes_a_range():
+    """FORMAT.md: exactly one shape, either `value` or `min` and `max`.
+
+    Models write `{"value": 40, "max": 60}` for "started at 40 micrograms, the
+    dose was increased to 60" — an escalation, which as a reported figure is a
+    range. Both keys were published together, which the format forbids and which
+    left a consumer reading `value` seeing 40 where the source said 40 to 60.
+    Four of twenty-five published reports carried the malformed shape.
+    """
+    quantity = read_quantity({"unit": "mcg", "value": 40, "max": 60}, units=["mcg"])
+    assert quantity.as_dict() == {"min": 40, "max": 60, "unit": "mcg"}
+
+    quantity = read_quantity({"unit": "mcg", "value": 80, "min": 20}, units=["mcg"])
+    assert quantity.as_dict() == {"min": 20, "max": 80, "unit": "mcg"}
+
+
+def test_a_value_above_its_own_maximum_is_ordered_not_published():
+    """`{"value": 120, "max": 80}` published exactly that, ends out of order."""
+    quantity = read_quantity({"unit": "mcg", "value": 120, "max": 80}, units=["mcg"])
+    assert quantity.as_dict() == {"min": 80, "max": 120, "unit": "mcg"}
+
+
+def test_a_bound_equal_to_the_value_is_one_figure():
+    """`{"value": 280, "max": 280}` is 280, not a range from 280 to 280."""
+    quantity = read_quantity({"unit": "mg", "value": 280, "max": 280}, units=["mg"])
+    assert quantity.as_dict() == {"value": 280, "unit": "mg"}
+
+
+def test_a_spoken_numeral_grounds_the_number_it_names_and_not_its_parts():
+    """The bug this guards is a false grounding, not a missed one.
+
+    Number words were substituted one at a time, so "two hundred micrograms"
+    became "2 100 micrograms". Callers look for a number written directly
+    against the unit, so that span went on to *ground a claim of 100
+    micrograms* — a figure no source stated, at half the dose one did. Found on
+    the clenbuterol corpus, where "sixty to higher then two hundred micrograms"
+    is how a real passage words it.
+    """
+    assert with_number_words("two hundred micrograms") == "200 micrograms"
+    assert with_number_words("twenty five milligrams") == "25 milligrams"
+    assert with_number_words("one hundred and twenty micrograms") == "120 micrograms"
+    assert with_number_words("a thousand pound horse") == "1000 pound horse"
+    assert numeric_values("two hundred micrograms") == {"200"}
+
+
+def test_a_grouped_number_is_one_number():
+    """The comma in "1,200" is part of the number, not punctuation around it.
+
+    Stripping it to a space made "1,200 mg" read as "1 200 mg", which grounded a
+    claim of 200 mg against a source that said 1,200 — and "a 1,000 mg dose"
+    grounded 0 mg. The corpus writes 2,044 numbers with digit grouping.
+    """
+    assert with_number_words("1,200 milligrams") == "1200 milligrams"
+    assert numeric_values("a 1,000 mg dose") == {"1000"}
+    assert numeric_values("10,000 iu") == {"10000"}
+
+
+def test_a_comma_that_is_not_digit_grouping_still_separates():
+    """Only an exact group of three is grouping; a date is two numbers."""
+    assert numeric_values("January 1, 2024") == {"1", "2024"}
+    assert numeric_values("1,2 mg") == {"1", "2"}
+
+
+def test_two_numbers_side_by_side_stay_two_numbers():
+    """Composition has to be conservative, because adjacency is not addition.
+
+    A spoken range is written as two numerals with nothing between them, so
+    joining every neighbouring pair would turn "twenty thirty" into fifty — a
+    dose no one mentioned, invented by the reader. Only the shapes English uses
+    for a single quantity compose: tens-then-unit, and anything a scale word
+    multiplies or continues.
+    """
+    assert with_number_words("twenty thirty mg") == "20 30 mg"
+    assert with_number_words("ten to twelve reps") == "10 to 12 reps"
+    assert with_number_words("five ten fifteen") == "5 10 15"
+    assert with_number_words("one milligram per one pound") == "1 milligram per 1 pound"
+
+
+def test_a_hyphenated_numeral_is_one_number():
+    """Transcripts spell it both ways and it is the same figure either way."""
+    assert with_number_words("twenty-five mg") == "25 mg"
+
+
+def test_a_dose_spelled_out_in_words_is_grounded_at_its_real_value():
+    """End to end: the passage that exposed this, refused before and after.
+
+    Before the fix the span offered 100 and this proposal of 200 was refused as
+    ungrounded. The fix does not merely admit it — it admits it *because* the
+    span really says 200, and a proposal of 100 against the same span is now
+    correctly refused instead.
+    """
+    evidence = by_label(
+        chunk("E1", "Doses ranging from sixty to higher then two hundred micrograms are common.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "performance_use_report",
+            ["E1"],
+            ["ranging from sixty to higher then two hundred micrograms"],
+            dose={"min": 60, "max": 200, "unit": "mcg"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"min": 60, "max": 200, "unit": "mcg"}
+
+    _, refused = validate_dose(
+        dose(
+            "performance_use_report",
+            ["E1"],
+            ["ranging from sixty to higher then two hundred micrograms"],
+            dose={"min": 60, "max": 100, "unit": "mcg"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert refused["reason"] == "numbers not in the quoted span: 100"
+
+
 def test_an_absolute_dose_carries_no_basis():
     """`basis` is present only when it means something, so a consumer can branch."""
     evidence = by_label(chunk("E1", PERFORMANCE))
@@ -999,10 +1502,17 @@ def test_an_absolute_dose_carries_no_basis():
     assert report.dose.weight_based is False
 
 
-def test_a_dose_with_no_evidence_of_a_human_population_is_left_out():
-    """"Unclear" is a rejection, not a coin flip."""
+def test_a_dose_that_names_no_species_is_a_human_dose():
+    """Silence about the species is not evidence of a horse.
+
+    There used to be a gate here requiring a word like "men" or "patients"
+    somewhere in the evidence. It was refusing this corpus's most characteristic
+    dosing material — a cycle template names no human, and nobody writes one for
+    a horse. Measured across three compounds, two of them veterinary drugs, it
+    cost nine distinct human performance doses and caught nothing veterinary.
+    """
     evidence = by_label(
-        chunk("E1", "The compound was administered at 40 mg per day throughout the study period.")
+        chunk("E1", "The compound was administered at 40 mg per day throughout the period.")
     )
     report, rejected = validate_dose(
         dose(
@@ -1015,8 +1525,152 @@ def test_a_dose_with_no_evidence_of_a_human_population_is_left_out():
         evidence,
         policy=POLICY,
     )
+    assert rejected is None
+    assert report.dose.as_dict() == {"value": 40, "unit": "mg"}
+
+
+def test_a_schedule_written_only_in_the_span_still_derives_a_weekly_figure():
+    """Measured: ten equipoise doses published with no `normalized` figure.
+
+    The extractor put the schedule in neither the `frequency` field nor the unit
+    — it was sitting in the quotation the whole time, as "/ week".
+    """
+    from dmm.generation.metadata_grounding import frequency_from_span
+
+    assert frequency_from_span("Dosage: 50-75 mg / week").as_dict() == {
+        "count": 1,
+        "period": "week",
+    }
+    # A specific schedule beats a generic one: "twice a day" contains "a day".
+    assert frequency_from_span("50 mg twice a day").as_dict() == {"count": 2, "period": "day"}
+    # A duration is not a schedule, and two schedules determine neither.
+    assert frequency_from_span("300 mg for one week") is None
+    assert frequency_from_span("50 mg three times per week and 25 milligrams per day") is None
+
+    evidence = by_label(
+        chunk("E1", "Suggested maximum dose is 150 mg / week for most people running it.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "performance_use_report",
+            ["E1"],
+            ["Suggested maximum dose is 150 mg / week"],
+            dose={"value": 150, "unit": "mg"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.frequency.as_dict() == {"count": 1, "period": "week"}
+    assert report.normalized.as_dict() == {"value": 150, "unit": "mg/week"}
+
+
+def test_a_cycle_template_is_a_human_dose():
+    """The measured case: 12 of equipoise's 12 doses were being refused."""
+    evidence = by_label(
+        chunk(
+            "E1",
+            "* Weeks 1-20: Testosterone Enanthate, 250 mg, E3.5D (500mg per week) "
+            "* Weeks 1-16: Equipoise, 200-250 mg, E3.5D (400-500mg per week)",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "performance_use_report",
+            ["E1"],
+            ["Weeks 1-16: Equipoise, 200-250 mg"],
+            dose={"min": 200, "max": 250, "unit": "mg"},
+        ),
+        evidence,
+        policy=POLICY,
+        compound_terms=["Equipoise", "Boldenone"],
+        foreign_names=OTHERS,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"min": 200, "max": 250, "unit": "mg"}
+
+
+def test_an_absolute_dose_beside_animal_wording_and_nothing_human_is_refused():
+    """The backstop that replaced the gate.
+
+    An animal word in the span always refuses. An animal word merely nearby
+    refuses an absolute dose too — but only when nothing in the evidence
+    indicates a human, which is the one shape the removed gate was protecting
+    against.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "Each group was dosed at 40 mg per day for twelve weeks. The animals were "
+            "weighed weekly throughout.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "clinical_trial",
+            ["E1"],
+            ["dosed at 40 mg per day"],
+            dose={"value": 40, "unit": "mg"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
     assert report is None
-    assert rejected["reason"] == "no evidence that this dose describes humans"
+    assert "cited evidence describes animal dosing" in rejected["reason"]
+
+
+def test_a_passing_mention_of_animals_does_not_refuse_a_human_recommendation():
+    """Measured, and the reason the backstop is conditional rather than flat.
+
+    "animal" sits in the same 1,400-character chunk as a plainly human
+    recommendation. Refusing the recommendation for the passing mention is the
+    false rejection this feature spends real information on.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "I would recommend everybody to start a little bit lower at maybe 250 to 300 "
+            "milligrams per week and assess your tolerance, because boldenone has been "
+            "looked at in animal work as well.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "author_opinion",
+            ["E1"],
+            ["start a little bit lower at maybe 250 to 300 milligrams per week"],
+            dose={"min": 250, "max": 300, "unit": "mg"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"min": 250, "max": 300, "unit": "mg"}
+
+
+def test_the_span_itself_naming_an_animal_still_refuses_whatever_else_is_there():
+    """The strict half is untouched: a human word cannot rescue this."""
+    evidence = by_label(
+        chunk(
+            "E1",
+            "Men use it too, but in the trial the horses received 300 milligrams per week "
+            "each.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "clinical_trial",
+            ["E1"],
+            ["the horses received 300 milligrams per week"],
+            dose={"value": 300, "unit": "mg"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert report is None
+    assert "supporting span describes animal dosing" in rejected["reason"]
 
 
 # -- what the source actually said -------------------------------------------
@@ -1339,14 +1993,102 @@ def test_a_range_does_not_also_carry_a_point_value():
     assert report.dose.as_dict() == {"min": 75, "max": 350, "unit": "mg"}
 
 
-def test_a_per_weight_span_recorded_as_an_absolute_amount_is_refused():
+def test_a_unit_carrying_its_own_schedule_is_still_a_dose():
+    """Measured, and it cost every dose on a full trenbolone run.
+
+    The extractor answered `{"unit": "mg/week"}` with no `frequency` on 14 of 17
+    entries and `{"unit": "mg/day"}` on the other three. `mg/week` is not a dose
+    unit, so all seventeen were refused and the report published
+    `reported_dosing: []` — while the entries themselves were right.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "For men the sustainable dose is 50 to 75 milligrams intramuscularly or "
+            "subcutaneously weekly, and more than that gets deleterious.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "performance_use_report",
+            ["E1"],
+            ["50 to 75 milligrams intramuscularly or subcutaneously weekly"],
+            dose={"min": 50, "max": 75, "unit": "mg/week"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"min": 50, "max": 75, "unit": "mg"}
+    assert report.frequency.as_dict() == {"count": 1, "period": "week"}
+    assert report.normalized.as_dict() == {"min": 50, "max": 75, "unit": "mg/week"}
+
+
+def test_a_schedule_split_out_of_a_unit_is_grounded_like_any_other():
+    """The suffix proposes a frequency; the evidence still has to support it.
+
+    Nothing is asserted that the passage does not say. A dose written `mg/week`
+    in a passage that never says "weekly" keeps its amount and loses the
+    schedule, exactly as it would have if the extractor had used the field.
+    """
+    evidence = by_label(chunk("E1", "Most men in the survey reported taking 300 milligrams."))
+    report, rejected = validate_dose(
+        dose(
+            "observational",
+            ["E1"],
+            ["reported taking 300 milligrams"],
+            dose={"value": 300, "unit": "mg/week"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"value": 300, "unit": "mg"}
+    assert report.frequency is None
+    assert report.normalized is None, "no schedule, no derived weekly figure"
+
+
+def test_a_per_body_weight_unit_is_never_split():
+    """`mg/kg` is a different kind of quantity, not an amount with a schedule."""
+    assert split_unit_schedule("mg/kg") == ("mg/kg", None)
+    assert split_unit_schedule("mg/kg/day")[0] == "mg/kg/day"
+    assert split_unit_schedule("mg/lb") == ("mg/lb", None)
+    unit, frequency = split_unit_schedule("mcg/day")
+    assert unit == "mcg"
+    assert frequency.period == "day"
+
+
+def test_the_entrys_own_frequency_field_wins_over_the_suffix():
+    evidence = by_label(
+        chunk("E1", "The guy was using 100 milligrams every other day through the block.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "author_opinion",
+            ["E1"],
+            ["100 milligrams every other day"],
+            dose={"value": 100, "unit": "mg/week"},
+            frequency={"every": 2, "unit": "day"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.frequency.as_dict() == {"every": 2, "unit": "day"}
+    assert report.normalized.as_dict() == {"value": 350, "unit": "mg/week"}
+
+
+def test_a_per_weight_span_recorded_as_an_absolute_amount_becomes_the_rule():
     """Measured, and the largest error this feature has produced.
 
     The span "one milligram per one pound of body weight" was recorded as `1 mg`
     weekly. For a 200-pound reader the source said 200 mg and the report said 1
     — wrong by a factor of the reader's own body weight, which is far worse than
-    saying nothing. The unit is not inferred, because that means guessing
-    between `mg/lb` and `mg/kg`; the entry is refused and the reason recorded.
+    saying nothing.
+
+    The span writes the unit out, so it is read rather than guessed at, and the
+    entry becomes the rule the source stated. Nothing is inferred here: the
+    number and the per-weight unit are both inside the quotation.
     """
     evidence = by_label(
         chunk(
@@ -1366,10 +2108,12 @@ def test_a_per_weight_span_recorded_as_an_absolute_amount_is_refused():
         evidence,
         policy=POLICY,
     )
-    assert report is None
-    assert "per unit of body weight" in rejected["reason"]
+    assert rejected is None
+    assert report.dose.as_dict() == {"value": 1, "unit": "mg/lb", "basis": "body_weight"}
+    # The passage states no schedule, so no weekly figure is derived from one.
+    assert report.normalized is None
 
-    # Recorded with the per-weight unit, the same span is accepted.
+    # Recorded with the per-weight unit, the same span is accepted unchanged.
     report, rejected = validate_dose(
         dose(
             "performance_use_report",
@@ -1382,6 +2126,145 @@ def test_a_per_weight_span_recorded_as_an_absolute_amount_is_refused():
     )
     assert rejected is None
     assert report.dose.as_dict() == {"value": 1, "unit": "mg/lb", "basis": "body_weight"}
+
+
+def test_the_rule_is_preferred_over_the_example_the_source_worked_out():
+    """The claim is the rule; the numbers after "therefore" illustrate it.
+
+    Both are things the source said, so nothing published was false — but a
+    reader at 180 pounds was being shown a figure computed for a 225-pound one,
+    and the general claim behind it was thrown away.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "The rule I use is 1 mg/lb, therefore a 225 lb person would use 225 mg a "
+            "week and no more than that.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "author_opinion",
+            ["E1"],
+            ["1 mg/lb, therefore a 225 lb person would use 225 mg a week"],
+            dose={"value": 225, "unit": "mg"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"value": 1, "unit": "mg/lb", "basis": "body_weight"}
+    # The wording published beside the figure has to be the wording that states
+    # the rule, not the sentence about one particular body weight.
+    assert "1 mg/lb" in report.reported_text
+
+
+def test_an_absolute_dose_beside_a_rule_is_not_rewritten_into_it():
+    """A recovered rule has to account for the amount that was recorded.
+
+    A span may state a rule and an unrelated absolute dose in one breath. The old
+    behaviour refused the entry; quietly swapping in the rule would be worse,
+    because it publishes a claim about a different population.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "The trials used 5 mg/kg, but bodybuilders take 500 mg a week and do not "
+            "think about body weight at all.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "performance_use_report",
+            ["E1"],
+            ["The trials used 5 mg/kg, but bodybuilders take 500 mg a week"],
+            dose={"value": 500, "unit": "mg"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert report is None
+    assert "per unit of body weight" in rejected["reason"]
+
+
+def test_a_per_weight_span_with_no_readable_rule_is_still_refused():
+    """No number written against the unit is no rule, only a hint of one."""
+    evidence = by_label(
+        chunk(
+            "E1",
+            "He doses it per pound of body weight, and ended up around 300 milligrams "
+            "a week in the end.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "author_opinion",
+            ["E1"],
+            ["doses it per pound of body weight, and ended up around 300 milligrams"],
+            dose={"value": 300, "unit": "mg"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert report is None
+    assert "per unit of body weight" in rejected["reason"]
+
+
+def test_a_rule_is_never_derived_from_a_body_weight_the_passage_mentions():
+    """Dividing a dose by a weight produces a rule nobody wrote.
+
+    The point is to prefer a rule that is *there*. This span states an absolute
+    dose and a body weight and no rule at all, so it stays the absolute dose the
+    source reported.
+    """
+    evidence = by_label(
+        chunk("E1", "At 200 pounds the guy was running 400 milligrams a week of it.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "author_opinion",
+            ["E1"],
+            ["At 200 pounds the guy was running 400 milligrams a week"],
+            dose={"value": 400, "unit": "mg"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"value": 400, "unit": "mg"}, "2 mg/lb is nobody's claim"
+
+
+def test_the_animal_gate_still_closes_on_a_recovered_rule():
+    """Recovering a rule widens the animal gate rather than escaping it.
+
+    A per-body-weight dose is refused when an animal term appears anywhere in the
+    cited evidence, not merely in the quoted span — and an entry that becomes a
+    per-body-weight dose here answers to that wider gate, which is what keeps
+    veterinary dosing out after the old unit ban was lifted.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "In the cattle work the implant delivered 1 mg/lb, therefore a 500 lb "
+            "steer received 500 mg over the period.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "clinical_trial",
+            ["E1"],
+            ["1 mg/lb, therefore a 500 lb steer received 500 mg"],
+            dose={"value": 500, "unit": "mg"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert report is None
+    assert "animal dosing" in rejected["reason"]
 
 
 def test_a_range_whose_ends_are_equal_is_a_single_figure():
@@ -1419,6 +2302,58 @@ def test_a_dose_of_a_different_substance_is_not_this_compounds_dose():
     )
     assert report is None
     assert "not to this compound" in rejected["reason"]
+
+
+def test_a_dose_whose_clause_names_another_compound_is_refused():
+    """Measured on a live trenbolone run, and every other gate passed.
+
+    "750 milligrams testosterone intramuscularly weekly" was published as a
+    trenbolone dose of 750 mg/week. It is a real human dose, correctly quoted,
+    unambiguous, in the evidence — and it belongs to a different drug. The `of`
+    check above could not see it, because the source did not write `of`, so the
+    clause carrying the amount answers the same locality question a route's
+    clause has always answered.
+    """
+    evidence = by_label(
+        chunk("E1", "Most guys take 750 milligrams testosterone intramuscularly weekly.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "performance_use_report",
+            ["E1"],
+            ["750 milligrams testosterone intramuscularly weekly"],
+            dose={"value": 750, "unit": "mg"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+        foreign_names=OTHERS,
+    )
+    assert report is None
+    assert "not to this compound" in rejected["reason"]
+
+
+def test_a_dose_in_a_clause_naming_no_substance_still_inherits_the_passage():
+    """The common shape, and it must stay untouched by the check above."""
+    evidence = by_label(
+        chunk("E1", "For men the dose is 50 to 75 milligrams intramuscularly weekly.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "performance_use_report",
+            ["E1"],
+            ["50 to 75 milligrams intramuscularly weekly"],
+            dose={"min": 50, "max": 75, "unit": "mg"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+        compound_terms=TREN_TERMS,
+        foreign_names=OTHERS,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"min": 50, "max": 75, "unit": "mg"}
 
 
 def test_a_dose_attributed_to_this_compound_by_name_survives():
@@ -1611,6 +2546,61 @@ def test_a_pk_figure_is_read_out_of_its_span_when_the_model_omits_it():
     assert spelled.quantity.as_dict() == {"value": 8, "unit": "day"}
 
 
+def test_a_figure_read_from_a_span_that_does_not_name_the_parameter_is_refused():
+    """Measured: `half_life: 140 day`, read from a span about a 140 mg implant.
+
+    The passage containing the word "half-life" somewhere is not the same as this
+    quotation being about one. The span is the model's own quotation of the claim
+    it is making, which is the standard a dose's amount is already held to.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "The half-life question comes up constantly. 140 milligrams tremble acetate "
+            "implants were the veterinary product.",
+        )
+    )
+    value, rejected = validate_pk(
+        {
+            "parameter": "half_life",
+            "unit": "day",
+            "evidence_ids": ["E1"],
+            "supporting_spans": ["140 milligrams tremble acetate implants"],
+        },
+        evidence,
+        policy=POLICY,
+    )
+    assert value is None
+    assert "no value with a supported unit" in rejected["reason"]
+
+
+def test_a_figure_is_read_with_the_unit_the_span_wrote_beside_it():
+    """Measured: "detectable over 72 hours" was published as 72 **days**.
+
+    The extractor named the unit in its own field and named it wrongly. A number
+    and its unit are written together or the reading is a guess.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "Oral trenbolone has no ester, and its half-life means it is detectable "
+            "over 72 hours.",
+        )
+    )
+    value, rejected = validate_pk(
+        {
+            "parameter": "half_life",
+            "unit": "day",
+            "evidence_ids": ["E1"],
+            "supporting_spans": ["half-life means it is detectable over 72 hours"],
+        },
+        evidence,
+        policy=POLICY,
+    )
+    assert value is None, "72 hours is not 72 days"
+    assert rejected is not None
+
+
 def test_an_ambiguous_span_yields_no_pk_figure():
     """Two figures in one span is a guess about which the parameter means."""
     evidence = by_label(
@@ -1662,7 +2652,7 @@ def test_a_monitoring_marker_carries_its_category():
     evidence = by_label(
         chunk("E1", "Hematocrit climbs on this compound and needs watching in most men.")
     )
-    marker, rejected = validate_marker(
+    found, rejected = validate_marker(
         {
             "marker": "hematocrit",
             "relevance": "high",
@@ -1673,17 +2663,65 @@ def test_a_monitoring_marker_carries_its_category():
         policy=POLICY,
     )
     assert rejected is None
-    assert marker.as_frontmatter() == {
-        "marker": "hematocrit",
-        "category": "hematology",
-        "relevance": "high",
-        "evidence_refs": ["E1"],
-    }
+    assert [item.as_frontmatter() for item in found] == [
+        {
+            "marker": "hematocrit",
+            "category": "hematology",
+            "relevance": "high",
+            "evidence_refs": ["E1"],
+        }
+    ]
+
+
+def test_a_marker_named_the_way_the_passage_writes_it_is_recognised():
+    """Measured: seven markers lost on one trenbolone run to a key lookup.
+
+    The model is told to read the passage, so it answers with the passage's
+    words — "c-reactive protein", "red blood cell count" — and both of those are
+    spellings `config/metadata_objectives.yaml` already records. Routes and forms
+    have resolved through that table since the first run; monitoring did not.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "C-reactive protein and the red blood cell count both climb, so watch them.",
+        )
+    )
+    found, rejected = validate_marker(
+        {
+            "marker": "c-reactive protein",
+            "evidence_ids": ["E1"],
+            "supporting_spans": ["C-reactive protein and the red blood cell count both climb"],
+        },
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert [item.marker for item in found] == ["crp"]
+
+
+def test_a_value_naming_several_markers_keeps_the_ones_the_evidence_carries():
+    """A passage listing three enzymes is answered with three, not discarded."""
+    evidence = by_label(
+        chunk("E1", "Watch AST and ALT closely; GGT is the one people forget.")
+    )
+    found, rejected = validate_marker(
+        {
+            "marker": "AST/ALT/GGT/Bilrubin",
+            "evidence_ids": ["E1"],
+            "supporting_spans": ["Watch AST and ALT closely; GGT is the one people forget"],
+        },
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    # The misspelling resolves to nothing and drops out; the three real ones stay.
+    assert [item.marker for item in found] == ["ast", "alt", "ggt"]
 
 
 def test_a_marker_the_evidence_does_not_mention_is_rejected():
     evidence = by_label(chunk("E1", "Hematocrit climbs on this compound and needs watching."))
-    marker, rejected = validate_marker(
+    found, rejected = validate_marker(
         {
             "marker": "prolactin",
             "evidence_ids": ["E1"],
@@ -1692,7 +2730,7 @@ def test_a_marker_the_evidence_does_not_mention_is_rejected():
         evidence,
         policy=POLICY,
     )
-    assert marker is None
+    assert found is None
     assert rejected["reason"] == "the marker is not in the cited evidence"
 
 
@@ -1844,15 +2882,29 @@ def test_every_objective_retrieves_with_its_own_queries():
     extractor = MetadataExtractor(ScriptedLLM([]), config, retriever=retriever)
     extractor.extract(drug="Trenbolone", aliases=["Trenbolone Acetate"])
 
-    assert len(retriever.calls) == 3, "one retrieval per objective"
-    identity, dosing, pharmacology = (set(queries) for queries, _ in retriever.calls)
+    # Four configured objectives, then one per risk domain -- and the domains are
+    # the point: every one of them is searched for every compound, or the
+    # coverage claim the field makes is not true.
+    assert len(retriever.calls) == 4 + len(RISK_DOMAINS), "one retrieval per objective"
+    identity, dosing, pharmacology, lab = (
+        set(queries) for queries, _ in retriever.calls[:4]
+    )
     assert "Trenbolone hexahydrobenzylcarbonate" in identity
     assert "Trenbolone mg per week" in dosing
     assert "Trenbolone active life" in pharmacology
+    assert "Trenbolone assay interference" in lab
     # The catalog's ester-bearing alias is issued as a query in its own right.
     assert any("Trenbolone Acetate" in query for query in identity)
     for _, limit in retriever.calls:
         assert limit == int(config.get("metadata.retrieval_limit"))
+
+    # Named after the domain, not after the compound alone. A generic search
+    # returns whatever the passages happened to mention, which is the thing this
+    # field exists not to be.
+    domains = [set(queries) for queries, _ in retriever.calls[4:]]
+    assert any("Trenbolone blood pressure" in queries for queries in domains)
+    assert any("Trenbolone hepatotoxicity" in queries for queries in domains)
+    assert any("Trenbolone sleep" in queries for queries in domains)
 
 
 def test_metadata_retrieval_does_not_touch_the_section_retrieval_settings():
@@ -1882,6 +2934,449 @@ def test_queries_expand_over_the_compound_and_its_aliases():
     assert "Tren ester" in queries
     assert "Parabolan" in queries
     assert len(queries) == len(set(queries)), "queries are deduplicated"
+
+
+def shipped_config():
+    """The real configuration, so the real compound catalog backs locality.
+
+    The `config` fixture points at a tmp workspace with no catalog, where the
+    locality check correctly fails open -- which is the wrong environment to
+    assert that it refuses anything.
+    """
+    from dmm.config import load_config
+
+    return load_config(Path("config/pipeline.yaml"))
+
+
+# -- reproducibility ----------------------------------------------------------
+def test_every_metadata_pass_carries_the_configured_seed():
+    """The third seed, beside the writer's and the organizer's.
+
+    Measured on trenbolone across two runs of an identical configuration over the
+    same corpus: nine grounded doses and three routes on one, three doses and no
+    routes on the other. Every entry in both was grounded, so this is which of
+    the evidence a pass chose to transcribe rather than a correctness difference
+    — but a stage that moves that far between runs cannot be compared against
+    itself, and twenty passes now share the lever.
+    """
+    from tests.test_claims import RecordingLLM
+
+    config = shipped_config()
+    config.data["generation"]["metadata_seed"] = 20260831
+    llm = RecordingLLM()
+    extractor = MetadataExtractor(
+        llm, config, retriever=StubRetriever([chunk("x", MULTI_ESTER)])
+    )
+    extractor.extract(drug="trenbolone", aliases=["Tren"])
+
+    assert llm.options, "the stage should have made its calls"
+    assert len(llm.options) == 4 + len(RISK_DOMAINS), "identity, dosing, pharmacology, lab, domains"
+    assert {option["seed"] for option in llm.options} == {20260831}, "every pass, not just the first"
+
+    config.data["generation"]["metadata_seed"] = None
+    llm = RecordingLLM()
+    MetadataExtractor(
+        llm, config, retriever=StubRetriever([chunk("x", MULTI_ESTER)])
+    ).extract(drug="trenbolone", aliases=["Tren"])
+    assert {option["seed"] for option in llm.options} == {None}
+
+
+def test_the_shipped_configuration_declares_all_three_seeds():
+    """One lever per generative stage, all null, all in one block."""
+    import yaml
+
+    shipped = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "config" / "pipeline.yaml").read_text(
+            encoding="utf-8"
+        )
+    )["generation"]
+    for name in ("writer_seed", "organizer_seed", "metadata_seed"):
+        assert name in shipped, f"{name} is not declared"
+        assert shipped[name] is None
+
+
+# -- risk domains -------------------------------------------------------------
+# Not a field appended to a generic prompt. Every defined domain gets its own
+# retrieval, named after the domain, and its own extraction pass -- because
+# systematic coverage is the point of the field and "list the risks of this
+# compound" returns whatever the retrieved passages happened to mention.
+def domain_answer(concern: str, span: str):
+    """A pass that proposes one concern, grounded on the span carrying it."""
+
+    def answer(prompt: str) -> dict:
+        return {
+            "concerns": [
+                {
+                    "concern": concern,
+                    "evidence_ids": [label_for(prompt, span)],
+                    "supporting_spans": [span],
+                }
+            ]
+        }
+
+    return answer
+
+
+HEMATOLOGIC = (
+    "Trenbolone drives hematocrit up hard, and polycythemia is the thing that puts "
+    "people in the donation chair every eight weeks."
+)
+
+
+def test_a_grounded_concern_puts_its_domain_in_the_frontmatter():
+    metadata, _ = run_extractor(
+        shipped_config(),
+        [chunk("x", HEMATOLOGIC)],
+        [("hematologic effects of", domain_answer("erythrocytosis", "polycythemia"))],
+    )
+    assert [item.domain for item in metadata.risk_domains] == ["hematologic"]
+    domain = metadata.risk_domains[0]
+    assert [concern.id for concern in domain.concerns] == ["erythrocytosis"]
+    assert domain.grounding.evidence_ids, "a domain carries the refs of its concerns"
+
+    block = metadata.frontmatter()["risk_domains"]
+    assert block == [
+        {
+            "domain": "hematologic",
+            "concerns": ["erythrocytosis"],
+            "evidence_refs": domain.grounding.evidence_ids,
+        }
+    ]
+
+
+def test_every_defined_domain_is_searched_whether_or_not_it_is_emitted():
+    """The invariant, and the record that makes it checkable.
+
+    Only positively supported domains reach the frontmatter. That is not the same
+    as every domain having been explored, and the difference is exactly what a
+    reader of an absent domain needs to know — so the search is recorded even
+    when it finds nothing.
+    """
+    metadata, _ = run_extractor(
+        shipped_config(),
+        [chunk("x", HEMATOLOGIC)],
+        [("hematologic effects of", domain_answer("erythrocytosis", "polycythemia"))],
+    )
+    coverage = {entry["domain"]: entry for entry in metadata.domain_coverage}
+    assert set(coverage) == set(RISK_DOMAINS), "every domain, not only the ones with findings"
+    assert all(entry["searched"] for entry in coverage.values())
+    assert all(entry["queries"] > 0 for entry in coverage.values())
+
+    assert coverage["hematologic"]["emitted"] is True
+    assert coverage["hematologic"]["evidence_found"] == 1
+    # Searched, and the corpus supported nothing. Distinguishable from a domain
+    # that was never explored only because this record exists.
+    assert coverage["renal"]["emitted"] is False
+    assert coverage["renal"]["evidence_found"] == 0
+    assert coverage["renal"]["retrieved"] > 0
+    assert "renal" not in [item.domain for item in metadata.risk_domains]
+
+
+def test_a_domain_the_corpus_does_not_support_is_absent_rather_than_empty():
+    """An emitted domain always names a concern.
+
+    A domain with no concern under it tells a reader nothing they can act on, and
+    it is the exact shape a model's general knowledge of a drug class produces.
+    """
+    metadata, _ = run_extractor(
+        shipped_config(),
+        [chunk("x", "Trenbolone is an anabolic steroid used in bulking cycles.")],
+        [("hematologic effects of", domain_answer("erythrocytosis", "anabolic steroid"))],
+    )
+    assert metadata.risk_domains == []
+    assert metadata.rejected, "the refusal is recorded, not swallowed"
+
+
+def test_a_concern_the_span_gives_to_another_compound_is_refused():
+    """The same locality check routes and forms run, on the same evidence.
+
+    A passage discussing a stack attributes most of its concerns to the other
+    drugs in it, and this is the field where that matters most.
+    """
+    passage = (
+        "Trenbolone is the base of the cycle. Nandrolone decanoate is what wrecks "
+        "the lipid profile in most people who run it."
+    )
+    metadata, _ = run_extractor(
+        shipped_config(),
+        [chunk("x", passage)],
+        [
+            (
+                "metabolic effects of",
+                domain_answer(
+                    "lipid_profile", "Nandrolone decanoate is what wrecks the lipid profile"
+                ),
+            )
+        ],
+    )
+    assert metadata.risk_domains == []
+    reasons = [item["reason"] for item in metadata.rejected]
+    assert any("not to this compound" in reason for reason in reasons)
+
+
+def test_a_domain_pass_is_asked_only_about_its_own_concerns():
+    """The vocabulary is what makes the answer checkable rather than a sentence."""
+    _, llm = run_extractor(shipped_config(), [chunk("x", HEMATOLOGIC)], [])
+    prompts = [text for text in llm.structured_prompts if "hematologic effects of" in text]
+    assert len(prompts) == 1
+    prompt = prompts[0]
+    assert "erythrocytosis" in prompt
+    assert "hepatotoxicity" not in prompt, "one domain at a time"
+    assert "never as" in prompt and "safe" in prompt
+
+
+def test_a_quotation_stitched_across_an_ellipsis_becomes_two():
+    """Measured: a span arrived as two sentences joined by " ... ".
+
+    Both halves were really in the passage with two hundred characters between
+    them, so the joined string quoted nothing — only `span_in`'s token fallback
+    let it through. Splitting keeps both fragments, which are real evidence, and
+    restores adjacency: a span is contiguous source text, and the rest of this
+    module reads amounts and schedules out of one on that basis.
+    """
+    from dmm.generation.metadata_grounding import split_quotation
+
+    assert split_quotation("first part ... second part") == ["first part", "second part"]
+    assert split_quotation("one fragment") == ["one fragment"]
+    assert split_quotation("a…b") == ["a", "b"]
+
+    passage = (
+        "Night sweats are the mechanism women on tamoxifen report. Some other material "
+        "sits in between and says nothing about any of this at all. Night sweats are "
+        "also the best documented complaint users describe."
+    )
+    terms, rejected = validate_term(
+        {
+            "concern": "night_sweats",
+            "evidence_ids": ["E1"],
+            "supporting_spans": [
+                "Night sweats are the mechanism women on tamoxifen report. ... "
+                "Night sweats are also the best documented complaint users describe."
+            ],
+        },
+        by_label(chunk("E1", passage)),
+        field="risk_domains.sleep",
+        vocabulary=POLICY.risk_domains["sleep"].concerns,
+        noun="concern",
+    )
+    assert rejected is None
+    spans = terms[0].grounding.spans
+    assert len(spans) == 2, "one entry per contiguous fragment"
+    assert all(span.text in passage for span in spans), "each fragment is literally present"
+
+
+def test_a_term_whose_quoted_span_does_not_write_it_is_refused():
+    """Measured: `fluid_balance` published quoting a span about nitric oxide.
+
+    The passage did mention fluid retention elsewhere, which is why the
+    evidence-level check passed — but a reviewer opening the dossier is shown the
+    span as the evidence for the concern, and that span was evidence for
+    something else entirely.
+    """
+    passage = (
+        "Trenbolone is known for fluid retention and rising blood pressure. Some "
+        "progestins lower nitric oxide, the molecule blood vessel cells use to relax, "
+        "so the vessels stiffen."
+    )
+    terms, rejected = validate_term(
+        {
+            "concern": "fluid_balance",
+            "evidence_ids": ["E1"],
+            "supporting_spans": [
+                "Some progestins lower nitric oxide, the molecule blood vessel cells "
+                "use to relax, so the vessels stiffen."
+            ],
+        },
+        by_label(chunk("E1", passage)),
+        field="risk_domains.renal",
+        vocabulary=POLICY.risk_domains["renal"].concerns,
+        noun="concern",
+    )
+    assert terms is None
+    assert rejected["reason"] == "the evidence mentions this concern but no quoted span does"
+
+    # Quoting the sentence that actually says it, the same concern is accepted.
+    terms, rejected = validate_term(
+        {
+            "concern": "fluid_balance",
+            "evidence_ids": ["E1"],
+            "supporting_spans": ["Trenbolone is known for fluid retention"],
+        },
+        by_label(chunk("E1", passage)),
+        field="risk_domains.renal",
+        vocabulary=POLICY.risk_domains["renal"].concerns,
+        noun="concern",
+    )
+    assert rejected is None
+    assert [t.id for t in terms] == ["fluid_balance"]
+
+
+def test_each_term_keeps_only_the_spans_that_write_it():
+    """One entry may name two terms; the dossier should not blur their evidence."""
+    passage = "It is taken orally as a tablet, and some people inject it intramuscularly."
+    terms, rejected = validate_term(
+        {
+            "route": "oral/intramuscular",
+            "evidence_ids": ["E1"],
+            "supporting_spans": ["taken orally as a tablet", "inject it intramuscularly"],
+        },
+        by_label(chunk("E1", passage)),
+        field="routes",
+        vocabulary=POLICY.routes,
+    )
+    assert rejected is None
+    by_id = {term.id: term for term in terms}
+    assert set(by_id) == {"oral", "intramuscular"}
+    assert [s.text for s in by_id["oral"].grounding.spans] == ["taken orally as a tablet"]
+    assert [s.text for s in by_id["intramuscular"].grounding.spans] == ["inject it intramuscularly"]
+
+
+# -- lab interferences --------------------------------------------------------
+# The narrowest field in the block and the most valuable per entry. Everything
+# here is about the measurement; the compound changing the marker itself is a
+# different claim and belongs to a different field.
+def interference(marker: str, spans: list[str], **extra) -> dict:
+    return {"marker": marker, "evidence_ids": ["E1"], "supporting_spans": spans, **extra}
+
+
+def test_an_assay_that_reads_falsely_high_is_recorded_with_its_direction():
+    evidence = by_label(
+        chunk(
+            "E1",
+            "The compound cross-reacts with the testosterone immunoassay, so the result "
+            "comes back falsely high and the lab has no idea.",
+        )
+    )
+    item, rejected = validate_lab_interference(
+        interference(
+            "testosterone",
+            ["cross-reacts with the testosterone immunoassay"],
+            direction="falsely_high",
+            assay="immunoassay",
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert item.as_frontmatter() == {
+        "marker": "testosterone",
+        "direction": "falsely_high",
+        "assay": "immunoassay",
+        "evidence_refs": ["E1"],
+    }
+
+
+def test_a_physiologic_change_in_the_marker_is_not_an_interference():
+    """The gate that keeps this field from absorbing the three fields beside it.
+
+    "It raises hematocrit" is the compound doing something to the blood. It is
+    true, it is worth recording, and it is `risk_domains` and `monitoring` — not
+    a lab result being misread.
+    """
+    evidence = by_label(
+        chunk("E1", "Trenbolone raises hematocrit substantially within eight weeks.")
+    )
+    item, rejected = validate_lab_interference(
+        interference("hematocrit", ["raises hematocrit"], direction="falsely_high"),
+        evidence,
+        policy=POLICY,
+    )
+    assert item is None
+    assert "no interference with a measurement" in rejected["reason"]
+
+
+def test_an_interference_with_no_stated_direction_is_still_recorded():
+    """`unknown_direction` is a real answer and the common one.
+
+    A passage saying an assay is thrown off without saying which way is worth
+    recording; inferring the direction from the mechanism would be the pipeline
+    supplying the half the source withheld.
+    """
+    evidence = by_label(
+        chunk("E1", "It interferes with the estradiol assay, so those numbers mean little.")
+    )
+    item, rejected = validate_lab_interference(
+        interference("estradiol", ["interferes with the estradiol assay"]),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert item.direction == "unknown_direction"
+    assert "direction" in item.as_frontmatter()
+
+
+def test_a_direction_the_evidence_does_not_support_falls_back_rather_than_failing():
+    """The interference is grounded; only the claim about which way it moves is not."""
+    evidence = by_label(
+        chunk("E1", "It interferes with the estradiol assay, so those numbers mean little.")
+    )
+    item, rejected = validate_lab_interference(
+        interference(
+            "estradiol", ["interferes with the estradiol assay"], direction="falsely_low"
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert item.direction == "unknown_direction"
+
+
+def test_an_assay_name_the_evidence_does_not_carry_is_dropped():
+    evidence = by_label(
+        chunk("E1", "It interferes with the estradiol assay, so those numbers mean little.")
+    )
+    item, _ = validate_lab_interference(
+        interference(
+            "estradiol", ["interferes with the estradiol assay"], assay="LC-MS/MS"
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert item.assay == "", "an invented assay name is the easiest thing to get wrong"
+
+
+def test_a_marker_outside_the_vocabulary_is_refused():
+    evidence = by_label(chunk("E1", "It interferes with the vibe assay entirely."))
+    item, rejected = validate_lab_interference(
+        interference("vibe", ["interferes with the vibe assay"]),
+        evidence,
+        policy=POLICY,
+    )
+    assert item is None
+    assert rejected["reason"] == "not a known marker"
+
+
+def test_the_lab_pass_reaches_the_frontmatter():
+    passage = (
+        "Nandrolone cross-reacts with the testosterone immunoassay and the reading comes "
+        "back falsely high, which catches people out at the doctor."
+    )
+
+    def answer(prompt: str) -> dict:
+        return {
+            "lab_interferences": [
+                {
+                    "marker": "testosterone",
+                    "direction": "falsely_high",
+                    "evidence_ids": [label_for(prompt, "cross-reacts")],
+                    "supporting_spans": ["cross-reacts with the testosterone immunoassay"],
+                }
+            ]
+        }
+
+    metadata, _ = run_extractor(
+        shipped_config(),
+        [chunk("x", passage)],
+        [("laboratory result", answer)],
+        drug="nandrolone",
+    )
+    assert metadata.frontmatter()["lab_interferences"] == [
+        {
+            "marker": "testosterone",
+            "direction": "falsely_high",
+            "evidence_refs": metadata.lab_interferences[0].grounding.evidence_ids,
+        }
+    ]
 
 
 # -- through a whole report --------------------------------------------------
@@ -2073,13 +3568,18 @@ def test_the_frontmatter_parses_and_carries_every_key(config, embedder, workspac
     report, paths = build_report(config, embedder, workspace)
 
     front, body = report_frontmatter.read(report.markdown)
-    assert front["schema_version"] == 4
+    assert front["schema_version"] == 5
     assert front["name"] == "Boldenone"
     assert body.startswith("# Boldenone")
-    for key in ("esters", "reported_dosing", "routes", "forms", "pharmacokinetics", "monitoring"):
+    for key in METADATA_FIELDS:
+        if key == "primary_formulation":
+            continue  # the one key that is omitted rather than emitted empty
         assert key in front, f"{key} must always be present"
-    for key in ("reported_concentrations", "risk_domains", "lab_interferences", "source_disagreements"):
-        assert front[key] == [], "an unpopulated field is an empty list, never a placeholder"
+    for key in ("reported_concentrations", "source_disagreements"):
+        assert key not in front, "a key nothing fills is removed, not emitted empty"
+    # This corpus says nothing about either, and an empty list is the answer.
+    assert front["risk_domains"] == []
+    assert front["lab_interferences"] == []
     assert front["esters"][0]["evidence_refs"]
 
     on_disk, _ = report_frontmatter.read_file(paths["report"])
@@ -2126,7 +3626,7 @@ def test_metadata_can_be_switched_off(config, embedder, workspace):
     assert report.metadata.esters == []
     front, _ = report_frontmatter.read(report.markdown)
     assert front["esters"] == []
-    assert front["schema_version"] == 4, "the contract does not change with the toggle"
+    assert front["schema_version"] == 5, "the contract does not change with the toggle"
 
 
 def test_a_metadata_failure_does_not_cost_the_report(config, embedder, workspace):
@@ -2166,6 +3666,8 @@ def test_the_metadata_debug_artifacts_distinguish_the_failure_modes(config, embe
         "metadata_raw.json",
         "metadata_grounded.json",
         "metadata_rejected.json",
+        "risk_domain_coverage.json",
+        "substance_vocabulary.json",
     ):
         assert (directory / name).is_file(), f"missing metadata debug artifact {name}"
 
@@ -2173,6 +3675,20 @@ def test_the_metadata_debug_artifacts_distinguish_the_failure_modes(config, embe
     assert rejected["rejected"], "a refused candidate is recorded, never swallowed"
     raw = json.loads((directory / "metadata_raw.json").read_text(encoding="utf-8"))
     assert "dosing" in raw, "what the extractor emitted is kept beside what survived"
+
+    # The sixth failure mode, and the one the other five cannot express: was this
+    # domain explored at all? An empty `risk_domains` block and a coverage record
+    # showing sixteen searched domains is a report that looked and found nothing.
+    coverage = json.loads((directory / "risk_domain_coverage.json").read_text(encoding="utf-8"))
+    assert {entry["domain"] for entry in coverage["domains"]} == set(RISK_DOMAINS)
+    assert all(entry["searched"] for entry in coverage["domains"])
+
+    # And what "a different compound" meant on this run, so a refusal that reads
+    # oddly is answered by reading the list rather than guessing at it.
+    vocabulary = json.loads(
+        (directory / "substance_vocabulary.json").read_text(encoding="utf-8")
+    )
+    assert isinstance(vocabulary["names"], list)
 
 
 def test_no_metadata_stage_reads_the_generated_prose():
