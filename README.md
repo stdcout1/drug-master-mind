@@ -1186,10 +1186,56 @@ command to continue from the saved audio, transcript, or summary chunks.
   always refuses, and merely nearby refuses a per-body-weight dose always and an
   absolute one when nothing in the evidence says human. On the regenerated
   equipoise report the animal gate still refuses a dose for "horse".
-- A dose written as a fraction in words is refused: "half a milligram" does not
-  ground `0.5`, and `numeric_values` must not learn that "half" is a number,
-  because this corpus says "half-life" on nearly every page and `0.5` would then
-  be groundable almost anywhere.
+- A schedule's count was matched against a table of spellings, and the table was
+  missing the spelling this corpus uses most. It held "3 times per week" and
+  "three times a week" but not "three times per week" — 526 occurrences against
+  the 76 that worked — and a miss fell through to the generic table, which
+  answers *once*. "200 mg three times per week" therefore published 200 mg/week
+  behind a quotation that says 600, and "twice per day" (313), "twice per week"
+  (211) and "3x/week" (35) failed identically: about 1,538 stated schedules read
+  as once against 226 read correctly, every error understating by the count. The
+  same class of false grounding as the numerals above, and the largest instance
+  of it found so far. The count is parsed now rather than looked up. What the
+  parser cannot represent it refuses instead of falling through — a count written
+  as a range ("two to three times daily", 114 here) and "five days per week",
+  which is a training split in 53 of the 111 places it appears. Found on growth
+  hormone.
+- The same schedule defect ran the other way on the checking side, and
+  overstated instead. `frequency_terms` offered "per week" and "a week" as
+  evidence for *any* count, so an extractor claiming `{count: 3, period: week}`
+  grounded itself on a span reading "150 mg per week" and published 450 mg/week.
+  Those base spellings now stand for count 1 alone; above one the count has to
+  appear in the wording. Because the check is soft, an unconfirmed schedule loses
+  its weekly figure rather than losing the dose.
+- A dose written as a fraction in words used to be refused, and now is not.
+  "half a milligram" grounds `0.5`. The objection was real for a naive rule —
+  this corpus says "half-life" on nearly every page — so the rule is anchored on
+  the article that both fraction shapes carry, "four and a half hours" and "half
+  a milligram". Measured over the whole corpus that separates the senses exactly:
+  of 3,800 "half"s, 1,293 are "half-life" and not one composes to a number, 2,052
+  are bare prose ("about half that of testosterone") and stay prose, and 455 are
+  the fractions. Composing only to the whole number had been reading "two and a
+  half IUs" as 2.
+- Doses written in `units` and in `i.u.` were unreadable, which mattered only
+  once a compound dosed in IU was generated. `units` is how this corpus says a
+  growth hormone or insulin dose and it was not a spelling of the unit at all; it
+  is also how a lab result is written, and that sense is the larger one at 339
+  "units per liter" against roughly 74 dosing uses, so the concentration phrase
+  is stripped before the unit is looked for. Ten of growth hormone's fourteen
+  dose refusals were one of these two spellings.
+- `PK_UNITS` had no `minute`, so a peptide's half-life could not be published at
+  all: growth hormone's is twenty to thirty minutes, Selank's is two, and the
+  first growth hormone report reached the frontmatter with an empty
+  `pharmacokinetics` array. The corpus states 28 half-lives in minutes and the
+  catalog carries 87 peptides.
+- Space-grouped thousands are still read as their parts: "40 000 units" yields 0
+  and 40. Left alone deliberately — the corpus holds about twenty of them, and
+  "20 250 IU HCG insulin syringes" is *twenty syringes of 250 IU*, so grouping on
+  a space would invent more figures than it recovered.
+- A brand name of the compound is treated as a foreign substance. One growth
+  hormone dose was refused to "serostim or something", Serostim being
+  pharmaceutical somatropin; brand names are not in the alias set, and supplying
+  them is `--alias` work rather than a grounding change.
 - Entity linking leans on each transcript's `drugs_mentioned` summary field plus
   text matching. Those are unreviewed mention labels, so misspelled or ambiguous
   compound names still need aliases supplied by hand through `--alias` or a

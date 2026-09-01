@@ -51,6 +51,107 @@ Four more came with it, all found on the same report:
   and `bovine` name a source tissue, so they refused doses of the drugs made
   from it. The equipoise veterinary refusal still fires on `horse`.
 
+**A sixth live run, on growth hormone, found a defect larger than any of them.**
+A schedule's count was matched against a table of spellings, and the table was
+missing the corner this corpus uses most. It held "3 times per week" and "three
+times a week" but not **"three times per week"** — 526 occurrences against the 76
+of the spelling that worked — and a miss fell through to the generic table, which
+answers *once*. So "200 mg three times per week" published 200 mg/week behind a
+quotation that says 600. "twice per day" (313), "twice per week" (211), "five
+times per week" (104) and "3x/week" (35) all failed the same way. Measured across
+the corpus, **about 1,538 stated schedules read as once against 226 read
+correctly**, every error understating the weekly figure by the count. The count is
+parsed now; an enumerated cross-product is always missing a corner.
+
+Growth hormone was picked for this run because it is the corpus's best-covered
+untouched compound (6,815 "growth hormone", 2,121 "GH", 394 "HGH") and the only
+one whose doses are written in **IU** — a unit no previous run had exercised. It
+was worth it: ten defects, six of them specific to that unit and to the peptide
+class, and the run's first pass grounded five doses against twenty-five
+rejections.
+
+Two measurements, and they answer different questions. Replaying the *same*
+stored proposals through old and new code isolates the fixes; regenerating shows
+what a reader actually gets, and differs because a fresh pass samples differently.
+
+| replay, one set of proposals | before | after |
+|---|---|---|
+| doses grounded | 5 (2 with a weekly figure) | 14 (6) |
+| dose refusals | 14 | 5 |
+
+| published report | first run | regenerated |
+|---|---|---|
+| `reported_dosing` | 5 | 11 |
+| `pharmacokinetics` | 0 | 1 (`active_life` 4.5 h) |
+| `drug_classes` | `[peptide]` | `[growth_hormone]` |
+| rejections | 25 | 20 |
+| audit | 181 checks, 0 errors | 235 checks, 0 errors, 0 warnings, 0 notes |
+
+The regenerated report's eleven doses are exactly what the replay predicts from
+its own proposals, so the published document and the current code agree. The
+single PK figure is the "four and a half hours" span, readable only because of
+the fraction fix; the twenty-to-thirty-minute half-life is still unpublished, but
+now for the right reason — its span states a time-to-peak as well, and a span
+carrying two figures determines neither.
+
+- **Ranges and training splits are refused, not guessed.** "two to three times
+  daily" (114 here) cannot be held by a single `count`, and both answers are
+  wrong — *once* is outside the range, the upper bound overstates its floor. And
+  "five days per week" is a training split in 53 of the 111 places it appears, so
+  a count is never read off `days`. Refusing costs a weekly figure; guessing
+  publishes a wrong one behind a real quotation.
+- **`units` is how this corpus says IU** — "eight units per day", "six units of
+  growth hormone" — and it was not a spelling of the unit at all, which cost six
+  of the fourteen dose refusals. It is *also* how a lab result is written, and
+  that sense is the larger one at 339 "units per liter" against roughly 74 dosing
+  uses, so the concentration phrase is stripped before the unit is looked for.
+  Admitting the spelling without excluding the denominator would have bought the
+  fix for a missed grounding with a false one.
+- **`i.u.` with its periods** was a different unit from `iu`. `normalize` keeps
+  periods so a decimal survives, so a letters-and-periods run is now collapsed on
+  its own; four more refusals were "2.5 i.u.'s" and its neighbours, refused for a
+  unit written in every one of their spans. A hyphen binds a figure to its unit
+  too ("a 36-unit Humatrope", 134 in the corpus).
+- **A half is a figure.** "two and a half IUs" read as 2 and "half a milligram"
+  did not read at all — the same understating false grounding as the spelled-out
+  numerals, on the corpus's only fraction. It had been refused on the grounds
+  that a corpus saying "half-life" everywhere would make 0.5 groundable anywhere,
+  which is true of a naive rule and false of one anchored on the article: of
+  3,800 "half"s, 1,293 are "half-life" and **not one** composes to a number,
+  2,052 are bare prose, and 455 are the fractions. The figure is real — the
+  veterinary span carrying equipoise's horse dose reads "half a milligram per one
+  pound".
+  The fleet audit confirms the value independently: the published methylene blue
+  report carries `half_life: 6` read out of a span saying "half-life is five to
+  six and a half hours", which is 5 to 6.5 — 6 is neither endpoint. The same span
+  now reads `{min: 5, max: 6.5}`. That report is schema 4 and clears on the
+  regeneration in item 7.
+- **`PK_UNITS` had no `minute`**, so a peptide's half-life was unpublishable and
+  growth hormone reached the frontmatter with an empty `pharmacokinetics` array.
+  Its half-life is twenty to thirty minutes; Selank's is two. The corpus states
+  28 half-lives in minutes and the catalog carries 87 peptides — a class-wide gap
+  rather than one compound's.
+- **The same defect ran in the opposite direction on the checking side.**
+  `frequency_terms` emitted "per week" and "a week" for every count, so an
+  extractor's `{count: 3, period: week}` grounded itself on a span reading "150
+  mg per week" and published 450 mg/week — three times the stated figure, where
+  the reading bug published a third of it. The base spellings are now emitted for
+  count 1 alone. The check is soft, so an unconfirmed schedule costs the weekly
+  figure rather than the dose.
+- **`growth_hormone` was not a drug class.** The vocabulary had
+  `growth_hormone_secretagogue` and `growth_factor` but not the hormone, so the
+  compound's own class was refused as an unknown term. A vocabulary drifts most
+  where a family is present only through its derivatives.
+
+Two things this run found and did **not** change, both recorded rather than
+papered over. Space-grouped thousands ("40 000 units") are read as 0 — but the
+corpus holds about twenty of them, and "20 250 IU HCG insulin syringes" is
+*twenty syringes of 250 IU*, so grouping on a space would invent figures more
+often than it recovered them. And a brand name of the compound is treated as a
+foreign substance: one dose was refused to "serostim or something", Serostim
+being pharmaceutical somatropin. Brand names are not in the alias set, and
+widening that is the same fight as `Climbutrol`.
+
 **The live runs found four defects that no stub could have found**, and all four
 are fixed: a dose unit carrying its own schedule (`mg/week`) lost every dose on
 the compound; a PK figure read out of a span that never named the parameter

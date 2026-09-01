@@ -35,9 +35,10 @@ from dmm.generation.metadata import (
     read_quantity,
     weekly_amount,
 )
-from dmm.generation.grounding import numeric_values, with_number_words
+from dmm.generation.grounding import normalize, numeric_values, with_number_words
 from dmm.generation.metadata_extractor import MetadataExtractor, expand_queries
 from dmm.generation.metadata_grounding import (
+    amounts_in,
     frequency_from_span,
     term_in,
     split_unit_schedule,
@@ -1264,14 +1265,20 @@ def test_pounds_are_not_converted_to_kilograms():
     assert report.normalized is None, "no frequency was stated, so nothing is derived"
 
 
-def test_a_figure_the_source_spelled_as_a_fraction_is_still_refused():
-    """"Half a milligram" does not ground `0.5`, and that is the right answer.
+def test_a_figure_the_source_spelled_as_a_fraction_is_read_as_one():
+    """"Half a milligram" grounds `0.5`, and the danger that used to forbid it is
+    measured rather than assumed.
 
-    `numeric_values` reads word-numbers, but not "half" — and it must not learn
-    to, because this corpus says "half-life" on nearly every page and `0.5` would
-    then be groundable almost anywhere. So a dose written as a fraction in words
-    is refused rather than published on a number nobody wrote. A real limitation,
-    recorded rather than papered over.
+    This was refused on the grounds that a corpus saying "half-life" on nearly
+    every page would make 0.5 groundable almost anywhere — true of a naive
+    `half -> 0.5`, and the reason the fraction went unread. The rule is anchored
+    to the article instead, and over the whole corpus that separates the senses
+    cleanly: of 3,800 "half"s, 1,293 are "half-life" and not one of them composes
+    to a number, 2,052 are bare prose ("about half that of testosterone") and
+    stay prose, and the 455 written "half a/an" are the fractions.
+
+    It matters because the figure is real: the veterinary span that carries
+    equipoise's horse dose reads "half a milligram per one pound".
     """
     evidence = by_label(
         chunk("E1", "Patients were given half a milligram per pound of body weight each day.")
@@ -1286,8 +1293,37 @@ def test_a_figure_the_source_spelled_as_a_fraction_is_still_refused():
         evidence,
         policy=POLICY,
     )
-    assert report is None
-    assert rejected["reason"] == "numbers not in the quoted span: 0.5"
+    assert rejected is None
+    assert report.dose.as_dict() == {
+        "value": 0.5,
+        "unit": "mg/lb",
+        "basis": "body_weight",
+    }
+
+
+def test_a_half_life_is_not_a_figure_of_one_half():
+    """The 1,293 occurrences the rule above must never touch."""
+    assert with_number_words("the half life being twenty to thirty minutes") == (
+        "the half life being 20 to 30 minutes"
+    )
+    assert with_number_words("half-life of only two minutes") == "half-life of only 2 minutes"
+    assert "0.5" not in with_number_words("its terminal half-life")
+    # Nor the bare comparative, which is the larger share of the word's uses.
+    assert "0.5" not in with_number_words("about half that of testosterone")
+    assert "0.5" not in with_number_words("cut it in half")
+
+
+def test_the_two_shapes_a_fraction_is_written_in():
+    """"four and a half hours" (890 here) and "half a cc" (186)."""
+    assert with_number_words("metabolized within four to four and a half hours") == (
+        "metabolized within 4 to 4.5 hours"
+    )
+    assert with_number_words("two and a half IUs") == "2.5 ius"
+    assert with_number_words("half an hour") == "0.5 hour"
+    assert numeric_values("two and a half IUs") == {"2.5"}
+    # The composition rules above still hold either side of a fraction.
+    assert with_number_words("a hundred and twenty milligrams") == "120 milligrams"
+    assert with_number_words("ten twelve reps") == "10 12 reps"
 
 
 def test_a_unit_written_against_its_number_is_still_the_unit():
@@ -1344,6 +1380,202 @@ def test_the_daily_code_is_only_read_against_a_quantity():
 def test_two_different_codes_in_one_span_determine_neither():
     """Same rule as every other reading here: ambiguity yields nothing."""
     assert frequency_from_span("250mg E3.5D and 100mg E3D") is None
+
+
+def test_the_unit_written_with_its_periods_is_the_same_unit():
+    """"2.5 i.u.'s" is how this corpus writes a growth hormone dose.
+
+    `normalize` cannot simply drop periods, because a decimal point has to
+    survive and "2.5" must not become "25", so a letters-and-periods run is
+    collapsed on its own. Four of the growth hormone run's fourteen refusals were
+    doses refused for a unit written in every one of their spans.
+    """
+    assert term_in("iu", "2.5 i.u.'s")
+    assert term_in("iu", "Week 6: HGH 3 i.u.'s split into two injections")
+    assert term_in("iu", "5000 I.U.")
+    assert term_in("im", "given i.m. weekly")
+
+    # Every element is a single letter, which is what keeps a domain out: a
+    # looser rule collapsed "i.imgur.com" to "iimgurcom".
+    assert "i.imgur.com" in normalize("posted at https://i.imgur.com/abc")
+
+    # The things a period still separates.
+    assert numeric_values("take 2.5 mg") == {"2.5"}
+    assert not term_in("dit", "vitamin d. it also helps")
+
+
+def test_units_is_a_spelling_of_iu_but_not_the_one_a_lab_uses():
+    """Both senses are here and the lab sense is the larger one.
+
+    "eight units per day" and "six units of growth hormone" are doses — six of
+    the growth hormone run's refusals were exactly this — while "the ALT ended up
+    around 100 units per liter" is a concentration. There are 339 of the latter
+    against roughly 74 of the former, so admitting the spelling without excluding
+    the denominator would buy a fix for a missed grounding with a false one.
+    """
+    spellings = ["iu", "ius", "unit", "units"]
+    assert amounts_in("The dose sometimes reached eight units per day.", "IU", spellings) == {"8"}
+    assert amounts_in("eight units of growth and 50 units of insulin", "IU", spellings) == {
+        "8",
+        "50",
+    }
+    assert amounts_in("the alt and the ast end up at around 100 units per liter", "IU",
+                      spellings) == set()
+    assert amounts_in("CPK used to be 2,000, 3,000, 5,000 units per liter", "IU",
+                      spellings) == set()
+
+
+def test_a_hyphen_binds_a_figure_to_its_unit():
+    """"a 36-unit Humatrope", "a 200-mg dose" — 134 of them in this corpus."""
+    assert amounts_in("he did a whole bottle, 36-unit Humatrope", "IU", ["unit", "units"]) == {"36"}
+    assert amounts_in("a 200-mg dose", "mg", ["mg"]) == {"200"}
+    # The unit still has to follow immediately, so a range cannot merge.
+    assert amounts_in("between 20-30 mg per day", "mg", ["mg"]) == {"30"}
+
+
+def test_a_count_above_one_has_to_have_been_written():
+    """The mirror of the reading bug, in the checking direction.
+
+    `frequency_terms` emitted the shared base spellings — "per week", "a week" —
+    for every count, so an extractor's `{count: 3, period: week}` grounded itself
+    on a span reading "150 mg per week" and published 450 mg/week: three times
+    the figure the source states. The base spellings stay for count 1 alone,
+    where "300 mg per week" really does say it.
+    """
+    evidence = by_label(chunk("E1", "Suggested maximum dose is 150 mg per week for most."))
+    entry = lambda freq: dose(  # noqa: E731
+        "performance_use_report", ["E1"], ["150 mg per week"],
+        dose={"value": 150, "unit": "mg"}, frequency=freq,
+    )
+    report, rejected = validate_dose(entry({"count": 3, "period": "week"}), evidence, policy=POLICY)
+    assert rejected is None
+    assert report.normalized is None, "a count nobody wrote derives no weekly figure"
+
+    report, rejected = validate_dose(entry({"count": 1, "period": "week"}), evidence, policy=POLICY)
+    assert report.normalized.as_dict() == {"value": 150, "unit": "mg/week"}
+
+    # And a count the span does write still grounds, in words or in digits.
+    for text, freq, weekly in [
+        ("I take 150 mg three times per week", {"count": 3, "period": "week"}, 450),
+        ("I take 150 mg twice daily", {"count": 2, "period": "day"}, 2100),
+        ("I run 150 mg five times per week", {"count": 5, "period": "week"}, 750),
+    ]:
+        written = by_label(chunk("E1", text + "."))
+        report, rejected = validate_dose(
+            dose("performance_use_report", ["E1"], [text],
+                 dose={"value": 150, "unit": "mg"}, frequency=freq),
+            written, policy=POLICY,
+        )
+        assert rejected is None
+        assert report.normalized.as_dict() == {"value": weekly, "unit": "mg/week"}, text
+
+
+def test_a_stated_count_is_read_rather_than_looked_up_in_a_spelling_table():
+    """The counted schedules were enumerated spelling by spelling, and the
+    enumeration was missing the corner this corpus uses most.
+
+    "3 times per week" and "three times a week" were both in the table; "three
+    times per week" was not, and it appears 526 times against the 76 of the
+    spelling that worked. A miss fell through to the generic table, which answers
+    *once* — so "200 mg three times per week" published 200 mg/week behind a
+    quotation that says 600. Measured across the corpus, about 1,538 stated
+    schedules read as once against 226 read correctly, every error understating
+    the weekly figure by the count.
+    """
+    for span, count, period in [
+        ("three times per week", 3, "week"),
+        ("twice per day", 2, "day"),
+        ("twice per week", 2, "week"),
+        ("three times per day", 3, "day"),
+        ("five times per week", 5, "week"),
+        ("four times per week", 4, "week"),
+        ("seven times per week", 7, "week"),
+        ("three times weekly", 3, "week"),
+        ("twice daily", 2, "day"),
+        ("3x/week", 3, "week"),
+        ("2x per week", 2, "week"),
+    ]:
+        assert frequency_from_span(span) == Frequency(count=count, period=period), span
+
+    # The spellings the table did hold still read the same way.
+    assert frequency_from_span("three times a week") == Frequency(count=3, period="week")
+    assert frequency_from_span("twice a day") == Frequency(count=2, period="day")
+    assert frequency_from_span("once a week") == Frequency(count=1, period="week")
+
+
+def test_a_schedule_that_cannot_be_read_is_refused_not_answered_once():
+    """Falling through to the generic table is what made this a false grounding.
+
+    "five days per week" is a training split in 53 of the 111 places that
+    spelling appears here, so a count is deliberately not read off `days` — but
+    reading nothing must not mean answering "once a week", which is a figure the
+    source contradicts rather than merely one it does not state.
+    """
+    assert frequency_from_span("six days a week") is None
+    assert frequency_from_span("inject five days per week") is None
+
+
+def test_a_count_is_only_read_off_a_dosing_noun():
+    """"200 grams per day" is not a schedule, and 73 such phrases are here."""
+    assert frequency_from_span("200 grams per day") == Frequency(count=1, period="day")
+    assert frequency_from_span("I drink 3 liters a day") == Frequency(count=1, period="day")
+    assert frequency_from_span("2 iu daily") == Frequency(count=1, period="day")
+    assert frequency_from_span("run it for 12 weeks") is None
+
+
+def test_a_count_written_as_a_range_is_left_unread():
+    """`Frequency` holds one count, and every available answer is wrong.
+
+    The generic table used to answer *once* for "two to three times daily",
+    which is outside the stated range altogether; taking the upper bound
+    publishes three where the source said two to three. Same rule as E4.5D: a
+    schedule that cannot be represented exactly is left unread rather than
+    rounded to whichever end flatters it. There are 114 of these here.
+    """
+    assert frequency_from_span("Dosage: 500 mg two to three times daily") is None
+    assert frequency_from_span("three to five times weekly") is None
+    assert frequency_from_span("two or three times per week") is None
+    assert frequency_from_span("3-5 times per week") is None
+    # The word range carries no counting noun to identify it by, so the noun is
+    # required of a digit range and optional of a word one.
+    assert frequency_from_span("three milligrams once or twice per day") is None
+
+    # A range of *amounts* is not a range of counts and still reads its schedule.
+    assert frequency_from_span("20-30 mg per day") == Frequency(count=1, period="day")
+    assert frequency_from_span("20-30/day") == Frequency(count=1, period="day")
+    assert frequency_from_span("1-2 units/day") == Frequency(count=1, period="day")
+
+
+def test_a_generic_period_the_count_does_not_cover_is_a_second_schedule():
+    """A counted schedule beats a generic one only on the same period.
+
+    "twice a day" contains "a day" and is one statement read twice; "three times
+    per week ... per day" is two statements, and the generic match is the
+    evidence of the second one.
+    """
+    assert frequency_from_span("50 mg twice a day") == Frequency(count=2, period="day")
+    assert frequency_from_span("50 mg three times per week and 25 mg per day") is None
+    assert frequency_from_span("250-500 iu 3x/week or EOD") is None
+
+
+def test_a_dose_taken_three_times_a_week_publishes_three_times_the_weekly_figure():
+    """End to end, on the spelling that used to publish a third of the truth."""
+    evidence = by_label(
+        chunk("E1", "For HCG I run 250 iu three times per week alongside the test.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "performance_use_report",
+            ["E1"],
+            ["I run 250 iu three times per week"],
+            dose={"value": 250, "unit": "IU"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.frequency.as_dict() == {"count": 3, "period": "week"}
+    assert report.normalized.as_dict() == {"value": 750, "unit": "IU/week"}
 
 
 def test_a_dose_written_in_shorthand_publishes_its_weekly_figure():

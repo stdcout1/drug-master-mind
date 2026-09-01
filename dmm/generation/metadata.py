@@ -118,7 +118,13 @@ PK_PARAMETERS: tuple[str, ...] = (
     "bioavailability",
 )
 
-PK_UNITS: tuple[str, ...] = ("hour", "day", "week", "month", "percent", "L/h", "mL/min")
+# `minute` is here for the peptides. A growth hormone half-life is twenty to
+# thirty minutes and a Selank half-life is two, and with the smallest unit at
+# an hour every one of them was unpublishable -- 28 half-lives are stated in
+# minutes in this corpus, and the catalog carries 87 peptides.
+PK_UNITS: tuple[str, ...] = (
+    "minute", "hour", "day", "week", "month", "percent", "L/h", "mL/min",
+)
 
 # The broad systems a compound may carry risk in. Closed, and closed at the level
 # of a *system* rather than a marker: LDL, HDL, glucose, HbA1c, hematocrit, ALT

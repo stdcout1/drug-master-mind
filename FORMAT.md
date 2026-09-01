@@ -137,7 +137,8 @@ antihistamine  antioxidant  aromatase_inhibitor  benzodiazepine  beta2_agonist
 bioregulator  biguanide  cholinergic  designer_steroid  dht_derivative
 diuretic  dopamine_agonist  eugeroic  fatty_acid  five_alpha_reductase_inhibitor
 glp1_receptor_agonist  glucocorticoid  gonadotropin  growth_factor
-growth_hormone_secretagogue  herbal_extract  insulin_analog  mineral
+growth_hormone  growth_hormone_secretagogue  herbal_extract  insulin_analog
+mineral
 myostatin_inhibitor  nootropic  nortestosterone_derivative  nsaid  opioid
 pde5_inhibitor  peptide  ppar_agonist  probiotic  progestin  prohormone
 prolactin_inhibitor  racetam  sarm  serm  sglt2_inhibitor  ssri  statin
@@ -509,7 +510,7 @@ terminal half-life. Do not merge them in the display either.
 `unit` is from `PK_UNITS`, **closed**:
 
 ```
-hour  day  week  month  percent  L/h  mL/min
+minute  hour  day  week  month  percent  L/h  mL/min
 ```
 
 Two entries with the same `parameter` and different figures is a **correct**

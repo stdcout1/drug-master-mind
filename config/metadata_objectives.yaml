@@ -633,6 +633,7 @@ drug_classes:
   peptide: [peptide, peptides, peptide hormone, synthetic peptide]
   bioregulator: [bioregulator, bioregulators, peptide bioregulator]
   growth_factor: [growth factor, growth factors]
+  growth_hormone:
   growth_hormone_secretagogue: [growth hormone secretagogue, growth hormone secretagogues,
                                 gh secretagogue, secretagogue, growth hormone releasing peptide,
                                 ghrp, ghrh analog, ghrh analogue]
@@ -718,7 +719,10 @@ dose_units:
   mcg: [mcg, mcgs, microgram, micrograms, ug, µg]
   mg: [mg, mgs, milligram, milligrams, milligramme, milligrammes]
   g: [g, gram, grams, gm]
-  IU: [iu, ius, international unit, international units]
+  # `unit`/`units` is the spoken form for growth hormone and insulin here.
+  # The lab sense ("units per liter") is stripped before matching -- see
+  # `without_lab_units` -- so admitting it does not admit a U/L reading.
+  IU: [iu, ius, international unit, international units, unit, units]
   # Per body weight. A source that states a dose this way stated a dose, and the
   # figure is reported as written -- pounds are not converted to kilograms, for
   # the same reason micrograms are not converted to milligrams.
@@ -749,6 +753,7 @@ pk_parameters:
   bioavailability: [bioavailability, bioavailable, orally bioavailable]
 
 pk_units:
+  minute: [minute, minutes, min, mins]
   hour: [hour, hours, hr, hrs]
   day: [day, days]
   week: [week, weeks]

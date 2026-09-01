@@ -1226,7 +1226,9 @@ def validate_dose(
 
     # Checked after the substitution above, so a recovered rule answers for its
     # own unit rather than for the one the extractor wrote.
-    if not any_term_in([dose.unit, *policy.dose_units.get(dose.unit, ())], grounding_text):
+    if not any_term_in(
+        [dose.unit, *policy.dose_units.get(dose.unit, ())], without_lab_units(grounding_text)
+    ):
         return None, _rejection(
             "reported_dosing",
             dose.unit,
@@ -1472,7 +1474,11 @@ def validate_dose(
     )
 
 
-_COUNT_WORDS = {1: ("once",), 2: ("twice", "two times"), 3: ("three times", "thrice")}
+_COUNT_WORDS: dict[int, tuple[str, ...]] = {
+    1: ("once",), 2: ("twice", "two times"), 3: ("three times", "thrice"),
+    4: ("four times",), 5: ("five times",), 6: ("six times",), 7: ("seven times",),
+    8: ("eight times",), 9: ("nine times",), 10: ("ten times",),
+}
 
 
 def frequency_terms(frequency: Frequency) -> list[str]:
@@ -1486,31 +1492,37 @@ def frequency_terms(frequency: Frequency) -> list[str]:
     """
     if frequency.count is not None and frequency.period:
         period = frequency.period
-        # Both slash spellings: `normalize` keeps punctuation, so "/week" does not
-        # match a source that wrote "150 mg / week" -- which is how this corpus
-        # writes it often enough to have cost two grounded doses their weekly
-        # figure on one equipoise run.
-        terms = [
-            f"per {period}", f"a {period}", f"/{period}", f"/ {period}",
-            f"each {period}", f"every {period}",
-        ]
-        # The E-code spellings, so a schedule read out of "20mg ED" or "250 mg
-        # E3.5D" can be grounded on the wording the source actually used. Every
-        # other spelling here is prose; this corpus mostly writes the code.
-        if period == "day" and frequency.count == 1:
-            terms.append("ed")
-        if period == "week" and frequency.count in (1, 2):
-            terms.append("e7d" if frequency.count == 1 else "e3.5d")
+        adverb = "weekly" if period == "week" else "daily"
         if frequency.count == 1:
-            terms += [f"{period}ly" if period == "week" else "daily", f"once a {period}"]
-        else:
-            terms += [
-                f"{frequency.count} times a {period}",
-                f"{frequency.count} times per {period}",
-                f"{frequency.count}x",
-                *[f"{word} a {period}" for word in _COUNT_WORDS.get(frequency.count, ())],
-                *[f"{word} {period}ly" for word in _COUNT_WORDS.get(frequency.count, ())],
+            # Both slash spellings: `normalize` keeps punctuation, so "/week" does
+            # not match a source that wrote "150 mg / week" -- which is how this
+            # corpus writes it often enough to have cost two grounded doses their
+            # weekly figure on one equipoise run. The E-code spellings are here so
+            # a schedule read out of "20mg ED" grounds on the wording the source
+            # actually used; this corpus mostly writes the code.
+            terms = [
+                f"per {period}", f"a {period}", f"/{period}", f"/ {period}",
+                f"each {period}", f"every {period}", adverb, f"once a {period}",
             ]
+            terms.append("ed" if period == "day" else "e7d")
+            return terms
+
+        # A count above one has to have been *written*. The shared base spellings
+        # -- "per week", "a week" -- say nothing about how many, and emitting them
+        # for every count let an extractor's `{count: 3, period: week}` ground
+        # itself on a span reading "150 mg per week" and publish 450 mg/week:
+        # three times the figure the source states, and the exact mirror of the
+        # reading bug `_counted_schedules` exists to stop. The base spellings
+        # stay for count 1 alone, where "300 mg per week" really does say it.
+        joins = (f"a {period}", f"per {period}", f"each {period}", adverb)
+        terms = [
+            f"{frequency.count}x", f"{frequency.count}x/{period}",
+            f"{frequency.count}x {period}", f"{frequency.count}x per {period}",
+        ]
+        if period == "week" and frequency.count == 2:
+            terms.append("e3.5d")
+        for stem in (f"{frequency.count} times", *_COUNT_WORDS.get(frequency.count, ())):
+            terms += [f"{stem} {join}" for join in joins]
         return terms
     if frequency.every is not None and frequency.unit:
         unit = frequency.unit
@@ -1525,28 +1537,115 @@ def frequency_terms(frequency: Frequency) -> list[str]:
     return []
 
 
-# The schedules a span may state, each with the wording that identifies *it*.
+# The schedules a span may state that are *not* a count on a period: the
+# every-other-day family, which `Frequency` stores as an interval and which no
+# amount of count parsing would reach.
 #
-# `frequency_terms` cannot be reused wholesale here, and the reason is worth
-# stating: it emits the shared base spellings -- "per day", "a day", "each day"
-# -- for every count, because its job is to check a schedule the extractor
-# already chose. Reading a schedule *out* of a span is the opposite direction,
-# so "50mgs per day" matched once-a-day, twice-a-day and three-times-a-day alike
-# and was discarded as ambiguous. Each candidate below carries only the spellings
-# that distinguish it.
+# The counted schedules used to be enumerated here too, spelling by spelling,
+# and that is precisely how this went wrong. The table held "3 times per week"
+# and "three times a week" but not "three times per week" -- the spelling this
+# corpus uses most, 526 times against 76 -- so it fell through to the generic
+# table below, which answers *once*. "twice per day" (313), "twice per week"
+# (211), "five times per week" (104), "three times weekly" and "3x/week" (35)
+# all failed the same way: about 1,538 stated schedules read as once against 226
+# read correctly, every error understating the weekly figure by the count.
+#
+# That is a false grounding, not a missed one -- "200 mg three times per week"
+# published 200 mg/week behind a quotation that says 600. An enumerated
+# cross-product is always missing a corner, so the count is parsed now
+# (`_counted_schedules`) and only the non-count shapes remain here.
 _SPECIFIC_SCHEDULES: tuple[tuple[Frequency, tuple[str, ...]], ...] = (
     (Frequency(every=2, unit="day"),
      ("every other day", "every second day", "eod", "every 2 days", "every two days")),
-    (Frequency(count=2, period="day"),
-     ("twice a day", "twice daily", "2 times a day", "2 times per day", "two times a day")),
-    (Frequency(count=3, period="day"),
-     ("three times a day", "3 times a day", "3 times per day", "thrice a day")),
-    (Frequency(count=2, period="week"),
-     ("twice a week", "twice weekly", "2 times a week", "2 times per week",
-      "two times a week")),
-    (Frequency(count=3, period="week"),
-     ("three times a week", "3 times a week", "3 times per week", "thrice a week")),
 )
+
+_SCHEDULE_COUNTS: dict[str, int] = {
+    "once": 1, "twice": 2, "thrice": 3,
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+_WORD_COUNT = r"once|twice|thrice|one|two|three|four|five|six|seven|eight|nine|ten"
+_COUNT_TOKEN = rf"{_WORD_COUNT}|\d{{1,2}}"
+
+# A count written against a period. The noun between the two decides whether the
+# count is a *dosing* count at all: "three times per week" is one, and "five days
+# per week" is how this corpus writes a training split in 53 of the 111 places
+# that spelling appears -- so `days` is matched in order to be refused, never
+# read.
+#
+# The noun is optional so "twice a day" and "3x/week" parse, and it is a closed
+# list so "200 grams per day" and "8 hours a day" do not: 73 such phrases sit in
+# this corpus and not one of them is a schedule.
+_COUNTED_SCHEDULE = re.compile(
+    rf"\b(?P<count>{_COUNT_TOKEN})\s*"
+    r"(?P<noun>x|times?|days?|doses?|injections?|shots?|pins?)?\s*"
+    r"(?:(?:a|per|each)\s+(?P<period>days?|weeks?)"
+    r"|/\s*(?P<slashed>days?|weeks?)"
+    r"|(?P<adverb>daily|weekly))\b",
+    re.IGNORECASE,
+)
+
+
+# A count written as a range -- "two to three times daily", 114 of them here.
+# `Frequency` holds a single count, and both available answers are wrong: the
+# generic table used to answer *once*, which is outside the stated range
+# altogether, and taking the upper bound publishes three where the source said
+# two to three. Same rule as E4.5D above: a schedule that cannot be represented
+# exactly is left unread rather than rounded to whichever end flatters it.
+#
+# The counting noun is required of a digit range and optional of a word range,
+# because that is what tells the two apart: "once or twice per day" is a range
+# of counts with no noun to spare, while "20-30/day" is a range of *amounts* and
+# reading it as a count would refuse a schedule the source states plainly.
+_RANGE_JOIN = r"(?:to|or|-|–|—)"
+_RANGE_NOUN = r"(?:x|times?|doses?|injections?|shots?|pins?)"
+_COUNT_RANGE = re.compile(
+    rf"\b(?:(?:{_WORD_COUNT})\s*{_RANGE_JOIN}\s*(?:{_WORD_COUNT})\s*{_RANGE_NOUN}?"
+    rf"|(?:{_COUNT_TOKEN})\s*{_RANGE_JOIN}\s*(?:{_COUNT_TOKEN})\s*{_RANGE_NOUN})\s*"
+    r"(?:(?:a|per|each)\s+(?:days?|weeks?)|/\s*(?:days?|weeks?)|daily|weekly)\b",
+    re.IGNORECASE,
+)
+
+
+def _counted_schedules(span: str) -> tuple[list[Frequency], bool]:
+    """Every count-on-a-period the span states, and whether one was refused.
+
+    The second half of the answer is the point of returning a pair. A schedule
+    this cannot read must not fall through to the generic table, because that
+    table answers "once": "five days a week" would publish as once a week, which
+    is not a figure the source stated. Refusing costs a weekly figure; guessing
+    publishes a wrong one behind a real quotation.
+    """
+    text = str(span or "")
+    ranges = [match.span() for match in _COUNT_RANGE.finditer(text)]
+    found: list[Frequency] = []
+    refused = bool(ranges)
+    for match in _COUNTED_SCHEDULE.finditer(text):
+        if any(start <= match.start() < end for start, end in ranges):
+            continue
+        noun = (match.group("noun") or "").casefold()
+        if noun.startswith("day"):
+            refused = True
+            continue
+        token = match.group("count").casefold()
+        if not noun and token.isdigit():
+            # "20-30/day" is a range of amounts taken daily, not thirty doses a
+            # day. Only the word counts -- "twice a day", "twice daily" -- stand
+            # without a counting noun; a bare digit against a period is an
+            # amount, and leaving it to the generic tables reads it as one.
+            continue
+        count = int(token) if token.isdigit() else _SCHEDULE_COUNTS.get(token, 0)
+        if count <= 0:
+            refused = True
+            continue
+        adverb = (match.group("adverb") or "").casefold()
+        period = match.group("period") or match.group("slashed")
+        period = (period or ("day" if adverb == "daily" else "week")).casefold().rstrip("s")
+        frequency = Frequency(count=count, period=period)
+        if frequency not in found:
+            found.append(frequency)
+    return found, refused
+
 
 _GENERIC_SCHEDULES: tuple[tuple[Frequency, tuple[str, ...]], ...] = (
     (Frequency(count=1, period="week"),
@@ -1617,18 +1716,15 @@ def frequency_from_span(span: str) -> Frequency | None:
     making. A span that states two different schedules determines neither, so
     nothing is returned and the entry keeps its amount without a weekly figure.
 
-    A specific schedule beats a generic one, because "twice a day" contains "a
-    day" and only one of them is what the source said.
+    A counted schedule beats a generic one *on the same period*, because "twice
+    a day" contains "a day" and only one of them is what the source said. On a
+    different period it does not: "50 mg three times per week and 25 mg per day"
+    states two schedules and determines neither, and the generic match is the
+    evidence of the second one.
     """
     coded = _code_frequency(span)
     if coded is not None:
         return coded
-
-    specific = [
-        frequency for frequency, terms in _SPECIFIC_SCHEDULES if any_term_in(list(terms), span)
-    ]
-    if specific:
-        return specific[0] if len(specific) == 1 else None
 
     generic = [
         frequency for frequency, terms in _GENERIC_SCHEDULES if any_term_in(list(terms), span)
@@ -1638,9 +1734,46 @@ def frequency_from_span(span: str) -> Frequency | None:
         candidate = Frequency(count=1, period=period)
         if not any(existing.period == period for existing in generic):
             generic.append(candidate)
+
+    stated, refused = _counted_schedules(span)
+    for frequency, terms in _SPECIFIC_SCHEDULES:
+        if any_term_in(list(terms), span) and frequency not in stated:
+            stated.append(frequency)
+    if stated or refused:
+        # A period named generically that no stated schedule accounts for is a
+        # second schedule, not the same one read twice.
+        covered = {frequency.period or frequency.unit for frequency in stated}
+        unaccounted = [one for one in generic if one.period not in covered]
+        if len(stated) == 1 and not unaccounted and not refused:
+            return stated[0]
+        # Two schedules determine neither, and one that could not be read is not
+        # an invitation to answer "once".
+        return None
+
     if len(generic) != 1:
         return None
     return generic[0]
+
+
+# "units" is how this corpus says IU for growth hormone and insulin -- "eight
+# units per day", "six units of growth hormone", "one unit of growth hormone per
+# day" -- and it was not a spelling of the unit at all, which cost the growth
+# hormone run six grounded doses out of fourteen refusals.
+#
+# It is also how a lab result is written, and that sense is the larger one here:
+# 339 "units per liter" against roughly 74 dosing uses. Admitting the spelling
+# without excluding the denominator would let "the ALT ended up around 100 units
+# per liter" ground a dose of 100 IU -- a false grounding bought with the fix for
+# a missed one, which is exactly the wrong trade. So the lab phrase is removed
+# before the unit is looked for, and only the dosing sense survives.
+_LAB_UNITS = re.compile(
+    r"\b\d+(?:\.\d+)?\s*units?\s*(?:per\s+(?:liter|litre)|/\s*l)\b", re.IGNORECASE
+)
+
+
+def without_lab_units(text: str) -> str:
+    """``text`` with "N units per liter" removed, so U/L cannot read as a dose."""
+    return _LAB_UNITS.sub(" ", str(text or ""))
 
 
 def amounts_in(span: str, unit: str, spellings: Sequence[str]) -> set[str]:
@@ -1653,14 +1786,18 @@ def amounts_in(span: str, unit: str, spellings: Sequence[str]) -> set[str]:
     Both sides go through ``with_number_words``, so "one milligram per one
     pound" is read the same as "1 mg/lb". Transcripts use both forms freely.
     """
-    text = with_number_words(span)
+    text = with_number_words(without_lab_units(span))
     found: set[str] = set()
     for spelling in {unit, *spellings}:
         cleaned = with_number_words(spelling)
         if not cleaned:
             continue
+        # A hyphen binds the figure to the unit as tightly as a space does --
+        # "a 36-unit Humatrope", "a 200-mg dose" -- and this corpus writes 134 of
+        # them. Widening the gap cannot merge two figures, because the unit still
+        # has to follow immediately: "20-30 mg" reads as 30 mg either way.
         for match in re.finditer(
-            rf"(\d+(?:\.\d+)?)\s*{re.escape(cleaned)}(?![a-z0-9])", text
+            rf"(\d+(?:\.\d+)?)[\s-]*{re.escape(cleaned)}(?![a-z0-9])", text
         ):
             number = float(match.group(1))
             found.add(str(int(number)) if number.is_integer() else str(number))

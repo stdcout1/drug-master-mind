@@ -126,6 +126,17 @@ _SCALE_WORDS: dict[str, int] = {"hundred": 100, "thousand": 1000}
 # number written with a hyphen, and transcripts spell it both ways.
 _NUMERAL_JOIN = re.compile(r"^[\s-]*$")
 
+# The only fraction this corpus writes, in the two shapes it writes it: "four and
+# a half hours" (890 occurrences) and "half a milligram" (186, counting "half a
+# cc"). Composing only up to the whole number read "two and a half IUs" as 2 --
+# understating by a fifth, with the source's own words behind it, which is the
+# same false grounding the composition above exists to stop.
+#
+# Both shapes are anchored so the word alone is never a number: "cut it in half",
+# "half the dose" and "half of them" carry no article and are left as prose.
+_AND_A_HALF = re.compile(r"\s+and\s+a\s+half\b")
+_HALF_A = re.compile(r"\bhalf\s+an?\b")
+
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 # A number, or a range or ratio of numbers joined by a dash, a slash, or "to".
 _EXPRESSION = re.compile(r"\d+(?:\.\d+)?(?:\s*(?:[-/]|to)\s*\d+(?:\.\d+)?)*")
@@ -148,6 +159,22 @@ _NOISE = re.compile(r"[^a-z0-9./\-:%\s]")
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 
 
+# An initialism written with its periods. `normalize` cannot simply drop periods
+# -- a decimal point has to survive, and "2.5" must not become "25" -- so a
+# letters-and-periods run is collapsed on its own: i.u. -> iu, i.m. -> im.
+#
+# The growth hormone corpus writes the unit this way often ("2.5 i.u.'s", "3
+# i.u.'s split into two injections of 1.5 i.u.'s each") and it cost that run four
+# grounded doses, refused for a unit that was written in every one of them.
+#
+# Two things keep the rule to a real initialism. The lookbehind means a sentence
+# boundary does not qualify -- "vitamin d. it also" has a space after the period
+# -- and no number can, since every element must start with a letter. And every
+# element is a *single* letter: a domain is letters and periods too, and a looser
+# rule collapsed "i.imgur.com" to "iimgurcom".
+_INITIALISM = re.compile(r"(?<![a-z0-9])((?:[a-z]\.){2,}|(?:[a-z]\.)+[a-z](?![a-z]))")
+
+
 def normalize(text: str) -> str:
     """Casefold and strip the ways the same sentence gets written differently.
 
@@ -159,6 +186,7 @@ def normalize(text: str) -> str:
     lowered = lowered.translate(_DASHES).translate(_QUOTES)
     lowered = _EMPHASIS.sub(" ", lowered)
     lowered = _THOUSANDS.sub("", lowered)
+    lowered = _INITIALISM.sub(lambda match: match.group(1).replace(".", ""), lowered)
     lowered = _NOISE.sub(" ", lowered)
     return " ".join(lowered.split())
 
@@ -176,7 +204,7 @@ def numeric_values(text: str) -> set[str]:
     return {_canonical(match) for match in _NUMBER.findall(with_number_words(text))}
 
 
-def _numeral_runs(text: str) -> list[tuple[int, int, int]]:
+def _numeral_runs(text: str) -> list[tuple[int, int, float]]:
     """Every spoken numeral in ``text``, as ``(start, end, value)``.
 
     A numeral is composed, not translated word by word. Replacing each word on
@@ -195,7 +223,7 @@ def _numeral_runs(text: str) -> list[tuple[int, int, int]]:
     range like "twenty thirty" is never silently added into fifty.
     """
     words = list(_WORD.finditer(text))
-    runs: list[tuple[int, int, int]] = []
+    runs: list[tuple[int, int, float]] = []
     index = 0
     while index < len(words):
         total = 0
@@ -252,12 +280,28 @@ def _numeral_runs(text: str) -> list[tuple[int, int, int]]:
                 break
             cursor += 1
             end = cursor
-        value = total + (current or 0)
+        value: float = total + (current or 0)
         if end > index and (total or current is not None):
-            runs.append((words[index].start(), words[end - 1].end(), value))
+            start, stop = words[index].start(), words[end - 1].end()
+            half = _AND_A_HALF.match(text, stop)
+            if half is not None:
+                value += 0.5
+                stop = half.end()
+                while end < len(words) and words[end].start() < stop:
+                    end += 1
+            runs.append((start, stop, value))
             index = end
         else:
             index += 1
+
+    # "half a milligram" opens with the fraction and so is never part of a run
+    # above -- the loop stops at `half` and the article carries no value of its
+    # own. The span covers the article too, so the replacement reads "0.5
+    # milligram" rather than "0.5 a milligram".
+    for match in _HALF_A.finditer(text):
+        if not any(start <= match.start() < end for start, end, _ in runs):
+            runs.append((match.start(), match.end(), 0.5))
+    runs.sort()
     return runs
 
 
@@ -276,7 +320,7 @@ def with_number_words(text: str) -> str:
     previous = 0
     for start, end, value in _numeral_runs(normalized):
         out.append(normalized[previous:start])
-        out.append(str(value))
+        out.append(str(int(value)) if float(value).is_integer() else str(value))
         previous = end
     out.append(normalized[previous:])
     return "".join(out)

@@ -292,11 +292,41 @@
   anything a scale word multiplies or continues ("two hundred", "one hundred and
   twenty", "a thousand") join up. A spoken range is written as two bare numerals
   with nothing between them, so "twenty thirty" must never become fifty.
+- **A half is a figure.** Composing only up to the whole number read "two and a
+  half IUs" as 2 and left "half a milligram" unread entirely -- the same
+  understating false grounding, on the corpus's only fraction. It was refused on
+  the grounds that a corpus saying "half-life" everywhere would make 0.5
+  groundable anywhere, which is true of a naive `half -> 0.5` and false of an
+  anchored one. Both shapes carry an article -- "four and a half hours" (890
+  occurrences) and "half a milligram" (186, counting "half a cc") -- and over the
+  whole corpus that separates the senses exactly: of 3,800 "half"s, 1,293 are
+  "half-life" and not one composes to a number, 2,052 are bare prose ("about half
+  that of testosterone") and stay prose, and 455 are the fractions. The figure is
+  real -- the veterinary span carrying equipoise's horse dose reads "half a
+  milligram per one pound".
 - A unit may follow its number directly. `term_in` rejected a preceding digit,
   so `20mg` failed the unit check -- on the spelling this corpus uses *most*,
   3,304 glued against 2,222 spaced. The right-hand boundary is untouched, which
   is what still keeps `mg` out of `mgcl`, and a digit-initial needle is
   untouched, which keeps `20` out of `120`.
+- A hyphen binds a figure to its unit as tightly as a space: "a 36-unit
+  Humatrope", "a 200-mg dose", 134 of them here. The unit still has to follow
+  immediately, so widening the gap cannot merge a range -- "20-30 mg" reads as
+  30 mg either way.
+- An initialism written with its periods is the same word. `normalize` cannot
+  simply drop periods, because a decimal point has to survive and "2.5" must not
+  become "25", so a letters-and-periods run is collapsed on its own: `i.u.` ->
+  `iu`, `i.m.` -> `im`. Four of the growth hormone run's fourteen dose refusals
+  were "2.5 i.u.'s" and its neighbours, refused for a unit written in every one
+  of their spans.
+- `units` is a spelling of IU, and the guard on it is the point. It is how this
+  corpus says a growth hormone or insulin dose -- "eight units per day", "six
+  units of growth hormone" -- and six more of that run's refusals were exactly
+  that. It is also how a lab result is written, and *that* sense is the larger
+  one: 339 "units per liter" against roughly 74 dosing uses. So `without_lab_units`
+  strips the concentration phrase before the unit is looked for. Admitting the
+  spelling without excluding the denominator would have bought the fix for a
+  missed grounding with a false one, which is the wrong trade in this direction.
 - Quantities are one shape or the other, never both. `read_quantity` folded
   `{"value": 75, "min": 75, "max": 350}` down to the range but not
   `{"value": 40, "max": 60}`, which published both keys at once -- against
@@ -312,6 +342,42 @@
   `ED` is only read against a quantity, because it is also erectile dysfunction:
   of 417 in the corpus 238 sit against a number, 9 mean the condition, and none
   does both.
+- **A schedule's count is parsed, never looked up in a table of spellings.** The
+  counted schedules were enumerated spelling by spelling and the enumeration was
+  missing the corner this corpus uses most: "3 times per week" and "three times a
+  week" were both there, "three times per week" was not, and it appears 526 times
+  against the 76 of the spelling that worked. A miss fell through to the generic
+  table, which answers *once* -- so "200 mg three times per week" published 200
+  mg/week behind a quotation that says 600. Measured across the corpus, about
+  1,538 stated schedules read as once against 226 read correctly, every error
+  understating by the count. An enumerated cross-product is always missing a
+  corner; parse the count instead.
+- What that parser cannot read, it refuses -- it must never fall through to the
+  generic tables, because they answer "once", and once is a figure the source
+  contradicts rather than merely one it did not state. Two shapes are refused on
+  purpose. A count written as a range ("two to three times daily", 114 here)
+  cannot be represented by a single `count`, and both available answers are wrong:
+  *once* is outside the range and the upper bound overstates its floor -- the
+  same rule E4.5D already follows. And "five days per week" is a *training* split
+  in 53 of the 111 places that spelling appears, so a count is never read off
+  `days`. The counting noun is what tells the shapes apart, which is why it is
+  required of a digit range and optional of a word one ("once or twice per day"
+  has no noun to spare), and why a bare digit against a period is read as an
+  amount: "20-30/day" is a dose range taken daily, not thirty doses.
+- A counted schedule beats a generic one only *on the same period*. "twice a
+  day" contains "a day" and is one statement read twice; "three times per week
+  ... 25 mg per day" is two statements, and the generic match is the evidence of
+  the second one.
+- The same rule holds in the checking direction, and it was broken there too.
+  `frequency_terms` emitted the shared base spellings -- "per week", "a week" --
+  for *every* count, so an extractor's `{count: 3, period: week}` grounded itself
+  on a span reading "150 mg per week" and published 450 mg/week. Reading and
+  checking failed in opposite directions on the same wording: one understated by
+  the count, the other overstated by it. The base spellings are emitted for
+  count 1 alone, where "300 mg per week" genuinely says it; above one the count
+  has to have been written, in digits, words or the `Nx` form. The check is soft
+  -- an unconfirmed schedule drops the weekly figure rather than refusing the
+  dose -- which is what makes tightening it safe.
 - `animal_terms` is matched as a bag of words against dose evidence, so every
   member has to earn its place against this corpus's *other* senses of the word.
   Six did not and were removed: `calves` and `calf` are a muscle group (324
@@ -329,6 +395,17 @@
   primary monitoring instruction. It was being refused as an unknown marker.
   `liver_enzymes` is *not* a marker and its refusal is correct: it is a hepatic
   concern id, and ALT, AST, ALP and GGT are the markers.
+- `PK_UNITS` carries `minute` for the peptides. A growth hormone half-life is
+  twenty to thirty minutes and a Selank half-life is two, and with the smallest
+  unit at an hour every one of them was unpublishable -- the growth hormone run
+  reached the frontmatter with an empty `pharmacokinetics` array. The corpus
+  states 28 half-lives in minutes and the catalog carries 87 peptides, so this is
+  a class-wide gap, not one compound's.
+- `growth_hormone` is a drug class. The vocabulary had `growth_hormone_secretagogue`
+  and `growth_factor` but not the hormone, so the compound's own class -- quoted
+  from the evidence as "**Drug Class:** Growth Hormone/IGF-1 Precursor" -- was
+  refused as an unknown term. A closed-ish vocabulary drifts most where a family
+  is represented only by its derivatives.
 - Two harnesses replay a finished run without paying for it again, and both
   belong in front of any change to a check. `work/reground_doses.py` re-runs the
   grounding pass over a run's stored `metadata_raw.json` and
