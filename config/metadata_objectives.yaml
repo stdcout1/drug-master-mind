@@ -811,6 +811,18 @@ monitoring_markers:
   prolactin: [prolactin]
   igf_1: [igf-1, igf 1, igf1, insulin like growth factor]
   tsh: [tsh, thyroid stimulating hormone]
+  # The rest of the thyroid panel. `tsh` was the only one of these, so a thyroid
+  # compound had no marker to report at all: the corpus states free T3 137 times,
+  # free T4 99, total T3 53 and total T4 37, and the liothyronine run published an
+  # empty `monitoring` array with no rejection to show for it.
+  #
+  # Deliberately no bare `t3`/`t4` marker. On this compound the bare name is the
+  # drug, not the measurement -- "25 micrograms T3" is a dose -- while nobody ever
+  # took a dose of *free* T3, so the qualified names carry the reading safely.
+  free_t3: [free t3, free triiodothyronine]
+  free_t4: [free t4, free thyroxine]
+  total_t3: [total t3]
+  total_t4: [total t4]
   cortisol: [cortisol]
   fasting_glucose: [fasting glucose, fasting blood glucose, fasting blood sugar]
   blood_glucose: [blood glucose, blood sugar, serum glucose]
@@ -855,6 +867,10 @@ marker_categories:
   prolactin: endocrine
   igf_1: endocrine
   tsh: endocrine
+  free_t3: endocrine
+  free_t4: endocrine
+  total_t3: endocrine
+  total_t4: endocrine
   cortisol: endocrine
   fasting_glucose: glucose_metabolism
   blood_glucose: glucose_metabolism

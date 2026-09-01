@@ -1186,6 +1186,32 @@ command to continue from the saved audio, transcript, or summary chunks.
   always refuses, and merely nearby refuses a per-body-weight dose always and an
   absolute one when nothing in the evidence says human. On the regenerated
   equipoise report the animal gate still refuses a dose for "horse".
+- One report is one sample of the extraction pass, not a fixed reading of the
+  corpus. Three liothyronine runs over the same index proposed 8, 18 and 5 dose
+  candidates. The grounding pass is deterministic and identical each time — what
+  it is handed is not, so a field being thinner in one report than another is
+  usually the sampler rather than the corpus or the code.
+- A digit in a compound's own name was read as a figure, and a quarter of the
+  catalog is named with one — 110 of 434: T3, T4, B12, MK-677, LGD-4033, IGF-1.
+  The extra number made a span look like it states two figures, and a span
+  stating two figures is refused as ambiguous, so "the half-life of t3 is
+  anywhere between 10 to 22 hours" published no half-life at all. A missed
+  grounding rather than a false one, but a silent and wide one. Names that lead
+  with the digit ("5-HTP") are still read as figures, because no rule separates
+  them from "5-day break" without knowing it is a name. Found on liothyronine.
+- A dose whose span mentions several amounts used to be refused outright. Only
+  the schedule is ambiguous in that case — which of the amounts it belongs to —
+  so the schedule is dropped and the amount kept, which blocks the invented
+  weekly figure the guard exists for while keeping a figure the source states.
+  On liothyronine, whose passages list 12.5, 25, 37.5 and 50 mcg together, this
+  was ten of fifteen dose refusals. A range is still refused: two ends picked out
+  of a list of amounts is the fabrication itself.
+- A marker missing from the vocabulary produces no rejection — it is never
+  proposed, so it is never refused, and the field just comes back empty. `tsh`
+  was the only thyroid marker, so liothyronine published no monitoring markers at
+  all while the corpus states free T3 137 times, free T4 99, total T3 53 and
+  total T4 37. Worth knowing when reading any empty array in this schema: it
+  means "nothing was recorded", not "the sources say nothing".
 - A schedule's count was matched against a table of spellings, and the table was
   missing the spelling this corpus uses most. It held "3 times per week" and
   "three times a week" but not "three times per week" — 526 occurrences against

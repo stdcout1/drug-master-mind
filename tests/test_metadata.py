@@ -35,7 +35,12 @@ from dmm.generation.metadata import (
     read_quantity,
     weekly_amount,
 )
-from dmm.generation.grounding import normalize, numeric_values, with_number_words
+from dmm.generation.grounding import (
+    normalize,
+    number_expressions,
+    numeric_values,
+    with_number_words,
+)
 from dmm.generation.metadata_extractor import MetadataExtractor, expand_queries
 from dmm.generation.metadata_grounding import (
     amounts_in,
@@ -1382,6 +1387,93 @@ def test_two_different_codes_in_one_span_determine_neither():
     assert frequency_from_span("250mg E3.5D and 100mg E3D") is None
 
 
+def test_a_digit_in_a_compound_name_is_not_a_figure():
+    """A quarter of the catalog is named with a digit: 110 of 434 compounds.
+
+    "the half-life of t3 is anywhere between 10 to 22 hours" read as {10-22, 3},
+    and `_quantity_from_spans` refuses a span that states two figures — so
+    liothyronine published no half-life at all, from a sentence that states one
+    plainly. The identical sentence with the name written out read correctly,
+    which is how this was found.
+    """
+    assert numeric_values("the half-life of t3 is anywhere between 10 to 22 hours") == {"10", "22"}
+    assert number_expressions("the half-life of t3 is between 10 to 22 hours") == {("10", "22")}
+
+    # Both letter shapes, and the whole run rather than its first digit: without
+    # that, "b12" still yielded 2 and "mk-677" still yielded 77.
+    assert numeric_values("B12 injections of 1000 mcg") == {"1000"}
+    assert numeric_values("MK-677 at 25mg before bed") == {"25"}
+    assert numeric_values("LGD-4033 20mg") == {"20"}
+    assert numeric_values("IGF-1 rose to 250") == {"250"}
+    assert numeric_values("T3/T4 levels") == set()
+
+    # Figures that merely sit near letters are untouched.
+    assert numeric_values("20mg twice a day") == {"20"}
+    assert numeric_values("a 5-day break") == {"5"}
+    assert numeric_values("Weeks 1-16 at 200-250 mg") == {"1", "16", "200", "250"}
+    assert numeric_values("1,200 mg total") == {"1200"}
+    assert numeric_values("free T3 was 2.53 picograms") == {"2.53"}
+
+
+def test_a_marker_is_listed_once_however_many_passages_grade_it():
+    """`relevance` is an annotation on a marker, not part of which marker it is.
+
+    Keying merge on it published `tsh` twice on the liothyronine report — graded
+    "high" from one pair of passages and ungraded from another — which reads to a
+    consumer as two separate things to watch.
+    """
+    from dmm.generation.metadata import MonitoringMarker, merge_entries
+
+    def marker(name, relevance=""):
+        return MonitoringMarker(marker=name, category="endocrine", relevance=relevance)
+
+    merged = merge_entries([marker("tsh", "high"), marker("tsh")])
+    assert [(m.marker, m.relevance) for m in merged] == [("tsh", "high")]
+
+    merged = merge_entries([marker("tsh"), marker("tsh", "high")])
+    assert [(m.marker, m.relevance) for m in merged] == [("tsh", "high")]
+
+    # Two passages that contradict each other have established no relevance
+    # between them, and publishing the first to arrive would pass one source's
+    # judgement off as the corpus's.
+    merged = merge_entries([marker("tsh", "high"), marker("tsh", "low")])
+    assert [(m.marker, m.relevance) for m in merged] == [("tsh", "")]
+
+    # Different markers stay different.
+    merged = merge_entries([marker("tsh", "high"), marker("free_t3", "high")])
+    assert {m.marker for m in merged} == {"tsh", "free_t3"}
+
+
+def test_the_thyroid_panel_is_a_marker_family():
+    """`tsh` was the only thyroid marker, so a thyroid drug reported none.
+
+    The corpus states free T3 137 times, free T4 99, total T3 53 and total T4 37,
+    and the liothyronine run published an empty `monitoring` array — with no
+    rejection to show for it, because a marker absent from the vocabulary is
+    never proposed in the first place. An empty field and nothing to report look
+    identical from the outside.
+
+    There is deliberately no bare `t3` marker: on this compound the bare name is
+    the drug, and "25 micrograms T3" is a dose. Nobody takes a dose of *free* T3,
+    so the qualified names carry the reading without that collision.
+    """
+    assert {"free_t3", "free_t4", "total_t3", "total_t4"} <= set(POLICY.markers)
+    assert "t3" not in POLICY.markers and "t4" not in POLICY.markers
+    for marker in ("free_t3", "free_t4", "total_t3", "total_t4"):
+        assert POLICY.marker_categories[marker] == "endocrine"
+
+    evidence = by_label(
+        chunk("E1", "On T3 my free T3 was 2.53 picograms per millilitre, so watch free T3.")
+    )
+    markers, rejected = validate_marker(
+        {"marker": "free_t3", "evidence_ids": ["E1"],
+         "supporting_spans": ["my free T3 was 2.53 picograms per millilitre"]},
+        evidence, policy=POLICY,
+    )
+    assert rejected is None
+    assert [m.marker for m in markers] == ["free_t3"]
+
+
 def test_the_unit_written_with_its_periods_is_the_same_unit():
     """"2.5 i.u.'s" is how this corpus writes a growth hormone dose.
 
@@ -2127,6 +2219,12 @@ def test_two_doses_in_one_span_do_not_get_paired_across_each_other():
     published 75 mg/week. Every individual check passed: 25 is in the span,
     "three times per week" is in the span, the unit is there, the population is
     human. Nobody said 75.
+
+    What the span fails to determine is which amount the *schedule* belongs to,
+    so the schedule is what is dropped. The amount is written against the unit
+    right here and survives; no weekly figure is derived, which is the whole
+    point. Refusing the entry outright also threw away a true amount — and on
+    this very span the source does say "25 milligrams per week".
     """
     evidence = by_label(
         chunk(
@@ -2149,8 +2247,29 @@ def test_two_doses_in_one_span_do_not_get_paired_across_each_other():
         evidence,
         policy=POLICY,
     )
+    assert rejected is None
+    assert report.dose.as_dict() == {"value": 25, "unit": "mg"}
+    assert report.frequency is None, "the schedule is what the span cannot settle"
+    assert report.normalized is None, "and so nobody is told 75"
+
+
+def test_a_range_cannot_be_read_out_of_a_list_of_amounts():
+    """Two ends picked from a list is the fabrication, and has no half worth keeping."""
+    evidence = by_label(
+        chunk("E1", "People run 12.5 micrograms, 25 micrograms, 37.5 micrograms and 50 micrograms.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "community_report",
+            ["E1"],
+            ["12.5 micrograms, 25 micrograms, 37.5 micrograms and 50 micrograms"],
+            dose={"min": 12.5, "max": 37.5, "unit": "mcg"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
     assert report is None
-    assert "separate amounts in mg" in rejected["reason"]
+    assert "a range cannot be read out of them" in rejected["reason"]
 
 
 def test_a_range_is_one_amount_not_two():

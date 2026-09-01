@@ -309,6 +309,18 @@
   3,304 glued against 2,222 spaced. The right-hand boundary is untouched, which
   is what still keeps `mg` out of `mgcl`, and a digit-initial needle is
   untouched, which keeps `20` out of `120`.
+- **A digit in a compound's name is not a figure.** A quarter of this catalog is
+  named with one -- 110 of 434: T3, T4, B12, MK-677, LGD-4033, BPC-157, IGF-1 --
+  and reading it as a number made a span state one figure more than it says.
+  `_quantity_from_spans` refuses a span stating two figures, so "the half-life of
+  t3 is anywhere between 10 to 22 hours" published no half-life at all: it looked
+  like {10-22, 3}. The identical sentence with the name spelled out reads
+  correctly, which is how it was found. Exclude the *whole* run and not just its
+  first digit -- without that "b12" still yielded 2 and "mk-677" still yielded
+  77, because the scan restarts inside the name. Names that lead with the digit
+  ("5-HTP", 21 of the 174) are deliberately left alone: no rule separates them
+  from "5-day break" or "3-week cycle" without knowing it is a name, and refusing
+  those would cost real figures to recover rarer ones.
 - A hyphen binds a figure to its unit as tightly as a space: "a 36-unit
   Humatrope", "a 200-mg dose", 134 of them here. The unit still has to follow
   immediately, so widening the gap cannot merge a range -- "20-30 mg" reads as
@@ -395,6 +407,40 @@
   primary monitoring instruction. It was being refused as an unknown marker.
   `liver_enzymes` is *not* a marker and its refusal is correct: it is a hepatic
   concern id, and ALT, AST, ALP and GGT are the markers.
+- When a span states more amounts than the entry uses, drop the *schedule*, not
+  the dose. What the span fails to determine is which amount the schedule belongs
+  to -- the amount itself is written against the unit right there. The guard
+  exists because a garbled span reading "50 milligrams three times per week ...
+  25 milligrams per week" had its 25 paired with the other sentence's schedule to
+  publish 75 mg/week; dropping the schedule stops that just as completely and
+  keeps a true amount, and on that very span the source does say "25 milligrams
+  per week". Measured on liothyronine, whose passages enumerate 12.5, 25, 37.5
+  and 50 mcg in one breath: ten of fifteen dose refusals were this one. A
+  *range* is still refused outright -- two ends picked out of a list of amounts
+  is the fabrication itself, and no half of it is worth keeping.
+- A marker is listed once however many passages grade it. `relevance` is an
+  annotation *on* a marker, not part of which marker it is, and keying the merge
+  on it published `tsh` twice on one report -- graded from one pair of passages
+  and ungraded from another. Where two gradings contradict, the marker keeps none:
+  publishing the first to arrive would pass one source's judgement off as the
+  corpus's. `merge_entries` calls an entry's `reconcile` when it has one, which
+  is how a type that keys on less than all its fields settles the rest.
+- **A vocabulary gap is silent, and that is what makes it dangerous.** `tsh` was
+  the only thyroid marker, so the liothyronine run published an empty
+  `monitoring` array -- with *no rejection to show for it*, because a marker that
+  is not in the vocabulary is never proposed and so never refused. Every other
+  defect in this file announced itself in the rejection list; this one looked
+  exactly like "the sources say nothing". When a field comes back empty, check
+  the vocabulary before believing the corpus. The corpus states free T3 137
+  times, free T4 99, total T3 53 and total T4 37.
+- The extractor's prompt names markers by example, and that list steers what is
+  proposed at least as much as the vocabulary does -- it offered no thyroid
+  marker either. A vocabulary entry and its illustration have to move together.
+- No bare `t3` or `t4` marker, on purpose. On this compound the bare name is the
+  drug and "25 micrograms T3" is a dose, while nobody ever took a dose of *free*
+  T3 -- so the qualified names carry the measurement without the collision. The
+  `testosterone` marker takes the opposite trade knowingly, and it can, because
+  its bare name is not also a unit-bearing dose in most passages.
 - `PK_UNITS` carries `minute` for the peptides. A growth hormone half-life is
   twenty to thirty minutes and a Selank half-life is two, and with the smallest
   unit at an hour every one of them was unpublishable -- the growth hormone run

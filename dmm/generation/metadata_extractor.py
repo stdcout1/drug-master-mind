@@ -471,7 +471,7 @@ mL/min). Add `ester` when the passage attributes the figure to a specific ester.
 general bloodwork panel — a marker belongs here only because a passage connects it to this \
 substance. Use the marker's ordinary name: hematocrit, hemoglobin, blood_pressure, hdl, ldl, \
 triglycerides, ast, alt, creatinine, cystatin_c, uacr, estradiol, testosterone, prolactin, igf_1, \
-fasting_glucose, hba1c, and similar. `relevance` is optional and may be high, moderate, or low.
+fasting_glucose, hba1c, tsh, free_t3, free_t4, and similar. `relevance` is optional and may \nbe high, moderate, or low.
 
 Return JSON with keys: pharmacokinetics, monitoring."""
 

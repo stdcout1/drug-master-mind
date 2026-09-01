@@ -152,6 +152,76 @@ foreign substance: one dose was refused to "serostim or something", Serostim
 being pharmaceutical somatropin. Brand names are not in the alias set, and
 widening that is the same fight as `Climbutrol`.
 
+**A seventh live run, on liothyronine (T3), found two more — and the second one
+was invisible.**
+
+The first is the widest-reaching defect yet by blast radius. **A digit in a
+compound's name was read as a figure.** A quarter of this catalog is named with
+one — 110 of 434 compounds: T3, T4, B12, MK-677, LGD-4033, BPC-157, IGF-1 — and
+the extra number made a span look like it states two figures, which
+`_quantity_from_spans` refuses. So "the half-life of t3 is anywhere between 10 to
+22 hours" published **no half-life at all**: it read as {10-22, 3}. The same
+sentence with the name written out reads correctly, which is how it was found.
+Bioavailability went the same way. The whole digit run has to be excluded, not
+just its first character — otherwise "b12" still yields 2 and "mk-677" still
+yields 77, because the scan restarts inside the name. Names leading with a digit
+("5-HTP", 21 of 174) are left alone deliberately: nothing separates them from
+"5-day break" without knowing it is a name.
+
+The second is a lesson about how these are found at all. **The thyroid panel was
+missing from the marker vocabulary**, so a thyroid drug reported no markers —
+and there was *no rejection to show for it*. A marker absent from the vocabulary
+is never proposed, so it is never refused; the field simply comes back empty, and
+an empty field is indistinguishable from "the sources say nothing". Every other
+defect recorded in this file announced itself in the rejection list. This one did
+not. The corpus states free T3 137 times, free T4 99, total T3 53 and total T4
+37 — 326 measurements that had nowhere to go. The extractor's prompt names
+markers by example and offered no thyroid marker either, so the vocabulary and
+its illustration were fixed together.
+
+There is deliberately no bare `t3`/`t4` marker: on this compound the bare name is
+the drug and "25 micrograms T3" is a dose, whereas nobody takes a dose of *free*
+T3, so the qualified names carry the measurement without the collision.
+
+Regenerating exposed two more, both about throwing away more than the defect
+warranted. **A span stating more amounts than the entry uses had the whole entry
+refused**, when what the span fails to determine is only which amount the
+*schedule* belongs to — the amount is written against the unit right there. On a
+compound whose every passage enumerates 12.5, 25, 37.5 and 50 mcg in one breath,
+that was ten of fifteen dose refusals. Dropping the schedule blocks the invented
+weekly figure just as completely and keeps a true amount: 3 doses to 5, refusals
+15 to 7. A range is still refused, because two ends picked out of a list is the
+fabrication itself. And **`tsh` was published twice**, once graded and once not,
+because the merge keyed on `relevance` — an annotation on a marker, not part of
+which marker it is.
+
+| | replay, one set of proposals | published, three runs |
+|---|---|---|
+| doses grounded | 3 → 5 | 5 → 3 → 2 |
+| dose refusals | 15 → 7 | 3 → 15 → 3 |
+| `pharmacokinetics` | — | 0 → 1 (`half_life` 10–22 h) |
+| `monitoring` | — | 0 → `tsh`, `free_t3`, `free_t4` → `tsh`, `free_t3` |
+| audit | — | 0 errors throughout |
+
+**The published dose count moves the wrong way, and it is worth being straight
+about why.** The extraction pass proposed 8 dose candidates on the first run, 18
+on the second and 5 on the third; the grounding pass is deterministic, but what
+it is given is not. The only prompt this work touched is the monitoring sentence
+of `PHARMACOLOGY_PROMPT`, which cannot affect dosing, so the spread is sampling.
+The replay column is therefore the measurement of the fixes — same proposals,
+old code against new — and the published column mostly measures the sampler.
+Re-rolling until the count improved would be choosing a run by its output, so
+the third run stands as generated.
+
+That variance is itself worth carrying into item 7: a bulk regeneration is one
+pass per compound, and one pass is a noisy sample of what the corpus supports.
+
+Two things the run got right and are worth recording as such. It refused a dose
+of `{value: 25, min: 12.5, max: 37.5}` because 37.5 appears in none of its spans
+— the extractor invented the upper bound, and the span check caught it. And it
+warned rather than refused on a 28.54 mcg dose whose passage mentions animals,
+which is the graded animal gate behaving as designed on an absolute dose.
+
 **The live runs found four defects that no stub could have found**, and all four
 are fixed: a dose unit carrying its own schedule (`mg/week`) lost every dose on
 the compound; a PK figure read out of a span that never named the parameter

@@ -137,9 +137,26 @@ _NUMERAL_JOIN = re.compile(r"^[\s-]*$")
 _AND_A_HALF = re.compile(r"\s+and\s+a\s+half\b")
 _HALF_A = re.compile(r"\bhalf\s+an?\b")
 
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# A digit belonging to a *name* rather than to a quantity. A quarter of this
+# catalog is named with one -- 110 of 434 compounds: T3, T4, B12, MK-677,
+# LGD-4033, BPC-157, IGF-1 -- and reading it as a figure made a span state one
+# number more than it says. `_quantity_from_spans` refuses a span that states two
+# figures, so "the half-life of t3 is anywhere between 10 to 22 hours" published
+# no half-life at all: it looked like {10-22, 3}. The identical sentence with the
+# name written out reads correctly, which is how this was found.
+#
+# Both letter shapes are excluded -- "t3" and "mk-677", 52 and 101 of the names
+# -- and the 21 that lead with the digit are not. There is no rule separating
+# "5-HTP" from "5-day break" or "3-week cycle" without knowing it is a name, and
+# refusing those would cost real figures to recover rarer ones.
+# The trailing `(?<!\d)` matters as much as the other two: without it the scan
+# restarts *inside* the name's own digits, so "b12" still yielded 2 and
+# "mk-677" still yielded 77. A figure is never preceded by a digit, because
+# `\d+` would already have taken it.
+_NAME_DIGIT = r"(?<![a-z])(?<![a-z]-)(?<!\d)"
+_NUMBER = re.compile(rf"{_NAME_DIGIT}\d+(?:\.\d+)?")
 # A number, or a range or ratio of numbers joined by a dash, a slash, or "to".
-_EXPRESSION = re.compile(r"\d+(?:\.\d+)?(?:\s*(?:[-/]|to)\s*\d+(?:\.\d+)?)*")
+_EXPRESSION = re.compile(rf"{_NAME_DIGIT}\d+(?:\.\d+)?(?:\s*(?:[-/]|to)\s*\d+(?:\.\d+)?)*")
 _WORD = re.compile(r"[a-z]+")
 _EMPHASIS = re.compile(r"[*_" + chr(96) + r"]+")
 _DASHES = dict.fromkeys(map(ord, "‐‑‒–—―−"), "-")

@@ -687,7 +687,24 @@ class MonitoringMarker:
         return {**self.as_frontmatter(), **self.grounding.provenance()}
 
     def identity(self) -> tuple:
-        return (self.marker, self.category, self.relevance)
+        # `relevance` is an optional annotation *on* a marker, not part of which
+        # marker this is. Keying on it published `tsh` twice on the liothyronine
+        # report -- once graded "high" from one pair of passages and once ungraded
+        # from another -- which reads to a consumer as two things to watch.
+        return (self.marker, self.category)
+
+    def reconcile(self, other: "MonitoringMarker") -> None:
+        """Fold another entry for the same marker into this one.
+
+        A grading only survives if the entries do not contradict each other. Two
+        passages calling the same marker "high" and "low" have not established a
+        relevance between them, and picking whichever arrived first would publish
+        one source's judgement as though it were the corpus's.
+        """
+        if not self.relevance:
+            self.relevance = other.relevance
+        elif other.relevance and other.relevance != self.relevance:
+            self.relevance = ""
 
 
 @dataclass
@@ -821,6 +838,12 @@ def merge_entries(entries: Sequence[Any]) -> list[Any]:
             merged[key] = entry
         else:
             _absorb(existing.grounding, entry.grounding)
+            # An entry type that keys on less than all of its fields says how to
+            # reconcile the rest; everything else merges only when identical and
+            # has nothing left to settle.
+            reconcile = getattr(existing, "reconcile", None)
+            if reconcile is not None:
+                reconcile(entry)
     return list(merged.values())
 
 

@@ -1339,13 +1339,27 @@ def validate_dose(
             f"the quoted span states no amount in {dose.unit}",
         )
     if len(mentioned) > len(set(dose.numbers)):
-        return None, _rejection(
-            "reported_dosing",
-            context,
-            grounding.evidence_ids,
-            f"the quoted span states {len(mentioned)} separate amounts in {dose.unit}; "
-            "which the frequency belongs to is ambiguous",
-        )
+        # What the span fails to determine is which amount the *schedule* belongs
+        # to. The amount itself is written against the unit right here, so the
+        # schedule is dropped and the amount kept -- no weekly figure is derived,
+        # which is exactly the invention this guard exists to stop, and a true
+        # amount survives instead of being thrown away with it. Measured on
+        # liothyronine, where the corpus lists 12.5, 25, 37.5 and 50 mcg in one
+        # breath: ten of fifteen dose refusals were this, on a compound whose
+        # every passage enumerates its options.
+        #
+        # A *range* is not salvageable the same way. Two ends picked out of a
+        # list of amounts is precisely the fabrication the check guards against,
+        # and there is no half of it worth keeping.
+        if len(set(dose.numbers)) != 1:
+            return None, _rejection(
+                "reported_dosing",
+                context,
+                grounding.evidence_ids,
+                f"the quoted span states {len(mentioned)} separate amounts in {dose.unit}; "
+                "a range cannot be read out of them",
+            )
+        frequency = None
 
     # A dose the span attributes to something by name has to be attributed to
     # this compound. Retrieval returns passages *about* the compound, and one of
