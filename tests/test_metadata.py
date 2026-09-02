@@ -1197,7 +1197,9 @@ def test_an_animal_per_kg_dose_is_refused_even_when_the_span_hides_the_animal():
     is gone and this gate carries the weight instead: for a per-kg dose an animal
     term anywhere in the cited evidence is disqualifying, not just one in the
     quoted span. Here the span says only "received 5 mg/kg/day"; the passage it
-    came from is about rats.
+    came from is about rats, one word before the span itself — near enough that
+    this is also caught by the near-span check alone, so "supporting span" is
+    the accurate reason even though the quoted candidate string omits "rats".
     """
     evidence = by_label(chunk("E1", ANIMAL + " The men in the follow-up study were unaffected."))
     report, rejected = validate_dose(
@@ -1205,6 +1207,39 @@ def test_an_animal_per_kg_dose_is_refused_even_when_the_span_hides_the_animal():
             "observational",
             ["E1"],
             ["received 5 mg/kg/day for twelve weeks"],
+            dose={"value": 5, "unit": "mg/kg"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert report is None
+    assert "supporting span describes animal dosing" in rejected["reason"]
+
+
+def test_a_weight_based_dose_is_refused_by_a_distant_animal_word_too():
+    """The far half of the per-kg widening, with the animal word genuinely far.
+
+    Unlike the case above, "rats" sits well outside `PROXIMITY_WINDOW` here —
+    several sentences from the dose — so this is the only case that actually
+    exercises `animal_far` for a weight-based dose rather than `animal_near`
+    catching it first. A per-kg dose still has to be refused: the near/far
+    split only ever changes which text an absolute dose's human check reads,
+    never whether a per-kg dose is checked against the whole passage.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "The rats were housed individually and monitored daily by the research team "
+            "throughout the full duration of the trial, with body weight and food intake "
+            "recorded every single morning without exception. Doses were kept consistent "
+            "throughout at 5 mg/kg/day, unchanged for twelve weeks.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "observational",
+            ["E1"],
+            ["5 mg/kg/day, unchanged for twelve weeks"],
             dose={"value": 5, "unit": "mg/kg"},
         ),
         evidence,
@@ -1917,10 +1952,11 @@ def test_a_cycle_template_is_a_human_dose():
 def test_an_absolute_dose_beside_animal_wording_and_nothing_human_is_refused():
     """The backstop that replaced the gate.
 
-    An animal word in the span always refuses. An animal word merely nearby
-    refuses an absolute dose too — but only when nothing in the evidence
-    indicates a human, which is the one shape the removed gate was protecting
-    against.
+    An animal word near the span always refuses. Here "animals" sits just
+    outside the model's own quoted candidate string but well inside
+    `PROXIMITY_WINDOW`, so this is caught by the near check -- the same
+    outcome the old "in the quoted span" rule reached by a cruder measure of
+    "nearby".
     """
     evidence = by_label(
         chunk(
@@ -1934,6 +1970,34 @@ def test_an_absolute_dose_beside_animal_wording_and_nothing_human_is_refused():
             "clinical_trial",
             ["E1"],
             ["dosed at 40 mg per day"],
+            dose={"value": 40, "unit": "mg"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert report is None
+    assert "supporting span describes animal dosing" in rejected["reason"]
+
+
+def test_a_distant_animal_word_refuses_an_absolute_dose_with_nothing_human_near():
+    """The genuinely far half of the backstop: no animal word near the dose,
+    none of `human_terms` near it either, but the passage is still about
+    animals a couple of sentences away. Refused via `animal_far`, not
+    `animal_near` -- the case `PROXIMITY_WINDOW` on its own cannot catch.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "Doses were kept consistent throughout at 40 mg per day for twelve weeks, with "
+            "no deviation permitted under the study protocol for any reason whatsoever. "
+            "The animals were weighed and examined by the veterinary staff every morning.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "clinical_trial",
+            ["E1"],
+            ["40 mg per day for twelve weeks"],
             dose={"value": 40, "unit": "mg"},
         ),
         evidence,
@@ -1971,6 +2035,37 @@ def test_a_passing_mention_of_animals_does_not_refuse_a_human_recommendation():
     )
     assert rejected is None
     assert report.dose.as_dict() == {"min": 250, "max": 300, "unit": "mg"}
+
+
+def test_a_distant_filler_word_does_not_rescue_a_nearby_animal_word():
+    """The loophole this proximity check exists to close.
+
+    Checked against `human_terms` anywhere in the cited evidence rather than
+    near the dose, this used to be accepted: "You" — ordinary second-person
+    address, present in nearly every transcript regardless of topic — sits
+    far from the dose in an unrelated closing sentence, while "animals" sits
+    right beside it. A rat study's own dose must not publish as a human one
+    because the passage happens to address a listener somewhere else in it.
+    """
+    evidence = by_label(
+        chunk(
+            "E1",
+            "Each group was dosed at 40 mg per day for twelve weeks. The animals were "
+            "weighed weekly throughout. You can see the full protocol in the appendix.",
+        )
+    )
+    report, rejected = validate_dose(
+        dose(
+            "clinical_trial",
+            ["E1"],
+            ["dosed at 40 mg per day"],
+            dose={"value": 40, "unit": "mg"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert report is None
+    assert "describes animal dosing" in rejected["reason"]
 
 
 def test_the_span_itself_naming_an_animal_still_refuses_whatever_else_is_there():
@@ -3333,7 +3428,15 @@ def test_every_metadata_pass_carries_the_configured_seed():
 
 
 def test_the_shipped_configuration_declares_all_three_seeds():
-    """One lever per generative stage, all null, all in one block."""
+    """One lever per generative stage, all pinned, all in one block.
+
+    Null was the shipped default until it became clear no comparison across
+    runs is interpretable while it stays there: two identical trenbolone runs
+    an hour apart produced nine grounded doses and three, or eight, eighteen
+    and five dose candidates across three liothyronine runs. Pinned to an
+    integer, a rerun is byte-identical, which is what makes a before/after
+    measurement across a code change mean anything.
+    """
     import yaml
 
     shipped = yaml.safe_load(
@@ -3343,7 +3446,7 @@ def test_the_shipped_configuration_declares_all_three_seeds():
     )["generation"]
     for name in ("writer_seed", "organizer_seed", "metadata_seed"):
         assert name in shipped, f"{name} is not declared"
-        assert shipped[name] is None
+        assert isinstance(shipped[name], int), f"{name} should be pinned to an integer"
 
 
 # -- risk domains -------------------------------------------------------------
@@ -3883,9 +3986,14 @@ def test_the_drug_class_the_corpus_states_reaches_the_frontmatter(config, embedd
     front, _ = report_frontmatter.read(report.markdown)
     assert front["drug_classes"] == ["anabolic_androgenic_steroid"]
 
+    # A scripted LLM answers identically every time it is asked, so the repair
+    # pass this rejection triggers proposes the same wrong claim again and is
+    # refused again -- one or two occurrences is both a correct outcome; a
+    # real model that read *why* it was refused might do better on the
+    # second try, but must never be trusted more than the first.
     refused = [item for item in report.metadata.rejected if item["field"] == "drug_classes"]
-    assert [item["value"] for item in refused] == ["aromatase_inhibitor"]
-    assert "not to this compound" in refused[0]["reason"]
+    assert refused and all(item["value"] == "aromatase_inhibitor" for item in refused)
+    assert all("not to this compound" in item["reason"] for item in refused)
 
     # And it cites the passage it came from, like everything else in the block.
     assert report.metadata.drug_classes[0].grounding.evidence_ids
@@ -4090,3 +4198,214 @@ def test_a_structured_metadata_object_with_nothing_in_it_still_renders():
         "an optional object is omitted rather than emitted empty"
     )
     assert yaml.safe_load(report_frontmatter.render(front).split("---")[1]) == front
+
+
+# -- repair ---------------------------------------------------------------
+# The dominant rejection class once the marker vocabulary closed over an enum
+# (see `pharmacology_schema`) is a citation that names the right thing and
+# supports nothing -- the model picked "hematocrit" and cited a passage about
+# injection frequency. A repair pass re-asks with the specific reason shown
+# back, over the same evidence: the model can still get it right if a
+# different, real citation for the same claim exists in what it was given.
+def _monitoring_result(marker: str, evidence_id: str, span: str) -> dict:
+    return {
+        "pharmacokinetics": [],
+        "monitoring": [
+            {
+                "marker": marker,
+                "evidence_ids": [evidence_id],
+                "supporting_spans": [span],
+            }
+        ],
+    }
+
+
+def test_a_repair_pass_recovers_an_item_the_first_pass_mis_cited():
+    evidence = [
+        chunk("E1", "The compound is typically injected intramuscularly once weekly."),
+        chunk("E2", "Users should monitor hematocrit levels regularly while on this compound."),
+    ]
+    llm = ScriptedLLM(
+        [
+            # More specific marker checked first: only the repair prompt
+            # contains it, since it is appended after the objective's own.
+            (
+                "REFUSED LAST TIME",
+                _monitoring_result(
+                    "hematocrit", "E2", "monitor hematocrit levels regularly"
+                ),
+            ),
+            (
+                "pharmacokinetic figures and the monitoring markers",
+                _monitoring_result(
+                    "hematocrit", "E1", "injected intramuscularly once weekly"
+                ),
+            ),
+        ]
+    )
+    extractor = MetadataExtractor(llm, shipped_config(), retriever=StubRetriever(evidence))
+    metadata = extractor.extract(drug="trenbolone", aliases=["Tren"])
+
+    assert [item.marker for item in metadata.monitoring] == ["hematocrit"]
+    assert metadata.monitoring[0].grounding.evidence_ids == ["E2"]
+    assert metadata.repaired == 1
+
+    # The first, wrong attempt is still on the record -- repair recovering a
+    # claim does not erase that the model got it wrong once.
+    first_attempt = [
+        item
+        for item in metadata.rejected
+        if item["field"] == "monitoring" and item["evidence_ids"] == ["E1"]
+    ]
+    assert len(first_attempt) == 1
+    assert "the marker is not in the cited evidence" in first_attempt[0]["reason"]
+
+
+def test_a_repair_pass_that_repeats_the_same_mistake_is_not_trusted():
+    """Repair reads the result through the same grounding as everything else.
+
+    A model that answers identically -- or answers wrong a different way --
+    on the second attempt gets refused a second time, not accepted because it
+    tried again.
+    """
+    evidence = [chunk("E1", "The compound is typically injected intramuscularly once weekly.")]
+    llm = ScriptedLLM(
+        [
+            (
+                "pharmacokinetic figures and the monitoring markers",
+                _monitoring_result(
+                    "hematocrit", "E1", "injected intramuscularly once weekly"
+                ),
+            ),
+        ]
+    )
+    extractor = MetadataExtractor(llm, shipped_config(), retriever=StubRetriever(evidence))
+    metadata = extractor.extract(drug="trenbolone", aliases=["Tren"])
+
+    assert metadata.monitoring == []
+    assert metadata.repaired == 0
+    rejected = [item for item in metadata.rejected if item["field"] == "monitoring"]
+    assert len(rejected) == 2, "one rejection from the first pass, one from the repair pass"
+
+
+def test_repair_is_off_when_disabled_in_configuration():
+    evidence = [
+        chunk("E1", "The compound is typically injected intramuscularly once weekly."),
+        chunk("E2", "Users should monitor hematocrit levels regularly while on this compound."),
+    ]
+    llm = ScriptedLLM(
+        [
+            (
+                "REFUSED LAST TIME",
+                _monitoring_result(
+                    "hematocrit", "E2", "monitor hematocrit levels regularly"
+                ),
+            ),
+            (
+                "pharmacokinetic figures and the monitoring markers",
+                _monitoring_result(
+                    "hematocrit", "E1", "injected intramuscularly once weekly"
+                ),
+            ),
+        ]
+    )
+    config = shipped_config()
+    config.data.setdefault("metadata", {})["repair"] = {"enabled": False}
+    extractor = MetadataExtractor(llm, config, retriever=StubRetriever(evidence))
+    metadata = extractor.extract(drug="trenbolone", aliases=["Tren"])
+
+    assert metadata.monitoring == []
+    assert metadata.repaired == 0
+    assert "REFUSED LAST TIME" not in "".join(llm.structured_prompts), (
+        "no repair call should have been made at all"
+    )
+
+
+def test_the_repair_prompt_carries_the_specific_rejection_reason():
+    evidence = [chunk("E1", "The compound is typically injected intramuscularly once weekly.")]
+    llm = ScriptedLLM(
+        [
+            (
+                "pharmacokinetic figures and the monitoring markers",
+                _monitoring_result(
+                    "hematocrit", "E1", "injected intramuscularly once weekly"
+                ),
+            ),
+        ]
+    )
+    extractor = MetadataExtractor(llm, shipped_config(), retriever=StubRetriever(evidence))
+    extractor.extract(drug="trenbolone", aliases=["Tren"])
+
+    repair_prompts = [p for p in llm.structured_prompts if "REFUSED LAST TIME" in p]
+    assert repair_prompts, "the rejection should have triggered exactly one repair call"
+    assert "'hematocrit'" in repair_prompts[0]
+    assert "the marker is not in the cited evidence" in repair_prompts[0]
+
+
+def test_a_first_pass_accepted_dose_survives_a_repair_call_on_a_different_dose():
+    """The bug this guards against: a reader that replaces rather than
+    accumulates would let a repair call silently erase everything the first
+    pass got right, whenever the repair response does not happen to re-list
+    it -- exactly what a real model, asked to fix one specific rejected item,
+    is likely to do. `reported_dosing` carried 300 of the 499 rejections
+    measured across the whole corpus, making it the highest-value reader to
+    lock this down for specifically, beside the general coverage in the
+    monitoring-marker repair tests above.
+    """
+    evidence = [
+        chunk("E1", "The typical performance dose is 300 milligrams per week."),
+        chunk("E2", "The compound is typically injected intramuscularly once weekly."),
+        chunk("E3", "Users commonly report doses starting at 400 milligrams weekly."),
+    ]
+
+    def first_pass(prompt: str) -> dict:
+        return {
+            "reported_dosing": [
+                {
+                    "context": "performance_use_report",
+                    "dose": {"value": 300, "unit": "mg"},
+                    "frequency": {"count": 1, "period": "week"},
+                    "evidence_ids": ["E1"],
+                    "supporting_spans": ["performance dose is 300 milligrams per week"],
+                },
+                {
+                    "context": "performance_use_report",
+                    "dose": {"value": 400, "unit": "mg"},
+                    "frequency": {"count": 1, "period": "week"},
+                    "evidence_ids": ["E2"],
+                    "supporting_spans": ["injected intramuscularly once weekly"],
+                },
+            ]
+        }
+
+    def repair_pass(prompt: str) -> dict:
+        # Only answers for the item it was told was wrong -- a scripted stand-in
+        # for a real model that does not perfectly re-derive an already-correct
+        # answer it was not asked to reconsider.
+        return {
+            "reported_dosing": [
+                {
+                    "context": "performance_use_report",
+                    "dose": {"value": 400, "unit": "mg"},
+                    "frequency": {"count": 1, "period": "week"},
+                    "evidence_ids": ["E3"],
+                    "supporting_spans": ["starting at 400 milligrams weekly"],
+                },
+            ]
+        }
+
+    llm = ScriptedLLM(
+        [
+            ("REFUSED LAST TIME", repair_pass),
+            ("extract every reported human dose", first_pass),
+        ]
+    )
+    extractor = MetadataExtractor(llm, shipped_config(), retriever=StubRetriever(evidence))
+    metadata = extractor.extract(drug="trenbolone", aliases=["Tren"])
+
+    amounts = sorted(item.dose.value for item in metadata.reported_dosing)
+    assert amounts == [300, 400], (
+        "the first pass's good dose must survive the repair call, and the "
+        "repaired dose must be added beside it, not in place of it"
+    )
+    assert metadata.repaired == 1

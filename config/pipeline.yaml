@@ -155,14 +155,14 @@ generation:
   #
   # This is reproducibility, not better planning. A seed makes a plan
   # repeatable; it does not make it right.
-  organizer_seed: null
+  organizer_seed: 7
   # The writer is the only stage whose output varies between runs of an
   # identical configuration, so it runs at zero: a figure that fails to reach
   # the prose should fail the same way twice and be attributable. This is
   # reproducibility, not the fix -- the claim plan below has to hold anyway.
   writer_temperature: 0.0
   # An integer here makes a rerun byte-identical. Null lets Ollama choose.
-  writer_seed: null
+  writer_seed: 7
   planner_num_predict: 1200
   coverage_num_predict: 1000
   # The outline carries grounded details with verbatim spans now, several
@@ -244,7 +244,7 @@ generation:
   # correctness difference -- but a field that moves that far between runs cannot
   # be compared against itself, and a bulk run cannot be resumed into a
   # consistent corpus of reports. Set an integer to pin it.
-  metadata_seed: null
+  metadata_seed: 7
   # The dosing pass produces the biggest response of the three -- a dozen entries
   # each carrying an amount, a frequency, nuance lines and quoted spans. A
   # truncated structured response is worse than a failed one, so watch

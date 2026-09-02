@@ -886,6 +886,12 @@ class StructuredMetadata:
     evidence: list[dict[str, Any]] = field(default_factory=list)
     model: str = ""
     error: str = ""
+    # Items that reached a field only through the repair pass -- rejected on
+    # the first pass, then accepted on a second call that was shown the
+    # rejection reason. Counted rather than left implicit in `rejected`, so a
+    # report where repair is doing real work is distinguishable from one where
+    # it never fires.
+    repaired: int = 0
 
     def frontmatter(self) -> dict[str, Any]:
         """The structured block, in render order, with nothing omitted.

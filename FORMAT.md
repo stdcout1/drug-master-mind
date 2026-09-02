@@ -535,15 +535,16 @@ monitoring:
 | `evidence_refs` | list[string] | always in practice |
 
 `marker` ids come from `config/metadata_objectives.yaml` under
-`monitoring_markers:` and **may grow**. The 46 currently recognised:
+`monitoring_markers:` and **may grow**. The 47 currently recognised:
 
 ```
 alp  alt  apob  ast  bilirubin  blood_glucose  blood_pressure  body_temperature
-bun  cortisol  creatinine  crp  cystatin_c  egfr  estradiol  fasting_glucose
-fasting_insulin  ferritin  free_t3  free_t4  free_testosterone  fsh  ggt  hba1c
-hdl  heart_rate  hematocrit  hemoglobin  igf_1  ldl  lh  lipoprotein_a  platelets
-prolactin  psa  red_blood_cells  semen_analysis  shbg  testosterone
-total_cholesterol  total_t3  total_t4  triglycerides  tsh  uacr  uric_acid
+bun  cortisol  creatinine  crp  cystatin_c  egfr  estradiol  estrone
+fasting_glucose  fasting_insulin  ferritin  free_t3  free_t4  free_testosterone
+fsh  ggt  hba1c  hdl  heart_rate  hematocrit  hemoglobin  igf_1  ldl  lh
+lipoprotein_a  platelets  prolactin  psa  red_blood_cells  semen_analysis  shbg
+testosterone  total_cholesterol  total_t3  total_t4  triglycerides  tsh  uacr
+uric_acid
 ```
 
 Not all of them are blood tests. A marker here is something a cited passage

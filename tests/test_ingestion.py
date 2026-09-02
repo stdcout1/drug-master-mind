@@ -118,6 +118,56 @@ def test_provenance_survives_indexing(config, embedder, workspace):
     assert payload["text"], "the original transcript text must be stored, not just a vector"
 
 
+def test_known_asr_misspellings_are_corrected_before_indexing(config, embedder, workspace):
+    """`trembolone` never reaches the chunk store, or a quotation built from it.
+
+    Whisper's spelling of these compound names reached published reports --
+    21 accepted `trembolone` dosing quotations, 11 `ketoifen` -- so the
+    correction has to land before chunking, not merely in a report-time
+    display step, or the misspelling stays what retrieval indexes and what a
+    grounded span quotes.
+    """
+    write_transcript(
+        workspace / "transcripts",
+        "vasr",
+        "Trembolone talk",
+        ["Trembolone is dosed weekly, and ketoifen helps with appetite. " * 3],
+    )
+    run_ingest(config, embedder)
+
+    client = open_client(config)
+    try:
+        store = chunk_store(client, config)
+        payloads = list(store.fetch(list(store.known_ids())).values())
+    finally:
+        client.close()
+
+    assert payloads
+    text = payloads[0]["text"]
+    assert "trembolone" not in text.lower()
+    assert "ketoifen" not in text.lower()
+    assert "Trenbolone is dosed weekly, and ketotifen helps" in text
+
+
+def test_the_sha256_used_for_change_detection_is_unaffected_by_correction(
+    config, embedder, workspace
+):
+    """The correction never earns a source a false "changed" the next run.
+
+    `document.sha256` is computed from the file on disk, before correction --
+    otherwise every source with a misspelling in it would look permanently
+    "changed" and never settle into `sources_unchanged`.
+    """
+    write_transcript(
+        workspace / "transcripts", "vasr2", "Trembolone talk",
+        ["Trembolone is a common performance compound. " * 3],
+    )
+    run_ingest(config, embedder)
+    second = run_ingest(config, embedder)
+    assert second.sources_unchanged == 1
+    assert second.sources_indexed == 0
+
+
 def test_manifest_records_settings_and_reindexes_when_chunking_changes(config, embedder, workspace):
     write_transcript(workspace / "transcripts", "v1", "A", ["Some content about AMPK signalling. " * 6])
     run_ingest(config, embedder)

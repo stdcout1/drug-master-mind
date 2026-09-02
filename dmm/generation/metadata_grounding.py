@@ -1255,32 +1255,65 @@ def validate_dose(
     #
     # So the rule is now: a dose is human unless something says otherwise. What
     # "says otherwise" means is graded by how close the animal wording sits and
-    # by whether anything human is present at all.
+    # by whether anything human sits close to the dose too.
     #
-    #   in the quoted span            always refuses
-    #   anywhere in the cited evidence  refuses a per-body-weight dose, because
-    #                                   `mg/kg` is how nearly every animal dose
-    #                                   is written
-    #   anywhere in the cited evidence  refuses an absolute dose too, but only
-    #                                   when nothing in that evidence indicates a
-    #                                   human
+    #   within PROXIMITY_WINDOW of the span   always refuses
+    #   anywhere in the cited evidence        refuses a per-body-weight dose,
+    #                                         because `mg/kg` is how nearly
+    #                                         every animal dose is written
+    #   anywhere in the cited evidence        refuses an absolute dose too,
+    #                                         but only when nothing NEAR the
+    #                                         dose indicates a human
     #
-    # The last line is the backstop that replaces the old gate, and the condition
-    # on it is what keeps it honest: "animal" appears in a chunk that also says
-    # "I would recommend everybody to start a little bit lower at maybe 250 to
-    # 300 milligrams per week and assess your tolerance", and refusing that
-    # measured, plainly human recommendation for a passing mention elsewhere in
-    # the same 1,400 characters is the false rejection this feature spends real
-    # information on.
+    # The last line is the backstop that replaces the old gate, and the
+    # condition on it is what keeps it honest: "animal" appears in a chunk
+    # that also says "I would recommend everybody to start a little bit lower
+    # at maybe 250 to 300 milligrams per week and assess your tolerance", and
+    # refusing that measured, plainly human recommendation for a passing
+    # mention elsewhere in the same 1,400 characters is the false rejection
+    # this feature spends real information on.
     #
-    # `human_terms` is therefore no longer a gate. It only ever rescues a dose
-    # from the widened animal scope; it can never refuse one.
-    human = any_term_in(policy.human_terms, grounding_text)
-    wide = dose.weight_based or not human
-    animal_scope = grounding_text if wide else span_text
-    animal = [term for term in policy.animal_terms if term_in(term, animal_scope)]
+    # It is `near` rather than `anywhere in the cited evidence` that decides
+    # the human side of that trade now. Checked against the whole passage
+    # instead, one incidental "you" in an unrelated sentence -- "you can see
+    # the full protocol in the appendix" -- rescued a rat study's own 40 mg
+    # dose in testing, and it would rescue one this way in every transcript,
+    # because second-person address is nearly universal in one and says
+    # nothing about which species the number beside it belongs to. A human
+    # word has to sit as close to the dose as "animal" is held to.
+    #
+    # `human_terms` is therefore still not a gate on its own. It only ever
+    # rescues a dose that no *nearby* animal word has already refused; it can
+    # never refuse one.
+    near_windows = [
+        window
+        for window in (
+            _window_around(haystack(by_label[span.evidence_id]), span.text)
+            for span in grounding.spans
+        )
+        if window is not None
+    ]
+    near_text = " ".join(near_windows)
+    # A span that only grounded through `span_in`'s phonetic-wobble fallback
+    # has no single position in its source text to draw a window around. That
+    # is rare -- most quotations are verbatim -- and the safe default when it
+    # happens is the old, stricter behaviour: check the whole passage, and let
+    # nothing rescue it.
+    unplaced = len(near_windows) < len(grounding.spans)
+
+    animal_near = [term for term in policy.animal_terms if term_in(term, near_text)]
+    if dose.weight_based or unplaced:
+        animal_far = [term for term in policy.animal_terms if term_in(term, grounding_text)]
+    else:
+        human_near = any_term_in(policy.human_terms, near_text)
+        animal_far = (
+            []
+            if human_near
+            else [term for term in policy.animal_terms if term_in(term, grounding_text)]
+        )
+    animal = animal_near or animal_far
     if animal:
-        where = "cited evidence" if wide else "supporting span"
+        where = "supporting span" if animal_near else "cited evidence"
         return None, _rejection(
             "reported_dosing",
             context,
@@ -1788,6 +1821,36 @@ _LAB_UNITS = re.compile(
 def without_lab_units(text: str) -> str:
     """``text`` with "N units per liter" removed, so U/L cannot read as a dose."""
     return _LAB_UNITS.sub(" ", str(text or ""))
+
+
+# Characters of source text kept either side of a quoted span when judging
+# whether a human or animal word sits close enough to be about the same dose.
+# Measured against three cases, all real fixtures in `tests/test_metadata.py`:
+# "your" sits 12 characters past a dose span it plainly qualifies; "animal",
+# a genuine passing mention two clauses later in the same sentence, sits 68
+# past one; "the animals were weighed" sits 23 past a dose that is theirs. A
+# window has to clear 12 and 23 and stay under 68 -- 45 does, with margin on
+# both sides.
+PROXIMITY_WINDOW = 45
+
+
+def _window_around(text: str, span: str, *, window: int = PROXIMITY_WINDOW) -> str | None:
+    """The source text within ``window`` characters of where ``span`` sits in
+    ``text``, or ``None`` when ``span`` cannot be placed in it.
+
+    Normalised containment, the same primary match `span_in` uses -- a
+    quotation that passed grounding only through its phonetic-wobble fallback
+    (a reordered or mis-heard fragment) has no single position to draw a
+    window around, and callers fall back to the whole text rather than guess.
+    """
+    normalized_text = normalize(text)
+    normalized_span = normalize(span)
+    index = normalized_text.find(normalized_span)
+    if index < 0:
+        return None
+    start = max(0, index - window)
+    end = min(len(normalized_text), index + len(normalized_span) + window)
+    return normalized_text[start:end]
 
 
 def amounts_in(span: str, unit: str, spellings: Sequence[str]) -> set[str]:

@@ -767,7 +767,10 @@ def test_the_organizer_plan_is_seeded_the_way_the_prose_is(config):
 
 
 def test_the_shipped_configuration_declares_an_organizer_seed():
-    """Present and null, beside `writer_seed`: the lever exists, unset."""
+    """Present and pinned, beside `writer_seed`: see
+    `test_the_shipped_configuration_declares_all_three_seeds` in
+    `test_metadata.py` for why null stopped being the shipped default.
+    """
     import yaml
 
     from pathlib import Path
@@ -779,5 +782,5 @@ def test_the_shipped_configuration_declares_an_organizer_seed():
     )
     generation = shipped["generation"]
     assert "organizer_seed" in generation
-    assert generation["organizer_seed"] is None
-    assert generation["writer_seed"] is None
+    assert isinstance(generation["organizer_seed"], int)
+    assert isinstance(generation["writer_seed"], int)

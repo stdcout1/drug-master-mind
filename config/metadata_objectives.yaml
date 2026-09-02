@@ -705,7 +705,11 @@ forms:
   injectable_oil: [oil based, oil-based, in oil, injectable oil, oil solution, sesame oil, grapeseed oil]
   injectable_solution: [injectable solution, aqueous solution, water based, water-based]
   injectable_suspension: [suspension, aqueous suspension]
-  lyophilized_powder: [lyophilized, lyophilised, freeze dried, freeze-dried, reconstitute, reconstituted]
+  # "injectable powder" is a real, common way this corpus describes GH and
+  # peptide vials -- the same lyophilized product, named by how it is used
+  # rather than how it was made. Not a second form: one product, one id.
+  lyophilized_powder: [lyophilized, lyophilised, freeze dried, freeze-dried, reconstitute,
+                        reconstituted, injectable powder, injection powder]
   oral_solution: [oral solution, oral liquid, syrup, elixir]
   oral_suspension: [oral suspension]
   transdermal_gel: [gel, transdermal gel]
@@ -790,8 +794,18 @@ monitoring_markers:
   triglycerides: [triglycerides, trigs]
   apob: [apob, apolipoprotein b]
   lipoprotein_a: [lipoprotein a, lp(a)]
-  ast: [ast, aspartate aminotransferase]
-  alt: [alt, alanine aminotransferase]
+  # "liver enzymes"/"transaminases"/"LFTs" name AST and ALT together, and a
+  # source using one of these general phrases is not distinguishing the two --
+  # so both lists carry the general phrase, and whichever of `ast`/`alt` the
+  # model picks for it grounds the same way. Measured: `marker` became a
+  # closed enum in the extraction grammar (see `pharmacology_schema`), which
+  # ends the model proposing free text like "liver enzymes" as a marker of its
+  # own, but a source's general phrase like this still has to appear beside
+  # whichever specific id the model reads it as.
+  ast: [ast, aspartate aminotransferase, liver enzymes, liver enzyme, liver function
+        tests, lfts, transaminases]
+  alt: [alt, alanine aminotransferase, liver enzymes, liver enzyme, liver function
+        tests, lfts, transaminases]
   alp: [alp, alkaline phosphatase]
   ggt: [ggt, gamma glutamyl transferase]
   bilirubin: [bilirubin]
@@ -803,13 +817,21 @@ monitoring_markers:
          albumin creatinine ratio]
   bun: [bun, blood urea nitrogen]
   estradiol: [estradiol, oestradiol, e2]
+  # Boldenone's own metabolite -- the corpus discusses it specifically for
+  # equipoise, distinct from estradiol, both as a lab-interference marker
+  # (estrone cross-reacting on an estradiol immunoassay) and as something a
+  # boldenone-specific bloodwork discussion names directly.
+  estrone: [estrone, e1]
   testosterone: [testosterone, total testosterone]
   free_testosterone: [free testosterone]
   shbg: [shbg, sex hormone binding globulin]
   lh: [lh, luteinizing hormone]
   fsh: [fsh, follicle stimulating hormone]
   prolactin: [prolactin]
-  igf_1: [igf-1, igf 1, igf1, insulin like growth factor]
+  # "IGF-I" -- the Roman numeral, the formal endocrinology spelling -- is a
+  # different string from "IGF-1" and none of the digit spellings below match
+  # it as a substring.
+  igf_1: [igf-1, igf 1, igf1, igf-i, igf i, insulin like growth factor]
   tsh: [tsh, thyroid stimulating hormone]
   # The rest of the thyroid panel. `tsh` was the only one of these, so a thyroid
   # compound had no marker to report at all: the corpus states free T3 137 times,
@@ -827,7 +849,8 @@ monitoring_markers:
   fasting_glucose: [fasting glucose, fasting blood glucose, fasting blood sugar]
   blood_glucose: [blood glucose, blood sugar, serum glucose]
   fasting_insulin: [fasting insulin]
-  hba1c: [hba1c, a1c, glycated hemoglobin, glycated haemoglobin, hemoglobin a1c]
+  hba1c: [hba1c, a1c, glycated hemoglobin, glycated haemoglobin, hemoglobin a1c,
+          glycosylated hemoglobin, glycosylated haemoglobin]
   uric_acid: [uric acid, urate]
   crp: [crp, c reactive protein, c-reactive protein]
   psa: [psa, prostate specific antigen]
@@ -859,6 +882,7 @@ marker_categories:
   uacr: renal
   bun: renal
   estradiol: endocrine
+  estrone: endocrine
   testosterone: endocrine
   free_testosterone: endocrine
   shbg: endocrine

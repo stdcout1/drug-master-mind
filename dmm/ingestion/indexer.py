@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from dmm.ingestion.asr_corrections import correct_document
 from dmm.ingestion.chunker import Chunk, chunk_document, embedding_text
 from dmm.ingestion.fact_extractor import Fact, FactCache, FactExtractor, facts_from_cached
 from dmm.ingestion.source import SourceDocument, SourceLoader
@@ -274,6 +275,7 @@ class Indexer:
                     self.stats.errors.append({"path": str(path), "error": error or "unknown"})
                     self.log(f"[skip] {path.name}: {error}")
                     continue
+                document = correct_document(document)
 
                 chunks = chunk_document(
                     document,

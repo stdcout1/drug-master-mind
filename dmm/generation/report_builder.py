@@ -519,6 +519,7 @@ class ReportBuilder:
                 # is retrieval finding nothing, which is a different problem.
                 "metadata_items": metadata.item_count,
                 "metadata_rejected": len(metadata.rejected),
+                "metadata_repaired": metadata.repaired,
                 "metadata_error": metadata.error or None,
             },
         )
@@ -548,6 +549,7 @@ class ReportBuilder:
         self.log(
             f"  [metadata] {counts or 'nothing grounded'}"
             + (f", {len(metadata.rejected)} rejected" if metadata.rejected else "")
+            + (f", {metadata.repaired} recovered by repair" if metadata.repaired else "")
         )
         return metadata
 

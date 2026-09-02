@@ -114,7 +114,7 @@ traceable back to its origin:
 
 | source | what it is | chunks |
 |---|---|---|
-| `transcript` | 330 transcribed videos | 12,453 |
+| `transcript` | 330 transcribed videos | 12,455 |
 | `wiki` | 79 r/steroids wiki pages | 1,875 |
 | `catalog` | 434 compound records | 442 |
 | `catalog_stack` | 11 protocol articles | 34 |
@@ -544,8 +544,8 @@ a re-roll changes every other decision that section made.
 
 `generation.writer_temperature` is now `0`, and all three generative stages have
 a sampling seed beside it: `generation.writer_seed`,
-`generation.organizer_seed` and `generation.metadata_seed`, each `null` by
-default. They are reproducibility, not the fix —
+`generation.organizer_seed` and `generation.metadata_seed`, each pinned to `7`
+by default. They are reproducibility, not the fix —
 the point of the plan-and-check path is that it holds when a generative writer
 fails to notice something. What the organizer seed buys is that the *plan* can be
 compared against itself: identical evidence and identical configuration name the
@@ -1077,15 +1077,19 @@ command to continue from the saved audio, transcript, or summary chunks.
 
 ## Current limitations
 
-- Atomic fact extraction has reached 22 of 330 transcripts, yielding 8,668
-  facts, and no wiki page or catalog record at all. Those facts are retrieved
-  alongside chunks and can carry a section — 83 of the 405 evidence items in the
-  trenbolone report are facts — but claim-level granularity is available for an
-  arbitrary slice of the corpus, namely whichever sources a partial extraction
-  run happened to reach before it was stopped. The manifest does not record them
-  as extracted, because it is written only when a run completes; redoing them is
-  free from the chunk cache. `TODO.md` carries the cost of finishing it and the
-  argument for doing the wiki first.
+- Atomic fact extraction now covers **all 79 wiki pages and all 445 catalog
+  records/stack articles** (39,652 facts indexed) plus 39 of 330 transcripts;
+  216 transcripts have never been fact-extracted, and 75 more were extracted
+  once but currently show zero facts in the index — a chunk-level cache gap
+  left by the ASR-misspelling correction (see the note on `_facts_cached`'s
+  all-or-nothing-per-source behaviour below). Facts are retrieved alongside
+  chunks and can carry a section — 83 of the 405 evidence items in the
+  trenbolone report are facts — but claim-level granularity is currently
+  concentrated in the wiki/catalog and thin across the transcript corpus.
+  Finishing the remaining 216 transcripts is estimated at roughly 61 hours of
+  GPU-bound extraction and has been deliberately deferred rather than run
+  opportunistically, so it is not silently eaten by an unrelated `--facts`
+  invocation.
 - Getting a fact in front of the writer used to not guarantee the writer used
   it. Grounded claims, hydration, and the post-write check address that; see
   [Grounded claims and hydration](#grounded-claims-and-hydration). On a full
@@ -1095,8 +1099,8 @@ command to continue from the saved audio, transcript, or summary chunks.
   `generation.organizer_temperature: 0.2`, and across five frozen-evidence
   replays of one section the active-life figure was promoted in three, so which
   facts got promoted varied between runs of identical configuration.
-  `generation.organizer_seed` pins that, and is `null` by default: set an integer
-  to make a plan repeatable. Measured over six frozen-evidence replays of
+  `generation.organizer_seed` pins that, and defaults to `7`: set a different
+  integer, or `null`, to change or disable it. Measured over six frozen-evidence replays of
   `trenbolone pharmacokinetics` — three seeded, three not — the seeded plans were
   identical every time (4 subsections, 8 promoted details, same titles) while the
   unseeded ones shared **1 of 23 distinct details** across three runs of the same
@@ -1182,10 +1186,20 @@ command to continue from the saved audio, transcript, or summary chunks.
   week)" names no human, and nobody writes one for a horse. Measured across three
   compounds, two of them veterinary drugs, it cost nine distinct human
   performance doses and caught nothing veterinary; equipoise went from 0 grounded
-  doses to 10. What remains is graded by proximity — animal wording in the span
-  always refuses, and merely nearby refuses a per-body-weight dose always and an
-  absolute one when nothing in the evidence says human. On the regenerated
-  equipoise report the animal gate still refuses a dose for "horse".
+  doses to 10. What remains is graded by proximity — animal wording in or near
+  the span (within a 45-character window either side) always refuses, and
+  animal wording elsewhere in the evidence refuses a per-body-weight dose
+  always and an absolute one only when nothing *near the dose itself* says
+  human. That last qualifier was tightened after a further defect: the human
+  check originally read the whole cited passage, so one incidental "you" or
+  "we" anywhere in a long, conversational chunk could rescue a dose from an
+  animal mention nowhere near it — reproduced synthetically (adding one
+  unrelated sentence containing "You" flipped a rat-study dose from refused to
+  accepted) and then confirmed live in 9 already-published dosing entries
+  (all 9 were still correct by luck of this corpus's phrasing, but the
+  loophole was real). The human check is now windowed the same way the animal
+  check is. On the regenerated equipoise report the animal gate still refuses
+  a dose for "horse".
 - One report is one sample of the extraction pass, not a fixed reading of the
   corpus. Three liothyronine runs over the same index proposed 8, 18 and 5 dose
   candidates. The grounding pass is deterministic and identical each time — what
@@ -1211,7 +1225,38 @@ command to continue from the saved audio, transcript, or summary chunks.
   was the only thyroid marker, so liothyronine published no monitoring markers at
   all while the corpus states free T3 137 times, free T4 99, total T3 53 and
   total T4 37. Worth knowing when reading any empty array in this schema: it
-  means "nothing was recorded", not "the sources say nothing".
+  means "nothing was recorded", not "the sources say nothing". `marker` and the
+  pharmacokinetic `unit` are now closed at the schema level (JSON-schema
+  `enum`, built from the live vocabulary on each call) rather than checked
+  after the fact, so this specific class of silent gap can no longer occur for
+  those two fields — measured live, trenbolone's vocabulary-class rejections
+  went from 15 to 0 and growth hormone's from 1 to 0. `evidence_ids` and
+  `supporting_spans` are similarly closed against being empty
+  (`minItems: 1`), which used to let an item cite nothing at all.
+- Rejections that are only a citation mistake — the right fact, attributed to
+  the wrong evidence id or the wrong quoted span — can now be repaired without
+  a model swap: one extra call per objective with a rejection re-asks the same
+  question, showing the model exactly what was rejected and why, and the
+  response goes through the identical grounding gates as a first-pass answer.
+  Vocabulary gaps and genuinely ungrounded claims are not recoverable this way,
+  since the same gates catch them again. On a repeat trenbolone run this raised
+  accepted metadata items from 42 to 53 (96% above the pre-session baseline of
+  27) once a related bug — a repair reader that started its accumulator empty
+  on the second pass, silently discarding first-pass-accepted items in that
+  field — was found by manual review and fixed.
+- Transcript ASR (Whisper) misspellings that recur across the corpus —
+  `trembolone`, `climbutrol`, `primobolin`, and similar — are now corrected at
+  ingestion, case-preserving and whole-word only, so a report is no longer at
+  the mercy of a compound's name being consistently mis-transcribed in its own
+  source material. Applying this correction to the already-indexed corpus
+  surfaced a narrower, still-open gap: the on-disk fact cache is keyed by
+  chunk, but the ingest loop only rebuilds a *source's* facts from cache when
+  every one of its chunks has a cache hit — so a source with even one
+  corrected chunk loses all of its indexed facts, not just that chunk's. 75 of
+  114 previously fact-extracted transcripts are currently in that state;
+  nothing is lost (the cache still holds the facts), it just is not being
+  picked up yet. Left as-is for now rather than risking the much larger
+  216-transcript extraction job to fix it.
 - A schedule's count was matched against a table of spellings, and the table was
   missing the spelling this corpus uses most. It held "3 times per week" and
   "three times a week" but not "three times per week" — 526 occurrences against

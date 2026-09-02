@@ -29,6 +29,35 @@
   `config/wiki_sources.yaml`, not in code. Its `strict` mode fails the build on
   a page no rule covers, so a dump that gains pages cannot silently
   half-index.
+- **A known Whisper misspelling is corrected at ingestion, never in the
+  transcript files themselves.** `dmm/ingestion/asr_corrections.py` holds a
+  small curated `(misspelling, correction)` list (`trembolone` → trenbolone,
+  `ketoifen` → ketotifen, `climbutrol`/`clembutrol` → clenbuterol, and similar)
+  and `correct_document()` applies it — case-preserving, whole-word only,
+  transcript-only — from `Indexer.ingest()` right before `chunk_document()`.
+  It is deliberately **not** inside `transcript_loader.py`: that loader commits
+  to being read-only, so the correction is a separate, later step, and the raw
+  `transcripts/*.json` files stay untouched. `document.sha256` (change
+  detection) is computed from the file *before* correction, so this cannot
+  affect which sources are considered changed. A misspelling added here only
+  reaches an already-indexed transcript on a re-chunk — `ingest --force`, or an
+  edit to the transcript itself — never on an ordinary no-op `ingest`.
+- **The `FactCache` is chunk-keyed, and a chunk whose text changes gets a new
+  chunk ID with no cache entry — but the ingest loop's cache-rebuild check
+  (`_facts_cached`) is all-or-nothing per *source*, not per chunk.** A source
+  is only rebuilt from cache if *every* chunk of it has a cache hit. So
+  correcting a handful of misspelled chunks doesn't just leave those specific
+  chunks factless until a future `--facts` run — it strips *every* fact from
+  *every* source that contains even one changed chunk, even though the cache
+  still holds correct facts for nearly all of that source's other chunks.
+  Measured after applying the ASR correction above: 114 transcripts had
+  previously been fact-extracted, and only 39 of them still passed
+  `_facts_cached` afterward — 75 whole sources lost 100% of their indexed
+  facts over a handful of corrected chunks each. Closing this needs a
+  chunk-level rebuild (re-extract only the chunks actually missing from
+  cache), not a source-level one; no CLI flag does this today, and reaching
+  for `--facts` to fix it risks re-extracting every source that was *never*
+  cached at all, which is the expensive path this same flag is meant to avoid.
 - `PED.md` is passed to the planner, coverage checker, organizer, and writer,
   and is never chunked, embedded, or indexed. Do not add it to the corpus, and
   do not let it become the basis for a factual claim about a substance.
@@ -44,6 +73,27 @@
 - Ingestion must stay idempotent: content-hashed IDs, deterministic Qdrant point
   IDs, and manifest-based change detection. Verify with
   `python -m pytest tests/ -q` after touching `dmm/ingestion/`.
+- **`corpus.index_transcripts`/`index_wiki`/`index_catalog` control what a run
+  considers the corpus to be, not just what that run does work on.**
+  `Indexer.ingest()` computes `removed = set(manifest["sources"]) - set(sources)`
+  from whatever this run's loaders actually produced, and purges anything not in
+  that set — chunks, facts, and its manifest entry — as "no longer present". A
+  run started with `--set corpus.index_transcripts=false` to scope fact
+  extraction to catalog and wiki *deleted all 330 transcript sources from the
+  live index* (Qdrant chunks, Qdrant facts, BM25, manifest), because the run's
+  own loaders never produced them. The raw `transcripts/*.json` files and the
+  on-disk `FactCache` were untouched — only the derived, already-indexed copies
+  were destroyed — but report generation would have had zero transcript
+  evidence until this was caught and a plain `ingest` (all three flags at their
+  `true` default) re-walked and restored them. Never scope a source type off
+  with `--set` on a corpus that already has other source types indexed; if a
+  run must touch only some source types, do it on a corpus where the others
+  were never indexed, or accept that it will delete them.
+- Note also that `--set` is a global flag and must precede the subcommand:
+  `rag_pipeline.py --set KEY=VALUE ingest --facts`, not
+  `ingest --facts --set KEY=VALUE` — the latter fails argument parsing outright
+  rather than silently doing the wrong thing, which at least makes that mistake
+  cheap.
 - Sections must not restate one another. Three mechanisms keep that true and all
   need to stay wired up: `retrieval.reused_evidence_penalty` down-weights
   evidence an earlier section used, `retrieval.max_items_per_source` stops one
@@ -74,7 +124,7 @@
   no retrieval and no embedding, which is the only way to tell an organizer
   change from retrieval drift. All three generative stages have a seed —
   `writer_seed`, `organizer_seed`, `metadata_seed` — and all three default to
-  null. The metadata stage needed one most: two unseeded runs an hour apart over
+  `7`. The metadata stage needed one most: two unseeded runs an hour apart over
   the same corpus produced nine grounded doses and three, with every entry in
   both grounded. Set the organizer seed before comparing
   two plans: unseeded, which grounded details get promoted varies between runs
@@ -259,20 +309,34 @@
   nine distinct entries it cost was a human performance dose. Not one was
   veterinary. Silence about the species is not evidence of a horse.
 - The animal check carries that alone, and it is graded by proximity: animal
-  wording in the quoted span always refuses; animal wording anywhere in the cited
+  wording *in or near* the quoted span (`PROXIMITY_WINDOW`, 45 chars either
+  side — `_window_around()` locates the span in its own source evidence and
+  returns the window) always refuses; animal wording anywhere in the cited
   evidence refuses a per-body-weight dose, because `mg/kg` is how nearly every
   animal dose is written; and it refuses an absolute dose too, but only when
-  nothing in that evidence indicates a human. That last condition is load-bearing
-  -- "animal" appears in a chunk that also says "I would recommend everybody to
-  start a little bit lower at maybe 250 to 300 milligrams per week", and refusing
-  that for a passing mention is the false rejection this feature spends real
-  information on. Do not flatten it into a single scope; that variant was
-  measured and it costs plainly human doses.
-- `human_terms` can no longer refuse anything, only rescue a dose from the
-  widened animal scope. That is what makes it safe to be generous with it, which
-  is why second-person address ("you", "your", "everybody") is in it: a
-  transcript talking to a listener is talking to a person, and a paper about rats
-  is addressed to nobody.
+  nothing *near the span* indicates a human. That last condition is
+  load-bearing -- "animal" appears in a chunk that also says "I would recommend
+  everybody to start a little bit lower at maybe 250 to 300 milligrams per
+  week", and refusing that for a passing mention is the false rejection this
+  feature spends real information on. Do not flatten it into a single scope;
+  that variant was measured and it costs plainly human doses.
+- **`human_terms` used to rescue a dose from a *whole-passage* human check, and
+  that was a real, separately-found bug: it let one incidental "you"/"we"
+  anywhere in a long chunk — near-universal in conversational transcripts —
+  silently suppress the wider animal-word check regardless of where in the
+  passage either word actually sat.** A rat-study dose flipped from correctly
+  refused to wrongly accepted just by adding one unrelated sentence containing
+  "You" elsewhere in the same passage; the same mechanism was then found live
+  in 9 already-published dosing entries (all 9 happened to still be correct, by
+  luck of this corpus's phrasing habits — the mechanism was real regardless).
+  `human_terms` now only rescues when a human term is *near* the span, using
+  the same `PROXIMITY_WINDOW` the animal check uses — it can no longer refuse
+  anything, only rescue, and rescuing on proximity rather than presence-anywhere
+  is what closes the loophole. Second-person address ("you", "your",
+  "everybody") is deliberately in the human list: a transcript talking to a
+  listener is talking to a person, and a paper about rats is addressed to
+  nobody — but only when it is actually said near the dose in question, not
+  merely somewhere in the same chunk.
 - A schedule is read from the entry's `frequency` field, then from a unit that
   carries one (`mg/week`), then from the quoted span. All three are grounded
   against the evidence wording afterwards, so none of them asserts a schedule the
@@ -436,6 +500,26 @@
 - The extractor's prompt names markers by example, and that list steers what is
   proposed at least as much as the vocabulary does -- it offered no thyroid
   marker either. A vocabulary entry and its illustration have to move together.
+- **`marker` and PK `unit` are now closed at the grammar, not just the
+  vocabulary.** Both were free strings validated after the fact against
+  `policy.markers`/`PK_UNITS`, so a model spelling one wrong produced a silent
+  vocabulary-gap rejection with nothing to fix but the vocabulary. They are now
+  `enum`-constrained JSON-schema fields (`pharmacology_schema()`,
+  `lab_interference_schema()`, built per call from `self.policy.markers`), the
+  same pattern `risk_domain_schema()` already used — Ollama's structured output
+  cannot violate the enum, so this class of rejection cannot occur for these
+  two fields regardless of prompt wording. Measured live: trenbolone's
+  vocabulary-class rejections went 15 → 0, growth hormone's 1 → 0. This does
+  not replace `resolve_terms()` or the spelling tables for fields that are
+  still free text (`routes`, `forms`, `drug_classes`, ester ids) — those still
+  need a spelling caught, not a grammar closed.
+- **A citation must not be empty, and that too is a grammar constraint, not a
+  validator.** `evidence_ids` and `supporting_spans` now carry
+  `"minItems": 1` in the shared provenance schema (`_CITED_EVIDENCE`) —
+  deliberately not applied to genuinely optional fields like `aliases` or
+  `nuance` (kept on the unconstrained `_STRINGS` schema), since over-applying
+  `minItems` there would refuse an item for omitting something it was never
+  required to have.
 - No bare `t3` or `t4` marker, on purpose. On this compound the bare name is the
   drug and "25 micrograms T3" is a dose, while nobody ever took a dose of *free*
   T3 -- so the qualified names carry the measurement without the collision. The
@@ -452,6 +536,37 @@
   from the evidence as "**Drug Class:** Growth Hormone/IGF-1 Precursor" -- was
   refused as an unknown term. A closed-ish vocabulary drifts most where a family
   is represented only by its derivatives.
+- **A rejection can be repaired without a model swap.** After an objective's
+  first pass, if it left rejections, one additional "repair" call re-asks the
+  same objective with the specific rejected items and their deterministic
+  rejection reasons shown back (`REPAIR_ADDENDUM`/`_format_rejected`,
+  `dmm/generation/metadata_extractor.py`), asking the model to cite different
+  real evidence or drop the claim. The repair response is read through the
+  exact same validator as the first pass (`_read_with_repair`) — a repair
+  response is never trusted more than a first-pass one. Config-gated
+  (`metadata.repair.enabled`, `metadata.repair.max_items`) and counted in
+  `StructuredMetadata.repaired`. This recovers the attribution class only
+  (right fact, wrong evidence id or span); it cannot recover a vocabulary gap
+  or a genuinely ungrounded claim, because the same gates run again.
+- **A repair call reads every per-objective field a second time, and a reader
+  that replaces instead of accumulates loses the first pass's accepted items.**
+  Most of the `_read_*` readers in `metadata_extractor.py` built their local
+  accumulator as `accepted = []` — correct on a first pass, but a repair call
+  invokes the same reader again, and starting empty a second time discarded
+  every item the first pass had already gotten right (or, for
+  `_read_risk_domain`, appended a *duplicate* `RiskDomain`/`domain_coverage`
+  record for a domain already present, instead of merging into it). Esters was
+  the only field that already accumulated correctly. Caught by manual diff
+  review during a live probe, not by the test suite — the initial repair tests
+  each only exercised one item per field, so replace-vs-accumulate produced no
+  observable difference in those specific scenarios. Every reader that seeds a
+  local accumulator from a field now seeds it from the field's *current* value
+  first (`merge_entries` dedupes safely across both calls), and
+  `test_a_first_pass_accepted_dose_survives_a_repair_call_on_a_different_dose`
+  is the regression test that would have caught it: a good dose from the first
+  pass must still be present after a repair call triggered by a *different*
+  rejection in the same objective. Any new per-objective reader must seed from
+  the field's current value, not from empty, or it silently reintroduces this.
 - Two harnesses replay a finished run without paying for it again, and both
   belong in front of any change to a check. `work/reground_doses.py` re-runs the
   grounding pass over a run's stored `metadata_raw.json` and

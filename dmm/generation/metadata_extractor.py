@@ -52,6 +52,7 @@ from dmm.generation.metadata import (
     MetadataPolicy,
     Objective,
     PK_PARAMETERS,
+    PK_UNITS,
     RISK_DOMAINS,
     RiskDomain,
     RiskDomainPolicy,
@@ -81,7 +82,20 @@ from dmm.retrieval.hybrid_retriever import Evidence, RetrievalRun
 DEBUG_SECTION = "metadata"
 
 _STRINGS = {"type": "array", "items": {"type": "string"}}
-_PROVENANCE = {"evidence_ids": _STRINGS, "supporting_spans": _STRINGS}
+# `evidence_ids` empty is a claim with no citation at all, and an empty array
+# satisfies `"required": [..., "evidence_ids", ...]` just as well as a full
+# one -- `required` only asks the key to exist. Measured: five risk-domain
+# concerns on one trenbolone run cited nothing and were refused as "no valid
+# evidence cited", the model reciting what it already knew rather than
+# reading the passages. `minItems` stops that at the grammar, the same way
+# the dose amount's `unit` became schema-required rather than merely
+# requested in the prompt (see `_DOSE_AMOUNT`, measured there too).
+_CITED_EVIDENCE = {"type": "array", "items": {"type": "string"}, "minItems": 1}
+# `supporting_spans` empty is refused the same way, one check later in
+# `base()` -- the schema constraint just moves that refusal earlier rather
+# than paying for a wasted grounding pass on an item the model submitted with
+# nothing to quote.
+_PROVENANCE = {"evidence_ids": _CITED_EVIDENCE, "supporting_spans": _CITED_EVIDENCE}
 _AMOUNT = {
     "type": "object",
     "properties": {
@@ -187,60 +201,82 @@ DOSING_SCHEMA: dict[str, Any] = {
     "required": ["reported_dosing"],
 }
 
-PHARMACOLOGY_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "pharmacokinetics": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "parameter": {"type": "string", "enum": list(PK_PARAMETERS)},
-                    "value": {"type": "number"},
-                    "min": {"type": "number"},
-                    "max": {"type": "number"},
-                    "unit": {"type": "string"},
-                    "ester": {"type": "string"},
-                    **_PROVENANCE,
-                },
-                "required": ["parameter", "unit", "evidence_ids", "supporting_spans"],
-            },
-        },
-        "monitoring": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "marker": {"type": "string"},
-                    "relevance": {"type": "string"},
-                    **_PROVENANCE,
-                },
-                "required": ["marker", "evidence_ids", "supporting_spans"],
-            },
-        },
-    },
-    "required": ["pharmacokinetics", "monitoring"],
-}
+def pharmacology_schema(markers: Sequence[str]) -> dict[str, Any]:
+    """The pharmacokinetics/monitoring grammar, with `marker` closed over the
+    configured vocabulary.
 
-LAB_INTERFERENCE_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "lab_interferences": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "marker": {"type": "string"},
-                    "direction": {"type": "string", "enum": list(LAB_DIRECTIONS)},
-                    "assay": {"type": "string"},
-                    **_PROVENANCE,
+    Built per call, the same way `risk_domain_schema` closes `concern` over its
+    domain's list: every other closed field here (`parameter`, dose `unit` and
+    `context` elsewhere) is already an enum, and a free-string `marker` was the
+    one gap. The prompt says "hematocrit, hemoglobin ... and similar" and the
+    model answers with exactly that -- "liver enzymes", "glycosylated
+    hemoglobin", "red blood cell numbers" -- correct facts that
+    `metadata_grounding` then refuses as "not a known marker" because a free
+    string was never going to land on the vocabulary's spelling. Grammar-level
+    enums do not have that failure mode: the marker passes for `parameter`,
+    `context` and every risk-domain `concern` are effectively zero. Measured:
+    60 of the 121 traced rejections in `debug/*/metadata/metadata_rejected.json`
+    were this class.
+    """
+    return {
+        "type": "object",
+        "properties": {
+            "pharmacokinetics": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "parameter": {"type": "string", "enum": list(PK_PARAMETERS)},
+                        "value": {"type": "number"},
+                        "min": {"type": "number"},
+                        "max": {"type": "number"},
+                        "unit": {"type": "string", "enum": list(PK_UNITS)},
+                        "ester": {"type": "string"},
+                        **_PROVENANCE,
+                    },
+                    "required": ["parameter", "unit", "evidence_ids", "supporting_spans"],
                 },
-                "required": ["marker", "evidence_ids", "supporting_spans"],
             },
-        }
-    },
-    "required": ["lab_interferences"],
-}
+            "monitoring": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "marker": {"type": "string", "enum": list(markers)},
+                        "relevance": {"type": "string"},
+                        **_PROVENANCE,
+                    },
+                    "required": ["marker", "evidence_ids", "supporting_spans"],
+                },
+            },
+        },
+        "required": ["pharmacokinetics", "monitoring"],
+    }
+
+
+def lab_interference_schema(markers: Sequence[str]) -> dict[str, Any]:
+    """The lab-interference grammar, `marker` closed the same way as
+    :func:`pharmacology_schema` and for the same measured reason.
+    """
+    return {
+        "type": "object",
+        "properties": {
+            "lab_interferences": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "marker": {"type": "string", "enum": list(markers)},
+                        "direction": {"type": "string", "enum": list(LAB_DIRECTIONS)},
+                        "assay": {"type": "string"},
+                        **_PROVENANCE,
+                    },
+                    "required": ["marker", "evidence_ids", "supporting_spans"],
+                },
+            }
+        },
+        "required": ["lab_interferences"],
+    }
 
 
 def risk_domain_schema(concerns: Sequence[str]) -> dict[str, Any]:
@@ -469,9 +505,12 @@ mL/min). Add `ester` when the passage attributes the figure to a specific ester.
 
 `monitoring`: markers these passages give a specific reason to watch for THIS compound. Not a \
 general bloodwork panel — a marker belongs here only because a passage connects it to this \
-substance. Use the marker's ordinary name: hematocrit, hemoglobin, blood_pressure, hdl, ldl, \
-triglycerides, ast, alt, creatinine, cystatin_c, uacr, estradiol, testosterone, prolactin, igf_1, \
-fasting_glucose, hba1c, tsh, free_t3, free_t4, and similar. `relevance` is optional and may \nbe high, moderate, or low.
+substance. `marker` is one id from a fixed list you are given below the field — hematocrit, \
+hemoglobin, blood_pressure, hdl, ldl, triglycerides, ast, alt, creatinine, cystatin_c, uacr, \
+estradiol, testosterone, prolactin, igf_1, fasting_glucose, hba1c, tsh, free_t3, free_t4, and \
+others. A passage that says "liver enzymes" or "glycosylated hemoglobin" is naming a marker on \
+the list under a different word — pick the listed id it means (ast/alt, hba1c), never a new \
+spelling of your own. `relevance` is optional and may be high, moderate, or low.
 
 Return JSON with keys: pharmacokinetics, monitoring."""
 
@@ -495,8 +534,9 @@ Extract an entry ONLY when a passage says something about the measurement itself
 interferes with an assay, cross-reacts, reads falsely high or falsely low, gives a false positive \
 or a false negative, or cannot be interpreted while the compound is being used.
 
-`marker` is the laboratory value affected — hematocrit, psa, estradiol, testosterone, tsh, \
-creatinine, and so on. Use the marker's ordinary name.
+`marker` is the laboratory value affected, one id from the same fixed list `pharmacology` uses — \
+hematocrit, psa, estradiol, testosterone, tsh, creatinine, and others. Pick the listed id the \
+passage means; never write a spelling of your own.
 
 `direction` is which way the reading moves, and ONLY if the passage says: `falsely_high`, \
 `falsely_low`, `unreliable` when it says the result cannot be trusted without saying which way, or \
@@ -535,6 +575,40 @@ passages do not support is the one answer that cannot be corrected later.
 
 Return JSON with key: concerns."""
 
+# Appended after the objective's own prompt for one repair call, the only
+# extra context a repair pass gets beyond what the first pass already had.
+# The claim-repair pass over written prose (`claim_check.py`) rewrites prose
+# around a specific missing detail; this instead re-asks the whole objective,
+# because every field here is a small structured list, not a paragraph, and
+# re-answering the field costs one call rather than a rewrite would.
+#
+# Every rejection shown here already carries a reason the grounding layer
+# computed deterministically -- "the marker is not in the cited evidence",
+# "the quoted span states no amount in mg" -- so the model is not guessing at
+# what went wrong; it is told directly, and the two ways to respond to it are
+# named directly: cite different evidence, or leave it out.
+REPAIR_ADDENDUM = """A pass over this exact evidence already ran and proposed some items that were \
+refused. Each was refused for a stated, specific reason -- read it before answering again.
+
+REFUSED LAST TIME:
+{rejected}
+
+Give your full answer again, in the format already described above. Do not repeat a refused \
+item's exact citation. If you still believe the claim is true, support it properly this time: cite \
+a different evidence id, or quote a different exact span that actually says it. If nothing in the \
+evidence supports it, leave it out rather than repeating it -- an empty answer for that one item is \
+correct when the evidence does not say it."""
+
+
+def _format_rejected(rejected: Sequence[Mapping[str, Any]], *, limit: int) -> str:
+    lines = []
+    for item in rejected[:limit]:
+        value = item.get("value")
+        ids = ", ".join(item.get("evidence_ids") or []) or "none"
+        lines.append(f"- {value!r} (cited {ids}): refused because {item.get('reason')}")
+    return "\n".join(lines)
+
+
 PROMPTS: dict[str, str] = {
     "identity": IDENTITY_PROMPT,
     "dosing": DOSING_PROMPT,
@@ -544,8 +618,19 @@ PROMPTS: dict[str, str] = {
 SCHEMAS: dict[str, dict[str, Any]] = {
     "identity": IDENTITY_SCHEMA,
     "dosing": DOSING_SCHEMA,
-    "pharmacology": PHARMACOLOGY_SCHEMA,
-    "lab_interference": LAB_INTERFERENCE_SCHEMA,
+}
+
+# `pharmacology` and `lab_interference` are not here: their `marker` enum is
+# closed over the configured vocabulary at call time (see `_schema_for`), not
+# fixed at import time like the schemas above.
+_MARKER_OBJECTIVES = frozenset({"pharmacology", "lab_interference"})
+
+# Property names only, so `SCHEMA_KEYS` below can see `pharmacology` and
+# `lab_interference`'s top-level keys without needing a real marker list.
+_SCHEMA_TEMPLATES: dict[str, dict[str, Any]] = {
+    **SCHEMAS,
+    "pharmacology": pharmacology_schema(()),
+    "lab_interference": lab_interference_schema(()),
 }
 
 # Objective ids for the per-domain risk passes. Prefixed rather than bare so a
@@ -585,7 +670,7 @@ def domain_of(objective_id: str) -> str:
 # Every top-level key any pass may answer with. Used to tell "the envelope is
 # missing" from "the envelope is here and that field is empty".
 SCHEMA_KEYS: frozenset[str] = frozenset(
-    key for schema in SCHEMAS.values() for key in schema["properties"]
+    key for schema in _SCHEMA_TEMPLATES.values() for key in schema["properties"]
 )
 
 
@@ -849,32 +934,44 @@ class MetadataExtractor:
         )
         return evidence, passes
 
+    def _schema_for(self, objective_id: str) -> dict[str, Any]:
+        """The grammar for one objective, with `marker` closed over the live
+        policy for the two objectives that carry it.
+        """
+        if objective_id in _MARKER_OBJECTIVES:
+            markers = list(self.policy.markers)
+            if objective_id == "pharmacology":
+                return pharmacology_schema(markers)
+            return lab_interference_schema(markers)
+        return SCHEMAS[objective_id]
+
     # -- extraction --------------------------------------------------------
-    def _call(self, objective_id: str, drug: str, evidence: Sequence[Evidence]) -> dict[str, Any]:
-        prompt = PROMPTS[objective_id].format(
+    def _common(self, drug: str, evidence: Sequence[Evidence]) -> str:
+        return COMMON_RULES.format(
             drug=drug,
-            common=COMMON_RULES.format(
-                drug=drug,
-                evidence=format_evidence(
-                    evidence,
-                    excerpt_chars=int(self.config.get("generation.evidence_excerpt_chars", 900)),
-                    context_chars=int(self.config.get("metadata.hydration.context_chars", 250)),
-                    context_budget=int(
-                        self.config.get("metadata.hydration.context_budget", 12000)
-                    ),
-                ),
+            evidence=format_evidence(
+                evidence,
+                excerpt_chars=int(self.config.get("generation.evidence_excerpt_chars", 900)),
+                context_chars=int(self.config.get("metadata.hydration.context_chars", 250)),
+                context_budget=int(self.config.get("metadata.hydration.context_budget", 12000)),
             ),
         )
+
+    def _structured(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
         return self.llm.structured(
             self.model,
             prompt,
-            SCHEMAS[objective_id],
+            schema,
             system=METADATA_SYSTEM,
             temperature=float(self.config.get("generation.metadata_temperature", 0.1)),
             num_predict=int(self.config.get("generation.metadata_num_predict", 3000)),
             seed=self.seed,
             default={},
         )
+
+    def _call(self, objective_id: str, drug: str, evidence: Sequence[Evidence]) -> dict[str, Any]:
+        prompt = PROMPTS[objective_id].format(drug=drug, common=self._common(drug, evidence))
+        return self._structured(prompt, self._schema_for(objective_id))
 
     def _call_domain(
         self, spec: RiskDomainPolicy, drug: str, evidence: Sequence[Evidence]
@@ -885,28 +982,93 @@ class MetadataExtractor:
             drug=drug,
             domain_label=spec.domain.replace("_", " "),
             concerns="\n".join(f"- {concern}" for concern in concerns),
-            common=COMMON_RULES.format(
-                drug=drug,
-                evidence=format_evidence(
-                    evidence,
-                    excerpt_chars=int(self.config.get("generation.evidence_excerpt_chars", 900)),
-                    context_chars=int(self.config.get("metadata.hydration.context_chars", 250)),
-                    context_budget=int(
-                        self.config.get("metadata.hydration.context_budget", 12000)
-                    ),
-                ),
-            ),
+            common=self._common(drug, evidence),
         )
-        return self.llm.structured(
-            self.model,
-            prompt,
-            risk_domain_schema(concerns),
-            system=METADATA_SYSTEM,
-            temperature=float(self.config.get("generation.metadata_temperature", 0.1)),
-            num_predict=int(self.config.get("generation.metadata_num_predict", 3000)),
-            seed=self.seed,
-            default={},
+        return self._structured(prompt, risk_domain_schema(concerns))
+
+    # -- repair --------------------------------------------------------
+    @property
+    def repair_enabled(self) -> bool:
+        return bool(self.config.get("metadata.repair.enabled", True))
+
+    @property
+    def repair_max_items(self) -> int:
+        return max(0, int(self.config.get("metadata.repair.max_items", 8)))
+
+    def _repair(
+        self,
+        objective_id: str,
+        drug: str,
+        evidence: Sequence[Evidence],
+        rejected: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """One re-ask over the same objective, told what was refused and why.
+
+        Returns ``{}`` when there is nothing to repair with -- disabled, no
+        rejections from this pass, or none carrying a `value` worth showing
+        back to the model -- so a caller can treat an empty result the same
+        way an unrepaired pass with nothing wrong would be treated.
+        """
+        if not self.repair_enabled or not rejected:
+            return {}
+        addendum = REPAIR_ADDENDUM.format(
+            rejected=_format_rejected(rejected, limit=self.repair_max_items)
         )
+        prompt = (
+            f"{PROMPTS[objective_id].format(drug=drug, common=self._common(drug, evidence))}"
+            f"\n\n{addendum}"
+        )
+        return self._structured(prompt, self._schema_for(objective_id))
+
+    def _repair_domain(
+        self,
+        spec: RiskDomainPolicy,
+        drug: str,
+        evidence: Sequence[Evidence],
+        rejected: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        if not self.repair_enabled or not rejected:
+            return {}
+        concerns = list(spec.concerns)
+        addendum = REPAIR_ADDENDUM.format(
+            rejected=_format_rejected(rejected, limit=self.repair_max_items)
+        )
+        base_prompt = RISK_DOMAIN_PROMPT.format(
+            drug=drug,
+            domain_label=spec.domain.replace("_", " "),
+            concerns="\n".join(f"- {concern}" for concern in concerns),
+            common=self._common(drug, evidence),
+        )
+        return self._structured(f"{base_prompt}\n\n{addendum}", risk_domain_schema(concerns))
+
+    def _read_with_repair(
+        self,
+        metadata: StructuredMetadata,
+        reader: Callable[[Mapping[str, Any]], None],
+        result: Mapping[str, Any],
+        repair_call: Callable[[Sequence[Mapping[str, Any]]], dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Read a pass's result, and if it left new rejections behind, spend
+        one repair call on them and read that too.
+
+        Reading the repair result the same way the first pass would have is
+        what makes this safe to call unconditionally: a repair call that
+        finds nothing new just adds nothing, through the same grounding every
+        other item in this stage goes through. Nothing here trusts the repair
+        pass more than the first one.
+        """
+        before_rejected = len(metadata.rejected)
+        reader(result)
+        new_rejections = metadata.rejected[before_rejected:]
+        if not new_rejections:
+            return None
+        repair_result = repair_call(new_rejections)
+        if not repair_result:
+            return None
+        before_items = metadata.item_count
+        reader(repair_result)
+        metadata.repaired += metadata.item_count - before_items
+        return repair_result
 
     def extract(self, *, drug: str, aliases: Sequence[str] = ()) -> StructuredMetadata:
         """Run the whole stage for one compound.
@@ -934,6 +1096,28 @@ class MetadataExtractor:
         source_count = _source_counter(evidence)
         raw_outputs: dict[str, Any] = {}
 
+        # One reader per non-domain objective, closing over everything that
+        # does not change between the first pass and a repair pass -- so the
+        # repair pass is read exactly the way the first pass would have been.
+        readers: dict[str, Callable[[Mapping[str, Any]], None]] = {
+            "identity": lambda result: self._read_identity(
+                result,
+                by_label,
+                metadata,
+                parent_terms=parent_terms,
+                compound_terms=alias_list,
+                foreign_names=foreign,
+                source_count=source_count,
+            ),
+            "dosing": lambda result: self._read_dosing(
+                result, by_label, metadata, compound_terms=alias_list, foreign_names=foreign
+            ),
+            "pharmacology": lambda result: self._read_pharmacology(result, by_label, metadata),
+            "lab_interference": lambda result: self._read_lab_interferences(
+                result, by_label, metadata
+            ),
+        }
+
         for objective, queries, run in passes:
             domain = domain_of(objective.id)
             if domain:
@@ -941,46 +1125,42 @@ class MetadataExtractor:
                 # whatever it found. "Searched and empty" and "never explored"
                 # are different statements and the field's whole invariant is
                 # the difference between them.
+                spec = self.policy.risk_domains[domain]
                 window = evidence_for(run, evidence, pass_limit)
-                result = self._call_domain(self.policy.risk_domains[domain], drug, window)
+                result = self._call_domain(spec, drug, window)
                 raw_outputs[objective.id] = result
-                self._read_risk_domain(
-                    domain,
-                    result,
-                    by_label,
+                repair_result = self._read_with_repair(
                     metadata,
-                    retrieved=len(run.evidence),
-                    compound_terms=alias_list,
-                    foreign_names=foreign,
+                    lambda result: self._read_risk_domain(
+                        domain,
+                        result,
+                        by_label,
+                        metadata,
+                        retrieved=len(run.evidence),
+                        compound_terms=alias_list,
+                        foreign_names=foreign,
+                    ),
+                    result,
+                    lambda rejected: self._repair_domain(spec, drug, window, rejected),
                 )
+                if repair_result:
+                    raw_outputs[f"{objective.id}:repair"] = repair_result
                 continue
             if objective.id not in PROMPTS:
                 continue
             window = evidence_for(run, evidence, pass_limit)
             result = self._call(objective.id, drug, window)
             raw_outputs[objective.id] = result
-            if objective.id == "identity":
-                self._read_identity(
-                    result,
-                    by_label,
+            reader = readers.get(objective.id)
+            if reader is not None:
+                repair_result = self._read_with_repair(
                     metadata,
-                    parent_terms=parent_terms,
-                    compound_terms=alias_list,
-                    foreign_names=foreign,
-                    source_count=source_count,
-                )
-            elif objective.id == "dosing":
-                self._read_dosing(
+                    reader,
                     result,
-                    by_label,
-                    metadata,
-                    compound_terms=alias_list,
-                    foreign_names=foreign,
+                    lambda rejected: self._repair(objective.id, drug, window, rejected),
                 )
-            elif objective.id == "pharmacology":
-                self._read_pharmacology(result, by_label, metadata)
-            elif objective.id == "lab_interference":
-                self._read_lab_interferences(result, by_label, metadata)
+                if repair_result:
+                    raw_outputs[f"{objective.id}:repair"] = repair_result
 
         metadata.objectives = [
             {
@@ -1032,7 +1212,11 @@ class MetadataExtractor:
             ("forms", self.policy.forms, "form", False),
             ("drug_classes", self.policy.drug_classes, "drug_class", True),
         ):
-            accepted: list[Term] = []
+            # Seeded from the current value -- see the comment in
+            # `_read_dosing`. `routes` in particular is also appended to
+            # below, from dosing entries, so an empty start here would lose
+            # those too on a repair call.
+            accepted: list[Term] = list(getattr(metadata, field))
             for raw in entries(result, field):
                 terms, rejection = validate_term(
                     raw,
@@ -1081,7 +1265,13 @@ class MetadataExtractor:
         known = {ester.id: ester.name for ester in metadata.esters}
         chars = int(self.config.get("metadata.dosing.reported_text_chars", 240))
         overlap = float(self.config.get("generation.claims.min_term_overlap", 0.25))
-        accepted = []
+        # Seeded from what is already there, not started empty: a repair call
+        # answers for the same objective a second time, and this field is
+        # read twice in that case (see `_read_with_repair`). Starting empty
+        # would let a repair response that does not re-list an already-good
+        # dose silently erase it -- `merge_entries` dedupes on identity, so
+        # accumulating across both calls costs nothing when they agree.
+        accepted = list(metadata.reported_dosing)
         for raw in entries(result, "reported_dosing"):
             report, rejection = validate_dose(
                 raw,
@@ -1121,7 +1311,8 @@ class MetadataExtractor:
         metadata: StructuredMetadata,
     ) -> None:
         known = {ester.id: ester.name for ester in metadata.esters}
-        values = []
+        # Seeded from the current value -- see the comment in `_read_dosing`.
+        values = list(metadata.pharmacokinetics)
         for raw in entries(result, "pharmacokinetics"):
             value, rejection = validate_pk(
                 raw, by_label, policy=self.policy, known_esters=known
@@ -1132,7 +1323,7 @@ class MetadataExtractor:
                 values.append(value)
         metadata.pharmacokinetics = merge_entries(values)
 
-        markers = []
+        markers = list(metadata.monitoring)
         for raw in entries(result, "monitoring"):
             found, rejection = validate_marker(raw, by_label, policy=self.policy)
             if rejection is not None:
@@ -1162,7 +1353,14 @@ class MetadataExtractor:
         throw away most of what the corpus actually writes.
         """
         spec = self.policy.risk_domains[domain]
-        accepted: list[Term] = []
+        # A repair call reads this domain a second time. `risk_domains` holds
+        # one `RiskDomain` per domain and `domain_coverage` one record per
+        # domain -- appending unconditionally, as a single-pass design could,
+        # would leave two `RiskDomain(domain=domain, ...)` entries for the
+        # same domain and two coverage records violating its own documented
+        # "one record per domain" invariant. Found and merged into instead.
+        existing = next((rd for rd in metadata.risk_domains if rd.domain == domain), None)
+        accepted: list[Term] = list(existing.concerns) if existing is not None else []
         for raw in entries(result, "concerns"):
             terms, rejection = validate_term(
                 raw,
@@ -1178,18 +1376,26 @@ class MetadataExtractor:
                 metadata.rejected.append(rejection)
             accepted.extend(terms or [])
         concerns = merge_entries(accepted)
-        if concerns:
+        if existing is not None:
+            existing.concerns = concerns
+        elif concerns:
             metadata.risk_domains.append(RiskDomain(domain=domain, concerns=concerns))
-        metadata.domain_coverage.append(
-            {
-                "domain": domain,
-                "searched": True,
-                "queries": len(spec.queries),
-                "retrieved": retrieved,
-                "evidence_found": len(concerns),
-                "emitted": bool(concerns),
-            }
+        coverage = next(
+            (record for record in metadata.domain_coverage if record.get("domain") == domain),
+            None,
         )
+        updated_coverage = {
+            "domain": domain,
+            "searched": True,
+            "queries": len(spec.queries),
+            "retrieved": retrieved,
+            "evidence_found": len(concerns),
+            "emitted": bool(concerns),
+        }
+        if coverage is not None:
+            coverage.update(updated_coverage)
+        else:
+            metadata.domain_coverage.append(updated_coverage)
 
     def _read_lab_interferences(
         self,
@@ -1197,7 +1403,8 @@ class MetadataExtractor:
         by_label: Mapping[str, Evidence],
         metadata: StructuredMetadata,
     ) -> None:
-        entries_found = []
+        # Seeded from the current value -- see the comment in `_read_dosing`.
+        entries_found = list(metadata.lab_interferences)
         for raw in entries(result, "lab_interferences"):
             item, rejection = validate_lab_interference(raw, by_label, policy=self.policy)
             if rejection is not None:
