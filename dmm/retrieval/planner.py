@@ -192,6 +192,7 @@ class RetrievalPlanner:
             temperature=float(self.config.get("generation.planner_temperature", 0.3)),
             num_predict=int(self.config.get("generation.planner_num_predict", 1200)),
             default={"general_queries": [], "ped_context_queries": []},
+            role="planner",
         )
         general = _clean(result.get("general_queries"), drug, count)
         ped = _clean(result.get("ped_context_queries"), drug, count)

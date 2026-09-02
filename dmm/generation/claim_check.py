@@ -272,6 +272,7 @@ class ClaimRepairer:
                         self.config.get("generation.claim_repair.num_predict", 2600)
                     ),
                     seed=_seed(self.config),
+                    role="claim_repair",
                 )
             except ModelError as exc:
                 record["attempts"].append(

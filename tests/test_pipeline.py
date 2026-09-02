@@ -318,7 +318,11 @@ def test_the_organizer_is_told_what_earlier_sections_already_covered(config, emb
         prompt for prompt in llm.structured_prompts if "subsections" in prompt
     )
     assert "Hepatic Glucose Output" in organizer_prompt
-    assert "do not repeat these" in organizer_prompt.lower()
+    assert "do not reuse any of these titles" in organizer_prompt.lower()
+    # Being told is not enough on its own -- 17 of the 27 reports on disk reuse
+    # a subsection title despite this block -- but a near-duplicate is the form
+    # the repetition actually takes, so the instruction has to name it.
+    assert "near-duplicate" in organizer_prompt.lower()
 
 
 def test_report_generation_does_not_re_embed_the_corpus(config, embedder, workspace):
@@ -359,6 +363,59 @@ def test_full_report_is_assembled_section_by_section(config, embedder, workspace
     assert len(dossier["sections"]) == 2
     assert dossier["sections"][0]["evidence"][0]["source_id"]
     assert dossier["sections"][0]["planner"]["executed_queries"]
+
+
+def test_report_stats_count_this_report_and_not_the_process(config, embedder, workspace):
+    """Two reports through one client, which is what a bulk run is.
+
+    `stats["llm_calls"]` was the client's running total, so the dossiers on disk
+    read 45, 66, 296 and 1152 calls for the same nine sections and none of them
+    could be compared with any other. The second report here must cost what the
+    first one did.
+    """
+    seed(workspace)
+    ingest(config, embedder)
+    llm = build_llm(coverage_queries=[])
+
+    with open_retriever(config, embedder) as retriever:
+        builder = make_builder(config, embedder, retriever, llm)
+        first = builder.build("metformin", ["dimethylbiguanide"]).stats
+        second = builder.build("metformin", ["dimethylbiguanide"]).stats
+
+    assert first["llm_calls"] > 0
+    assert second["llm_calls"] == first["llm_calls"]
+    assert second["embedding_api_calls"] == first["embedding_api_calls"]
+    # `llm_calls` counts calls and `llm_attempts` counts transport attempts. A
+    # masteron dossier read 74 against 72 by role, and nothing said which
+    # number answered which question.
+    for stats in (first, second):
+        assert stats["llm_attempts"] == stats["llm_calls"] + stats["llm_retries"]
+
+
+def test_report_stats_report_transcription_and_repeated_titles(config, embedder, workspace):
+    """Quality telemetry a healthy run still has to fill in.
+
+    Both numbers were absent, and both failures are invisible without them: a
+    section that transcribes its evidence keeps a normal word count, and a
+    subsection title written twice reads fine in isolation.
+    """
+    seed(workspace)
+    ingest(config, embedder)
+    llm = build_llm(coverage_queries=[])
+
+    with open_retriever(config, embedder) as retriever:
+        builder = make_builder(config, embedder, retriever, llm)
+        report = builder.build("metformin", ["dimethylbiguanide"])
+
+    for key in ("transcribed_sections", "repeated_subsection_titles", "max_verbatim_ratio"):
+        assert key in report.stats, f"{key} must be recorded even when it is zero"
+    assert isinstance(report.stats["max_verbatim_ratio"], float)
+    assert report.stats["transcribed_sections"] == 0
+    # The scripted writer returns one heading for every section, so both
+    # sections of this fixture are titled the same. That is exactly the shape
+    # of the failure -- 17 of the 27 reports on disk reuse a title, one of them
+    # six times -- and the counter has to see it.
+    assert report.stats["repeated_subsection_titles"] == 1
 
 
 def test_debug_artifacts_record_every_stage(config, embedder, workspace):

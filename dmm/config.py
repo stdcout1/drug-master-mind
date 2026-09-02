@@ -64,6 +64,10 @@ DEFAULTS: dict[str, Any] = {
             "url": "http://localhost:6333",
             "chunk_collection": "transcript_chunks",
             "fact_collection": "atomic_facts",
+            # Questions live apart from the facts they were written about, so
+            # the direct fact-dense channel ranks exactly as it did before they
+            # existed -- which is what makes their contribution measurable.
+            "hype_collection": "fact_questions",
         },
     },
     "facts": {
@@ -77,6 +81,25 @@ DEFAULTS: dict[str, Any] = {
         "num_predict": 2048,
         "prompt_version": 1,
     },
+    "hype": {
+        # Hypothetical questions written about each fact, indexed as a second
+        # retrieval representation of it. Generation is one model call per fact,
+        # so it is opt-in for the same reason `facts.enabled` is: a corpus-scale
+        # model run must never start as a side effect of another command.
+        #
+        # `scope` decides the eligible population. `domain_relevant` is every
+        # fact the evidence graph has linked to at least one risk domain -- 8,475
+        # of 39,652 on the current corpus -- which is the stage this exists to
+        # make cheaper. `all` is a much larger job for a broader benefit.
+        "enabled": False,
+        "model": "qwen3.5:4b",
+        "questions_per_fact": 4,
+        "num_predict": 512,
+        "scope": "domain_relevant",
+        # Bump when the question prompt changes, so cached questions are
+        # regenerated. Nothing else invalidates the cache.
+        "prompt_version": 1,
+    },
     "retrieval": {
         "planner_query_count": 18,
         "dense_top_k": 12,
@@ -84,6 +107,13 @@ DEFAULTS: dict[str, Any] = {
         "fact_dense_top_k": 10,
         "fact_lexical_top_k": 10,
         "entity_top_k": 8,
+        # Hypothetical questions written about facts. Zero, or a collection that
+        # was never generated, turns the channel off.
+        "hype_top_k": 10,
+        # Facts the evidence graph offers for one risk domain. Beside the other
+        # channel limits rather than under `metadata`, because tuning retrieval
+        # should mean reading one block.
+        "graph_top_k": 40,
         "fusion_k": 60,
         "final_rerank_k": 45,
         "max_coverage_iterations": 2,
@@ -110,6 +140,14 @@ DEFAULTS: dict[str, Any] = {
             "fact_dense": 0.9,
             "fact_lexical": 0.9,
             "entity": 0.5,
+            # A question about a fact is a paraphrase of it, so a match here is
+            # slightly weaker than the fact's own embedding matching -- but only
+            # slightly, since the point is reaching a fact whose wording the
+            # query would never have matched.
+            "hype": 0.85,
+            # The weakest claim of any channel: this fact mentions a concept the
+            # domain covers. Offered so a passage is considered, not preferred.
+            "graph": 0.5,
         },
         "rerank": {"mode": "rrf", "model": "qwen3.5:4b", "batch_size": 10},
     },
@@ -152,6 +190,35 @@ DEFAULTS: dict[str, Any] = {
         # and it has done exactly that. Narrow this to measure the alternative.
         "backfill_dispositions": ["reserve", "belongs_elsewhere", "irrelevant"],
         "evidence_excerpt_chars": 900,
+        # The writer sometimes stops reporting and starts transcribing. It is
+        # rare and it is severe: across the 56 sections with debug artifacts on
+        # disk the median twelve-word overlap with the evidence block is 0.01
+        # and healthy sections stay under 0.05, but a masteron `interactions`
+        # section reached 0.81 -- transcript filler, mis-transcribed names and
+        # four paragraphs ending mid-word on a clip marker, at a wholly normal
+        # word count. Nothing looked at it before this.
+        #
+        # | section                      | ratio | what it reads like |
+        # |------------------------------|-------|--------------------|
+        # | masteron/interactions        |  0.81 | raw transcript     |
+        # | equipoise/interactions       |  0.65 | raw transcript     |
+        # | clenbuterol/adverse-effects  |  0.33 | mixed              |
+        # | growth-hormone/overview      |  0.30 | mixed              |
+        # | trenbolone/mechanism         |  0.27 | wiki prose         |
+        # | 48 others                    | <0.20 | written            |
+        #
+        # 0.30 sits above every healthy section and below the two failures, so
+        # an ordinary section never buys a second call. Copied clip markers are
+        # judged separately because they are certain rather than probable.
+        "transcription": {
+            "repair": True,
+            "repair_clipped": True,
+            "max_verbatim_ratio": 0.30,
+            # Above the writer's 0.0. A retry at zero on a prompt this similar
+            # returns the same paragraphs, and the same paragraphs were the
+            # problem.
+            "temperature": 0.4,
+        },
         # Post-selection hydration. A chunk is indexed small because small
         # chunks rank well; the source text stored either side of it
         # (`chunking.context_chars`) is what makes it readable once it has been
@@ -234,6 +301,54 @@ DEFAULTS: dict[str, Any] = {
             # compound. Off means the field renders empty, which reads as "this
             # document records none" like every other empty array here.
             "enabled": True,
+            # A domain pass reads a narrower window and less surrounding context
+            # than the four recall-critical objectives, and both numbers were
+            # chosen by measurement rather than by taste. On trenbolone, against
+            # the passages the previous run's domains were actually grounded on
+            # (`work/risk_domain_window.py`, no model calls):
+            #
+            #   window  hydration  prompt chars  cited passages retained
+            #   45      12000      699,662       37 of 37   (the baseline)
+            #   45       6000      591,029       37 of 37
+            #   36       6000      485,837       36 of 37
+            #   30       6000      421,630       32 of 37
+            #   24       6000      355,003       29 of 37
+            #
+            # 24 was the first guess and it is the wrong one: another 18% off the
+            # prompt costs a fifth of the evidence the domains were grounded on.
+            # 36 is where the curve turns -- 31% smaller for one passage.
+            #
+            # The window is narrowed, never the retrieval: `retrieval_limit`
+            # still returns 60 candidates per domain, so nothing is un-findable
+            # that was findable before.
+            "pass_evidence_limit": 36,
+            # Halving this drops no items at all -- membership does not depend on
+            # hydration -- and is 16% of the prompt at a 36-item window. What it
+            # does drop is rendered context around the tail items, which the
+            # retention measure above cannot see; a domain concern is normally
+            # stated in the passage rather than beside it, which is the argument
+            # for spending less here than a dosing pass does.
+            "hydration": {"context_chars": 250, "context_budget": 6000},
+            "graph": {
+                # Off, and measured off rather than assumed off. The EvidenceGraph
+                # offers facts already linked to this compound and this domain as
+                # extra candidates, and on the current corpus it changes nothing:
+                # trenbolone retained 36 of 37 cited passages without it and 35
+                # with it, and clenbuterol and liothyronine were identical either
+                # way. It rescued no passage that the other channels missed.
+                #
+                # The likely reason is corpus coverage rather than the idea: only
+                # 8,475 of 39,652 indexed facts carry any risk-domain wording, and
+                # the fact corpus itself covers the wiki and catalog fully but
+                # only 39 of 330 transcripts (TODO item 6). The graph cannot link
+                # what was never extracted.
+                #
+                # Turn it on and re-measure with `work/risk_domain_window.py`
+                # after a larger fact extraction. The cost of it being wrong is
+                # real: the channel claims a slot in the span allocation like any
+                # other query, so an unhelpful candidate displaces a useful one.
+                "enabled": False,
+            },
         },
     },
     "report": {
@@ -325,6 +440,21 @@ class Config:
     @property
     def bm25_dir(self) -> Path:
         return self.storage_root / "bm25"
+
+    @property
+    def evidence_graph_path(self) -> Path:
+        """Fact/entity/domain edges, derived from the indexed facts.
+
+        Derived like the lexical index: rebuilt from the corpus rather than
+        being a record of its own, so losing it costs a rebuild and never a
+        model call.
+        """
+        return self.storage_root / "evidence-graph.sqlite3"
+
+    @property
+    def hype_dir(self) -> Path:
+        """Cached hypothetical questions, keyed the way facts are."""
+        return self.storage_root / "hype"
 
     @property
     def facts_dir(self) -> Path:

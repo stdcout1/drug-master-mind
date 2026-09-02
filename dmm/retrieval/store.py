@@ -117,6 +117,29 @@ class VectorStore:
                 break
         return found
 
+    def iter_payloads(self, batch: int = 2048) -> Iterable[dict[str, Any]]:
+        """Every stored payload, in scroll order.
+
+        What makes the evidence graph buildable from what is *indexed* rather
+        than from a re-extraction: the facts are already here, with their entity
+        labels on them.
+        """
+        if not self.exists():
+            return
+        offset = None
+        while True:
+            points, offset = self.client.scroll(
+                collection_name=self.collection,
+                limit=batch,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            for point in points:
+                yield dict(point.payload or {})
+            if offset is None:
+                break
+
     def search(self, vector: Sequence[float], top_k: int) -> list[StoredHit]:
         if not self.exists() or top_k <= 0:
             return []
@@ -170,4 +193,21 @@ def fact_store(client: QdrantClient, config) -> VectorStore:
         str(config.get("storage.qdrant.fact_collection", "atomic_facts")),
         id_key="fact_id",
         kind="fact",
+    )
+
+
+def hype_store(client: QdrantClient, config) -> VectorStore:
+    """Hypothetical questions written about facts, in a collection of their own.
+
+    Separate from the facts rather than mixed in with them, for two reasons. A
+    question is not a fact and must never be returned as one, and keeping the
+    vectors apart means the direct fact-dense channel's ranking is exactly what
+    it was before this existed -- which is what allows the HyPE channel's
+    contribution to be measured rather than assumed.
+    """
+    return VectorStore(
+        client,
+        str(config.get("storage.qdrant.hype_collection", "fact_questions")),
+        id_key="question_id",
+        kind="hype",
     )

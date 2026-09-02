@@ -394,6 +394,7 @@ class Indexer:
             partial=limit is not None,
             rebuild_facts=extractor is not None or bool(all_facts),
         )
+        self._build_evidence_graph(all_facts, partial=limit is not None)
 
         self.stats.embedding_cache_hits = self.embedder.cache_hit_count
         manifest.update(
@@ -586,6 +587,64 @@ class Indexer:
             fact_count = len(index)
         written = "facts left as they were" if fact_count is None else f"{fact_count} facts"
         self.log(f"[bm25] indexed {len(chunk_index)} chunks and {written}")
+
+
+    def _build_evidence_graph(self, facts: list[Fact], *, partial: bool) -> None:
+        """Keep the fact/entity/domain edges in step with the fact index.
+
+        Derived from the same `all_facts` the lexical fact index is built from,
+        and for the same reason: a derived index that falls behind the store it
+        describes fails silently. The lexical fact index sat at 1,502 of 53,566
+        facts once and nothing reported a problem, because both halves of a
+        hybrid search return *something* whatever they hold.
+
+        No model calls. A full run replaces the graph outright; a partial run
+        replaces only the sources it actually walked, because the sources it
+        skipped are not gone.
+        """
+        if not facts:
+            return
+        # Imported here rather than at module scope: the vocabulary lives with
+        # the metadata policy, and ingestion has no other reason to depend on
+        # the generation package.
+        from dmm.generation.metadata import load_policy
+        from dmm.retrieval.evidence_graph import (
+            EvidenceGraph,
+            GraphFact,
+            vocabulary_from_policy,
+        )
+
+        policy_path = self.config.resolve(
+            "metadata.objectives_file", "config/metadata_objectives.yaml"
+        )
+        if not policy_path.is_file():
+            return
+        vocabulary = vocabulary_from_policy(load_policy(policy_path))
+        graph = EvidenceGraph(self.config.evidence_graph_path)
+        try:
+            if partial:
+                graph.forget_sources({fact.source_id for fact in facts})
+            else:
+                graph.clear()
+            written = graph.add(
+                (
+                    GraphFact(
+                        fact_id=fact.fact_id,
+                        source_id=fact.source_id,
+                        chunk_id=fact.chunk_id,
+                        category=fact.category,
+                        entities=list(fact.entities),
+                        text=fact.statement,
+                    )
+                    for fact in facts
+                ),
+                vocabulary,
+            )
+        finally:
+            graph.close()
+        self.log(
+            f"[graph] {written['facts']} facts, {written['domain_links']} domain links"
+        )
 
 
 def load_indexes(config) -> tuple[BM25Index | None, BM25Index | None]:

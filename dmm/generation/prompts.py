@@ -98,6 +98,16 @@ actual issue instead: what changes, why it matters, and what it would look like.
 
 Do not repeat material that belongs to another section. Refer to that section by name instead.
 
+Report from the evidence; do not reproduce it. The passages are source material, not a draft to \
+tidy up, and a sentence carried across word for word is the failure this is warning about. Most of \
+them are speech: they carry filler words, false starts, mis-transcribed names and no sentence \
+boundaries, and all of that arrives with the sentence. Where a passage ends in … it was cut to fit \
+and its last sentence is unfinished — take the fact and leave the fragment, and never run it into \
+the words that follow.
+
+Keep every figure, unit, hedge and attribution exactly as the evidence has it. It is the wording \
+that should be yours, not the facts.
+
 Do not inflate thin evidence to fill a section. If the corpus says little about something, say \
 what it says and move on. A short honest paragraph beats three padded ones.
 

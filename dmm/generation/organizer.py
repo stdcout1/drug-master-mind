@@ -310,7 +310,11 @@ class ContentOrganizer:
             objective=section.objective,
             other_sections="\n".join(f"- {title}" for title in other_sections) or "(none)",
             already_covered=(
-                "SUBSECTIONS ALREADY WRITTEN IN EARLIER SECTIONS (do not repeat these):\n"
+                "SUBSECTIONS ALREADY WRITTEN IN EARLIER SECTIONS, one per line as "
+                "`section — title`. Do not reuse any of these titles, and do not "
+                "propose a near-duplicate of one. Where this section genuinely has "
+                "more to say on the same topic, title the subsection for what is "
+                "new here rather than for the topic:\n"
                 + "\n".join(f"- {item}" for item in already_covered)
                 + "\n\n"
             )
@@ -339,6 +343,7 @@ class ContentOrganizer:
             num_predict=int(self.config.get("generation.organizer_num_predict", 2000)),
             seed=self.seed,
             default={"subsections": []},
+            role="organizer",
         )
 
         by_label = {item.label: item for item in window}

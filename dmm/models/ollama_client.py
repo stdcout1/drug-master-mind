@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import defaultdict
 from typing import Any
 
 from ollama import Client
@@ -159,6 +160,46 @@ class LocalLLM:
         # Responses recovered from a truncated object. Nonzero means num_predict
         # is too tight for the role, and an outline lost its tail.
         self.salvaged_json_count = 0
+        # Where the wall clock went, by the job the call was doing. A report is
+        # forty-odd calls of five different shapes and nothing recorded which of
+        # them the time belonged to, so "the metadata stage is 7m45s" was a
+        # stopwatch observation that could not be reproduced from the artifacts.
+        # Seconds are measured around the whole call including its retries and
+        # backoff, because that is what the run actually waited for.
+        self.seconds_by_role: dict[str, float] = defaultdict(float)
+        self.calls_by_role: dict[str, int] = defaultdict(int)
+        # Attempts beyond the first. `structured` silently makes up to
+        # `llm.attempts` full calls when a response decodes but does not answer
+        # the schema, so a role that retries habitually pays double or triple
+        # with nothing in any artifact saying so.
+        self.retry_count = 0
+        self.retries_by_role: dict[str, int] = defaultdict(int)
+
+    def _record(self, role: str, started: float, attempts_used: int) -> None:
+        name = role or "unattributed"
+        self.seconds_by_role[name] += time.perf_counter() - started
+        self.calls_by_role[name] += 1
+        retries = max(0, attempts_used - 1)
+        self.retry_count += retries
+        self.retries_by_role[name] += retries
+
+    def usage(self) -> dict[str, Any]:
+        """What this client has cost so far, by role.
+
+        Cumulative over the client's life, which is a whole bulk run. A caller
+        that wants one report's share takes the difference across it -- see
+        `ReportBuilder.build`.
+        """
+        return {
+            "calls": self.call_count,
+            "salvaged_json_responses": self.salvaged_json_count,
+            "retries": self.retry_count,
+            "calls_by_role": dict(self.calls_by_role),
+            "seconds_by_role": {
+                role: round(seconds, 3) for role, seconds in self.seconds_by_role.items()
+            },
+            "retries_by_role": dict(self.retries_by_role),
+        }
 
     @classmethod
     def from_config(cls, config) -> "LocalLLM":
@@ -221,21 +262,32 @@ class LocalLLM:
         num_predict: int = 1024,
         num_ctx: int | None = None,
         seed: int | None = None,
+        role: str = "",
     ) -> str:
         """Free-text generation."""
         options = _options(temperature, num_ctx or self.context_window, num_predict, seed)
         last: Exception | None = None
-        for attempt in range(1, self.attempts + 1):
-            try:
-                text = self._chat(model, prompt, system=system, options=options, response_format=None)
-                if text.strip():
-                    return text.strip()
-                last = ModelError("empty response")
-            except Exception as exc:  # noqa: BLE001
-                last = exc
-            if attempt < self.attempts:
-                time.sleep(2 * attempt)
-        raise ModelError(f"{model} produced no usable text after {self.attempts} attempts: {last}")
+        started = time.perf_counter()
+        used = 0
+        try:
+            for attempt in range(1, self.attempts + 1):
+                used = attempt
+                try:
+                    text = self._chat(
+                        model, prompt, system=system, options=options, response_format=None
+                    )
+                    if text.strip():
+                        return text.strip()
+                    last = ModelError("empty response")
+                except Exception as exc:  # noqa: BLE001
+                    last = exc
+                if attempt < self.attempts:
+                    time.sleep(2 * attempt)
+            raise ModelError(
+                f"{model} produced no usable text after {self.attempts} attempts: {last}"
+            )
+        finally:
+            self._record(role, started, used)
 
     def structured(
         self,
@@ -249,6 +301,7 @@ class LocalLLM:
         num_ctx: int | None = None,
         seed: int | None = None,
         default: dict[str, Any] | None = None,
+        role: str = "",
     ) -> dict[str, Any]:
         """JSON generation constrained by ``schema``.
 
@@ -266,33 +319,44 @@ class LocalLLM:
         # single bare entry instead of the list it was asked for was accepted on
         # the first try, and the whole pass silently produced nothing.
         fallback: dict[str, Any] | None = None
-        for attempt in range(1, self.attempts + 1):
-            try:
-                text = self._chat(model, prompt, system=system, options=options, response_format=schema)
-                parsed = extract_json_object(text)
-                if parsed is not None and _answers(parsed, schema):
-                    return parsed
-                if parsed is not None and fallback is None:
-                    fallback = parsed
-                # A response that neither decoded nor carried the keys the schema
-                # asked for has most likely been cut off. Repairing it is better
-                # than the empty default, but a fresh attempt that fits is better
-                # than either, so this waits until the retries are spent.
-                if attempt == self.attempts:
-                    repaired = extract_json_object(text, salvage=True)
-                    if repaired is not None and repaired is not parsed:
-                        self.salvaged_json_count += 1
-                        return repaired
-                last = ModelError(f"no JSON object in response: {text[:200]!r}")
-            except Exception as exc:  # noqa: BLE001
-                last = exc
-            if attempt < self.attempts:
-                time.sleep(2 * attempt)
-        if fallback is not None:
-            return fallback
-        if default is not None:
-            return default
-        raise ModelError(f"{model} produced no valid JSON after {self.attempts} attempts: {last}")
+        started = time.perf_counter()
+        used = 0
+        try:
+            for attempt in range(1, self.attempts + 1):
+                used = attempt
+                try:
+                    text = self._chat(
+                        model, prompt, system=system, options=options, response_format=schema
+                    )
+                    parsed = extract_json_object(text)
+                    if parsed is not None and _answers(parsed, schema):
+                        return parsed
+                    if parsed is not None and fallback is None:
+                        fallback = parsed
+                    # A response that neither decoded nor carried the keys the
+                    # schema asked for has most likely been cut off. Repairing it
+                    # is better than the empty default, but a fresh attempt that
+                    # fits is better than either, so this waits until the retries
+                    # are spent.
+                    if attempt == self.attempts:
+                        repaired = extract_json_object(text, salvage=True)
+                        if repaired is not None and repaired is not parsed:
+                            self.salvaged_json_count += 1
+                            return repaired
+                    last = ModelError(f"no JSON object in response: {text[:200]!r}")
+                except Exception as exc:  # noqa: BLE001
+                    last = exc
+                if attempt < self.attempts:
+                    time.sleep(2 * attempt)
+            if fallback is not None:
+                return fallback
+            if default is not None:
+                return default
+            raise ModelError(
+                f"{model} produced no valid JSON after {self.attempts} attempts: {last}"
+            )
+        finally:
+            self._record(role, started, used)
 
     def available_models(self) -> list[str]:
         try:

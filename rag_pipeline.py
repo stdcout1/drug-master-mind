@@ -28,8 +28,42 @@ from dmm.generation.report_builder import ReportBuilder
 from dmm.ingestion.indexer import Indexer, load_indexes, load_manifest
 from dmm.models.embeddings import Embedder
 from dmm.models.ollama_client import LocalLLM
+from dmm.retrieval.evidence_graph import open_graph
 from dmm.retrieval.hybrid_retriever import Evidence, HybridRetriever
-from dmm.retrieval.store import chunk_store, fact_store, open_client
+from dmm.retrieval.store import chunk_store, fact_store, hype_store, open_client
+
+
+def build_retriever(config, *, embedder, chunks, facts, chunk_index, fact_index, client):
+    """The retriever with every channel that is actually available.
+
+    The HyPE collection and the evidence graph are both optional and both
+    absent on a corpus that has never generated them, in which case this is
+    exactly the retriever this pipeline has always built. Neither is required
+    for a report.
+
+    **The HyPE channel is gated on `hype.enabled`, not on the collection
+    existing**, and that is the difference between a measured feature and a
+    silent regression. Generation is resumable and therefore usually partial,
+    and a partial question index is not a neutral channel: it can only lift the
+    facts that happen to have questions, so it systematically favours whichever
+    slice was generated first. Measured on trenbolone with questions for 99 of
+    39,652 facts, turning it on dropped retained cited passages from 36 to 28.
+    Enable it when the eligible population is covered, not when the collection
+    appears.
+    """
+    questions = hype_store(client, config)
+    use_questions = bool(config.get("hype.enabled", False)) and questions.exists()
+    graph = open_graph(config) if config.get("metadata.risk_domains.graph.enabled", False) else None
+    return HybridRetriever(
+        embedder=embedder,
+        chunk_store=chunks,
+        fact_store=facts if facts.exists() else None,
+        chunk_index=chunk_index,
+        fact_index=fact_index,
+        hype_store=questions if use_questions else None,
+        graph=graph,
+        config=config,
+    )
 
 
 def _parse_override(item: str) -> tuple[str, Any]:
@@ -184,13 +218,14 @@ def command_report(args: argparse.Namespace) -> int:
             print("[error] the chunk collection is empty. Run ingest first.", file=sys.stderr)
             return 1
         facts = fact_store(client, config)
-        retriever = HybridRetriever(
+        retriever = build_retriever(
+            config,
             embedder=embedder,
-            chunk_store=chunks,
-            fact_store=facts if facts.exists() else None,
+            chunks=chunks,
+            facts=facts,
             chunk_index=chunk_index,
             fact_index=fact_index,
-            config=config,
+            client=client,
         )
         debug = DebugWriter(
             config.resolve("debug.dir", "debug"),
@@ -235,7 +270,12 @@ def command_replay(args: argparse.Namespace) -> int:
     """
     config = build_config(args)
     slug = args.slug or slugify(args.drug)
-    directory = config.resolve("debug.dir", "debug") / slugify(args.drug) / slugify(args.section)
+    # The same slug the report was written under, so `replay clomiphene-citrate`
+    # finds the artifacts `bulk` left for `drafts/rag/clomiphene-citrate.md`.
+    # This read `slugify(args.drug)` while honouring `--slug` everywhere else,
+    # so a compound whose catalog name carries a parenthetical -- "Clomiphene
+    # Citrate (Clomid)" -- could not be replayed by the name its report has.
+    directory = config.resolve("debug.dir", "debug") / slug / slugify(args.section)
     source = directory / "final_evidence.json"
     if not source.is_file():
         print(
@@ -276,6 +316,7 @@ def command_replay(args: argparse.Namespace) -> int:
             other.heading for other in config.sections() if other.id != section.id
         ],
         already_covered=[item for item in (args.covered or [])],
+        slug=slug,
     )
     if args.out:
         path = Path(args.out)
@@ -295,6 +336,13 @@ def command_replay(args: argparse.Namespace) -> int:
                 "rejected_details": len(outline.rejected_details),
                 "evidence_reaching_the_writer": len(written.evidence_ids),
                 "words": written.word_count,
+                # Replay is the tool for iterating on the writer, so it has to
+                # say how much of the answer is the writer's own sentences. A
+                # transcribing section keeps a healthy word count and a healthy
+                # detail tally, and every other number here would call it good.
+                "verbatim_ratio": round(written.verbatim_ratio, 3),
+                "clipped_spans": written.clipped_spans,
+                "transcription_repaired": written.transcription_repaired,
             },
             indent=2,
         )
@@ -325,13 +373,14 @@ def command_bulk(args: argparse.Namespace) -> int:
             print("[error] the chunk collection is empty. Run ingest first.", file=sys.stderr)
             return 1
         facts = fact_store(client, config)
-        retriever = HybridRetriever(
+        retriever = build_retriever(
+            config,
             embedder=embedder,
-            chunk_store=chunks,
-            fact_store=facts if facts.exists() else None,
+            chunks=chunks,
+            facts=facts,
             chunk_index=chunk_index,
             fact_index=fact_index,
-            config=config,
+            client=client,
         )
         debug = DebugWriter(
             config.resolve("debug.dir", "debug"),
@@ -379,13 +428,14 @@ def command_search(args: argparse.Namespace) -> int:
     try:
         chunks = chunk_store(client, config)
         facts = fact_store(client, config)
-        retriever = HybridRetriever(
+        retriever = build_retriever(
+            config,
             embedder=embedder,
-            chunk_store=chunks,
-            fact_store=facts if facts.exists() else None,
+            chunks=chunks,
+            facts=facts,
             chunk_index=chunk_index,
             fact_index=fact_index,
-            config=config,
+            client=client,
         )
         run = retriever.retrieve(args.query, aliases=args.alias or [], limit=args.top_k)
         for item in run.evidence:
@@ -405,6 +455,214 @@ def command_search(args: argparse.Namespace) -> int:
             client.close()
         except Exception:  # noqa: BLE001
             pass
+    return 0
+
+
+def command_graph(args: argparse.Namespace) -> int:
+    """Rebuild the evidence graph from the facts already in the vector store.
+
+    No model calls, ever. The graph is derived from what has been indexed the
+    same way the lexical index is, so losing it costs a rebuild of seconds and
+    never an extraction. `ingest` keeps it current on its own; this exists for
+    the case where it has fallen behind, which `status` reports.
+    """
+    from dmm.generation.metadata import load_policy
+    from dmm.retrieval.evidence_graph import (
+        EvidenceGraph,
+        facts_from_payloads,
+        vocabulary_from_policy,
+    )
+
+    config = build_config(args)
+    policy_path = config.resolve("metadata.objectives_file", "config/metadata_objectives.yaml")
+    if not policy_path.is_file():
+        print(f"[graph] no metadata objectives at {policy_path}", file=sys.stderr)
+        return 1
+    vocabulary = vocabulary_from_policy(load_policy(policy_path))
+
+    client = open_client(config)
+    graph = EvidenceGraph(config.evidence_graph_path)
+    try:
+        facts = fact_store(client, config)
+        if not facts.exists():
+            print("[graph] no fact collection; nothing to build from")
+            return 0
+        graph.clear()
+        written = {"facts": 0, "domain_links": 0}
+        batch: list[dict[str, Any]] = []
+        for payload in facts.iter_payloads():
+            batch.append(payload)
+            if len(batch) >= 2000:
+                counts = graph.add(facts_from_payloads(batch), vocabulary)
+                written = {key: written[key] + counts[key] for key in written}
+                batch = []
+                print(f"[graph] {written['facts']} facts", flush=True)
+        if batch:
+            counts = graph.add(facts_from_payloads(batch), vocabulary)
+            written = {key: written[key] + counts[key] for key in written}
+        summary = graph.counts()
+    finally:
+        graph.close()
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+    print(json.dumps({"written": written, "graph": summary}, indent=2))
+    return 0
+
+
+def command_hype(args: argparse.Namespace) -> int:
+    """Generate and index hypothetical questions for facts. Opt-in, resumable.
+
+    One model call per fact, so this is a corpus-scale job and it says what it
+    will cost before it starts. `--limit` caps the facts a run does work on,
+    skipping ones already cached, so repeating the command walks forward through
+    the eligible population. Interrupting is safe: the cache is flushed as it
+    goes and a rerun resumes.
+
+    The eligible population is `hype.scope`. `domain_relevant` is the default and
+    means the facts the evidence graph has linked to at least one risk domain --
+    the stage this exists to make cheaper. `all` is every indexed fact, which is
+    a much larger job for a much broader benefit.
+    """
+    from dmm.ingestion.hype import HypeCache, HypeGenerator, HypeStats, questions_from
+
+    config = build_config(args)
+    model = str(config.get("hype.model", "qwen3.5:4b"))
+    version = int(config.get("hype.prompt_version", 1))
+    per_fact = int(config.get("hype.questions_per_fact", 4))
+    scope = str(args.scope or config.get("hype.scope", "domain_relevant"))
+
+    llm = LocalLLM.from_config(config)
+    available = llm.available_models()
+    if available and model not in available:
+        print(f"[hype] model {model!r} is not installed in Ollama", file=sys.stderr)
+        return 1
+
+    embedder = Embedder.from_config(config)
+    client = open_client(config)
+    cache = HypeCache(
+        config.hype_dir, model=model, prompt_version=version, questions_per_fact=per_fact
+    )
+    generator = HypeGenerator(
+        llm,
+        model=model,
+        cache=cache,
+        questions_per_fact=per_fact,
+        num_predict=int(config.get("hype.num_predict", 512)),
+    )
+    stats = HypeStats()
+    graph = None
+    try:
+        facts = fact_store(client, config)
+        questions = hype_store(client, config)
+        if not facts.exists():
+            print("[hype] no fact collection; extract facts first")
+            return 0
+        eligible: set[str] | None = None
+        if scope == "domain_relevant":
+            graph = open_graph(config)
+            if graph is None:
+                print(
+                    "[hype] no evidence graph; run `python rag_pipeline.py graph` first, "
+                    "or pass --scope all",
+                    file=sys.stderr,
+                )
+                return 1
+            eligible = set(graph.domain_fact_ids())
+            print(f"[hype] {len(eligible)} facts carry risk-domain wording")
+        if args.naming:
+            # Narrow to the facts naming particular compounds. What makes it
+            # possible to generate for one compound, measure the channel on it,
+            # and only then decide whether the corpus-wide job is worth paying
+            # for -- which is the order this feature has to be judged in.
+            graph = graph or open_graph(config)
+            if graph is None:
+                print("[hype] --naming needs an evidence graph", file=sys.stderr)
+                return 1
+            named = graph._facts_naming(args.naming)
+            eligible = named if eligible is None else (eligible & named)
+            print(f"[hype] {len(eligible)} of those name {', '.join(args.naming)}")
+
+        pending = []
+        for payload in facts.iter_payloads():
+            fact_id = str(payload.get("fact_id") or "")
+            if not fact_id or (eligible is not None and fact_id not in eligible):
+                continue
+            pending.append(payload)
+        # Cached facts cost nothing, so the estimate is about the rest.
+        uncached = [
+            payload
+            for payload in pending
+            if cache.get(str(payload.get("source_id") or ""), str(payload.get("fact_id"))) is None
+        ]
+        if args.limit is not None:
+            uncached = uncached[: args.limit]
+        if uncached:
+            print(
+                f"[hype] {len(uncached)} facts to generate for, about "
+                f"{len(uncached) * 1.5 / 3600:.1f}h at one model call each. "
+                "Cached facts are skipped and interrupting is safe -- a rerun resumes."
+            )
+
+        # Facts whose questions are already in the store. The cache is written
+        # before the embedding, so the store can lag it -- a fact that is cached
+        # and not indexed is repaired here for no model call, and one that is
+        # both is skipped entirely. Without this, every rerun re-embedded and
+        # re-upserted the whole eligible population to add one fact.
+        indexed: set[str] = set()
+        if questions.exists():
+            indexed = {
+                str(payload.get("parent_fact_id") or "")
+                for payload in questions.iter_payloads()
+            }
+
+        batch: list[tuple[str, str, dict[str, Any], list[float]]] = []
+        wanted = {str(payload.get("fact_id")) for payload in uncached}
+        for payload in pending:
+            fact_id = str(payload.get("fact_id") or "")
+            source_id = str(payload.get("source_id") or "")
+            if cache.get(source_id, fact_id) is None and fact_id not in wanted:
+                continue
+            stats.facts_seen += 1
+            if fact_id in indexed and cache.get(source_id, fact_id) is not None:
+                stats.facts_cached += 1
+                continue
+            before = generator.cache_hit_count
+            written = generator.questions_for(payload)
+            if generator.cache_hit_count > before:
+                stats.facts_cached += 1
+            else:
+                stats.facts_generated += 1
+            stats.questions += len(written)
+            records = questions_from(payload, written, version)
+            if records:
+                vectors = embedder.embed_documents([item.question for item in records])
+                batch.extend(
+                    (item.question_id, item.question, item.payload(), vector)
+                    for item, vector in zip(records, vectors)
+                )
+            if len(batch) >= 256:
+                stats.questions_indexed += questions.upsert(batch)
+                batch = []
+                cache.flush()
+                print(
+                    f"[hype] {stats.facts_seen} facts, {stats.questions_indexed} questions",
+                    flush=True,
+                )
+        if batch:
+            stats.questions_indexed += questions.upsert(batch)
+        cache.flush()
+        stats.failures = generator.failure_count
+    finally:
+        cache.flush()
+        if graph is not None:
+            graph.close()
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+    print(json.dumps(stats.as_dict(), indent=2))
     return 0
 
 
@@ -437,6 +695,8 @@ def command_status(args: argparse.Namespace) -> int:
     try:
         chunk_count = chunk_store(client, config).count()
         fact_count = fact_store(client, config).count()
+        questions = hype_store(client, config)
+        hype_count = questions.count() if questions.exists() else 0
     finally:
         try:
             client.close()
@@ -447,6 +707,22 @@ def command_status(args: argparse.Namespace) -> int:
         "facts": len(fact_index) if fact_index else 0,
     }
     warnings = _index_warnings(lexical, {"chunks": chunk_count, "facts": fact_count})
+    graph = open_graph(config)
+    graph_counts = {}
+    if graph is not None:
+        try:
+            graph_counts = graph.counts()
+        finally:
+            graph.close()
+    # The same failure the lexical check exists for, in a third index. A graph
+    # built before the last extraction offers candidates out of a corpus that has
+    # moved on, and offering fewer candidates than it should is invisible.
+    if fact_count and graph_counts and graph_counts["facts"] < fact_count:
+        warnings.append(
+            f"the evidence graph holds {graph_counts['facts']} of the {fact_count} facts in the "
+            "vector store, so risk-domain candidates come from a smaller corpus than retrieval "
+            "does. Rebuild it with `python rag_pipeline.py graph`."
+        )
     print(
         json.dumps(
             {
@@ -457,8 +733,13 @@ def command_status(args: argparse.Namespace) -> int:
                     "settings": manifest.get("settings"),
                     "fact_settings": manifest.get("fact_settings"),
                 },
-                "qdrant": {"chunks": chunk_count, "facts": fact_count},
+                "qdrant": {
+                    "chunks": chunk_count,
+                    "facts": fact_count,
+                    "hype_questions": hype_count,
+                },
                 "bm25": lexical,
+                "evidence_graph": graph_counts or None,
                 "warnings": warnings,
                 "sections": [section.id for section in config.sections()],
             },
@@ -562,6 +843,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     search.add_argument("--alias", action="append", default=[])
     search.add_argument("--top-k", type=int, default=20)
     search.set_defaults(handler=command_search)
+
+    hype = sub.add_parser(
+        "hype",
+        help="generate and index hypothetical questions for facts (opt-in, resumable)",
+    )
+    hype.add_argument("--limit", type=int, help="cap the facts this run generates for")
+    hype.add_argument(
+        "--naming",
+        action="append",
+        default=[],
+        help="restrict to facts naming this compound (repeatable)",
+    )
+    hype.add_argument(
+        "--scope",
+        choices=["domain_relevant", "all"],
+        help="which facts are eligible (default: hype.scope)",
+    )
+    hype.set_defaults(handler=command_hype)
+
+    graph = sub.add_parser(
+        "graph",
+        help="rebuild the evidence graph from indexed facts (no model calls)",
+    )
+    graph.set_defaults(handler=command_graph)
 
     status = sub.add_parser("status", help="show corpus and index state")
     status.set_defaults(handler=command_status)

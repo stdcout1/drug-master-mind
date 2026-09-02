@@ -273,6 +273,7 @@ class FactExtractor:
                 temperature=0.1,
                 num_predict=self.num_predict,
                 default={"facts": []},
+                role="fact_extraction",
             )
         except ModelError:
             self.failure_count += 1

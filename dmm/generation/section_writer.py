@@ -76,6 +76,48 @@ READER CONTEXT:
 EVIDENCE:
 {evidence}"""
 
+# `dmm.generation.prompts._clip` is the only thing in the pipeline that appends
+# this character, and it appends it to an excerpt it had to cut. So one of these
+# in written prose is not a stylistic ellipsis: it is proof that a clipped
+# excerpt was copied out of the evidence block rather than read. A masteron run
+# ended four paragraphs mid-word on it, immediately before a heading.
+CLIP_MARKER = "…"
+
+TRANSCRIPTION_WARNING = """The section you wrote reproduced the evidence block instead of \
+reporting from it. Write it again from the same material, in your own sentences.
+
+The passages are source material, not a draft. Transcript passages in particular are speech: they \
+carry filler words, false starts, mis-transcribed names and no sentence boundaries, and copying \
+them puts all of that in a reference document. A passage that ends in … was cut to fit and its \
+last sentence is incomplete — never carry that fragment across, and never weld it to the text that \
+follows.
+
+Keep the same facts, figures, units, hedging and attribution. Change the wording."""
+
+
+def transcription_ratio(body: str, evidence_block: str, *, window: int = 12) -> float:
+    """How much of the prose is a word-for-word run out of the evidence block.
+
+    Twelve consecutive identical words is not a coincidence and not a quotation
+    of a term of art; it is a sentence being carried across. Measured over 56
+    sections on disk the median is 0.01 and healthy sections sit under 0.05,
+    which is what a shared technical phrase costs. The failures are an order of
+    magnitude clear of that: 0.81 and 0.65 on two `interactions` sections whose
+    prose was visibly transcript, filler words included.
+    """
+    written = _shingles(body, window)
+    if not written:
+        return 0.0
+    return len(written & _shingles(evidence_block, window)) / len(written)
+
+
+def _shingles(text: str, window: int) -> set[str]:
+    words = re.sub(r"\s+", " ", text).split()
+    if len(words) < window:
+        return set()
+    return {" ".join(words[index : index + window]) for index in range(len(words) - window + 1)}
+
+
 _EVIDENCE_MARKER = re.compile(r"\s*\[E\d+(?:\s*,\s*E?\d+)*\]")
 _META_LINE = re.compile(
     r"^\s*(here (is|are)\b|this section\b.*\b(covers|describes|will)\b|based on the (provided|given|supplied)\b"
@@ -95,6 +137,12 @@ class WrittenSection:
     model: str = ""
     word_count: int = 0
     problem: str | None = None
+    # How much of this prose came across word for word, and whether a second
+    # attempt was spent bringing it down. Recorded even when nothing was wrong,
+    # so a healthy run says so rather than staying silent.
+    verbatim_ratio: float = 0.0
+    clipped_spans: int = 0
+    transcription_repaired: bool = False
     # What the writer was actually handed, in the order it was handed. Kept so a
     # missing fact can be traced to the stage that lost it without re-running.
     evidence: list[Evidence] = field(default_factory=list, repr=False)
@@ -110,6 +158,9 @@ class WrittenSection:
             "subsection_titles": self.subsection_titles,
             "evidence_ids": self.evidence_ids,
             "problem": self.problem,
+            "verbatim_ratio": round(self.verbatim_ratio, 3),
+            "clipped_spans": self.clipped_spans,
+            "transcription_repaired": self.transcription_repaired,
         }
 
 
@@ -276,6 +327,7 @@ class SectionWriter:
             evidence=evidence_block,
         )
 
+        strip_markers = not bool(self.config.get("report.inline_evidence_ids", False))
         try:
             raw = self.llm.complete(
                 self.model,
@@ -284,6 +336,7 @@ class SectionWriter:
                 temperature=float(self.config.get("generation.writer_temperature", 0.0)),
                 num_predict=int(self.config.get("generation.writer_num_predict", 2600)),
                 seed=self.seed,
+                role="writer",
             )
         except ModelError as exc:
             return WrittenSection(
@@ -297,11 +350,21 @@ class SectionWriter:
                 problem=f"writer failed: {exc}",
             )
 
-        body = clean_section_markdown(
-            raw,
-            section.heading,
-            strip_markers=not bool(self.config.get("report.inline_evidence_ids", False)),
-        )
+        body = clean_section_markdown(raw, section.heading, strip_markers=strip_markers)
+        ratio = transcription_ratio(body, evidence_block)
+        clipped = body.count(CLIP_MARKER)
+        repaired = False
+        if body and self._needs_rewrite(ratio, clipped):
+            rewritten, new_ratio, new_clipped = self._rewrite(
+                prompt, section.heading, evidence_block, strip_markers=strip_markers
+            )
+            # Only keep the second attempt if it actually reads less like the
+            # source. A rewrite that copies just as much has told us the
+            # evidence is the problem, and the first answer at least had the
+            # writer's full attention.
+            if rewritten and (new_clipped, new_ratio) < (clipped, ratio):
+                body, ratio, clipped, repaired = rewritten, new_ratio, new_clipped, True
+
         titles = [line.lstrip("#").strip() for line in body.split("\n") if line.strip().startswith("###")]
         return WrittenSection(
             section_id=section.id,
@@ -315,4 +378,43 @@ class SectionWriter:
             dispositions=dispositions,
             evidence_block=evidence_block,
             problem=None if body else "writer returned an empty section",
+            verbatim_ratio=ratio,
+            clipped_spans=clipped,
+            transcription_repaired=repaired,
         )
+
+    def _needs_rewrite(self, ratio: float, clipped: int) -> bool:
+        """Whether this prose is close enough to its sources to be worth a retry.
+
+        Two independent signals, because they catch different failures. A
+        clipped excerpt carried across is certain -- nothing else writes that
+        character -- and one is enough. The overlap ratio is a judgement call,
+        and the default sits well above the healthy band so an ordinary section
+        never pays for a second call: of the 56 sections measured when this was
+        written, four cleared 0.30 and the worst healthy one was 0.05.
+        """
+        if not bool(self.config.get("generation.transcription.repair", True)):
+            return False
+        if clipped and bool(self.config.get("generation.transcription.repair_clipped", True)):
+            return True
+        limit = float(self.config.get("generation.transcription.max_verbatim_ratio", 0.30))
+        return limit > 0 and ratio >= limit
+
+    def _rewrite(
+        self, prompt: str, heading: str, evidence_block: str, *, strip_markers: bool
+    ) -> tuple[str, float, int]:
+        """One more attempt, with the failure named. Never raises."""
+        try:
+            raw = self.llm.complete(
+                self.model,
+                f"{TRANSCRIPTION_WARNING}\n\n{prompt}",
+                system=WRITER_SYSTEM,
+                temperature=float(self.config.get("generation.transcription.temperature", 0.4)),
+                num_predict=int(self.config.get("generation.writer_num_predict", 2600)),
+                seed=self.seed,
+                role="transcription_repair",
+            )
+        except ModelError:
+            return "", 1.0, 0
+        body = clean_section_markdown(raw, heading, strip_markers=strip_markers)
+        return body, transcription_ratio(body, evidence_block), body.count(CLIP_MARKER)

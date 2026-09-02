@@ -12,6 +12,14 @@ and the union is fused rather than truncated:
 * BM25 over chunks and facts (exact identifiers: IGF-1, AMPK, hematocrit);
 * an entity channel that pulls passages naming the drug or one of its aliases.
 
+Two more are optional, absent unless their index has been generated, and each
+named separately so its contribution can be counted rather than assumed: a
+`hype` channel matching queries against hypothetical questions written about
+facts, and a `graph` channel offering facts already linked to the risk domain
+being explored. Both resolve to ordinary facts before anything downstream sees
+them — in particular a generated question is never evidence, and the mechanism
+that guarantees it is that the channel records a hit carrying no text at all.
+
 Reciprocal rank fusion combines the channels *within* one query, which is what
 RRF is for. Combining across queries is a separate decision, and summing there
 was a mistake: a passage at rank 10 for forty queries scored thirty times a
@@ -52,12 +60,28 @@ FACT_PROVENANCE: tuple[str, ...] = ("category", "qualifier", "entities")
 # to win a phrasing contest to be seen.
 ENTITY_QUERY = "__entity__"
 
+# The graph channel answers no particular query either. It offers facts already
+# linked to the compound and to the risk domain being explored, which is a
+# different question from "which passage does this phrasing rank", and it is
+# named separately for the same reason the entity channel is: so its
+# contribution is countable rather than folded into somebody else's score.
+GRAPH_QUERY = "__graph__"
+
 DEFAULT_CHANNEL_WEIGHTS = {
     "chunk_dense": 1.0,
     "chunk_lexical": 1.0,
     "fact_dense": 0.9,
     "fact_lexical": 0.9,
     "entity": 0.5,
+    # A question written about a fact is a paraphrase of it, so a hit here is
+    # weaker evidence of relevance than the fact's own embedding matching -- but
+    # only slightly, because the whole point is that a question phrased the way a
+    # reader would ask it matches a query the fact itself does not.
+    "hype": 0.85,
+    # Lowest of the channels on purpose. A graph link says the fact mentions a
+    # concept this domain covers, which is a weaker claim than any of the
+    # ranking channels make, and it is offered so the passage is *considered*.
+    "graph": 0.5,
 }
 
 
@@ -218,12 +242,23 @@ class HybridRetriever:
         chunk_index: BM25Index | None,
         fact_index: BM25Index | None,
         config,
+        hype_store: VectorStore | None = None,
+        graph: Any = None,
     ) -> None:
         self.embedder = embedder
         self.chunk_store = chunk_store
         self.fact_store = fact_store
         self.chunk_index = chunk_index
         self.fact_index = fact_index
+        # Both optional, both absent by default, and both additive: with neither
+        # supplied this class behaves exactly as it did before they existed.
+        # `hype_store` holds hypothetical questions written about facts, and a
+        # hit on one resolves to its parent fact before it is evidence. `graph`
+        # is anything with a `candidates(terms, domain, limit)` method -- kept
+        # duck-typed rather than imported, because the graph module reads the
+        # grounding vocabulary and importing it here would close a cycle.
+        self.hype_store = hype_store
+        self.graph = graph
         self.config = config
         self.weights = {
             **DEFAULT_CHANNEL_WEIGHTS,
@@ -256,6 +291,7 @@ class HybridRetriever:
         aliases: Sequence[str] = (),
         limit: int | None = None,
         demote: Collection[str] = (),
+        graph_domain: str = "",
     ) -> RetrievalRun:
         """Run every query across every channel and fuse the union.
 
@@ -265,6 +301,12 @@ class HybridRetriever:
         fill every section, producing nine variations on the same material.
         Demoted items are down-weighted rather than excluded, so a passage that
         genuinely belongs in two sections can still appear in both.
+
+        ``graph_domain`` turns on the graph channel for one risk domain. It adds
+        candidates and changes no tuning: they are scored by rank through the
+        same fusion constant and then allocated by the same ``select_evidence``
+        as everything else, so a graph candidate nothing agrees with can still
+        lose its slot.
         """
         clean_queries = []
         seen_query: set[str] = set()
@@ -282,6 +324,7 @@ class HybridRetriever:
         fact_dense_k = int(config.get("retrieval.fact_dense_top_k", 10))
         fact_lexical_k = int(config.get("retrieval.fact_lexical_top_k", 10))
         entity_k = int(config.get("retrieval.entity_top_k", 8))
+        hype_k = int(config.get("retrieval.hype_top_k", 10))
         final_k = limit if limit is not None else int(config.get("retrieval.final_rerank_k", 45))
 
         # One batched embedding call for every query in the section.
@@ -333,6 +376,16 @@ class HybridRetriever:
                 record("chunk", hit.doc_id, hit.rank, "chunk_lexical", query)
             for hit in self._lexical(self.fact_index, query, fact_lexical_k):
                 record("fact", hit.doc_id, hit.rank, "fact_lexical", query)
+            # HyPE: the query is compared against questions written *about* a
+            # fact rather than against the fact's own wording, which is what
+            # reaches a fact whose phrasing and the query's never meet. The hit
+            # is recorded against the parent fact with no payload and no text,
+            # so `_hydrate` fetches the real fact from the fact store below and
+            # the question itself can never become evidence.
+            for hit in self._dense(self.hype_store, vector, hype_k):
+                parent = str(hit.payload.get("parent_fact_id") or "")
+                if parent:
+                    record("fact", parent, hit.rank, "hype", query)
             per_query[query] = len(scores) - before
 
         # Entity channel: passages that name the compound, independent of how
@@ -345,6 +398,18 @@ class HybridRetriever:
             if self.fact_index is not None:
                 for rank, doc_id in enumerate(self.fact_index.documents_containing(alias_terms, entity_k)):
                     record("fact", doc_id, rank, "entity", ENTITY_QUERY, is_real_query=False)
+
+        # Graph channel: facts already linked to this compound and to the risk
+        # domain being explored. Offered as candidates, ranked by how many of
+        # the domain's concerns they touch, and then judged by the same
+        # allocation as everything else.
+        if graph_domain and self.graph is not None and alias_terms:
+            graph_k = int(self.config.get("retrieval.graph_top_k", 40))
+            if graph_k > 0:
+                for rank, doc_id in enumerate(
+                    self.graph.candidates(alias_terms, graph_domain, graph_k)
+                ):
+                    record("fact", doc_id, rank, "graph", GRAPH_QUERY, is_real_query=False)
 
         self._hydrate(payloads, texts, scores.keys())
 
@@ -400,7 +465,7 @@ class HybridRetriever:
             mode=self.fusion_mode,
             span_reserve=self.span_reserve,
             max_items_per_source=self.max_per_source,
-            query_order=[*clean_queries, ENTITY_QUERY],
+            query_order=[*clean_queries, ENTITY_QUERY, GRAPH_QUERY],
         )
         return RetrievalRun(
             queries=clean_queries,

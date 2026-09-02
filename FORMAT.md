@@ -761,10 +761,31 @@ found" or "the stage crashed" must read this key.**
 ```
 sections  sections_with_content  total_queries  total_evidence_items
 distinct_sources  distinct_documents  max_items_from_one_source
-evidence_reaching_a_writer  llm_calls  salvaged_json_responses
-planned_details  planned_details_missing  embedding_api_calls
-metadata_items  metadata_rejected  metadata_error
+evidence_reaching_a_writer  llm_calls  llm_attempts  llm_retries
+llm_calls_by_role  llm_seconds_by_role  wall_seconds
+salvaged_json_responses  planned_details  planned_details_missing
+embedding_api_calls  metadata_items  metadata_rejected  metadata_error
+transcribed_sections  max_verbatim_ratio  repeated_subsection_titles
 ```
+
+Every count is for **this report**, not for the process that generated it. Bulk
+runs share one model client, and reports written before this was true carry a
+running total instead — a dossier whose `llm_calls` is 1152 for nine sections is
+reading the process, not the report.
+
+`llm_calls` counts calls; `llm_attempts` counts transport attempts, so
+`llm_calls + llm_retries == llm_attempts`. `llm_calls_by_role` splits the calls
+by the job each was doing (`planner`, `coverage`, `organizer`, `writer`,
+`claim_repair`, `transcription_repair`, `metadata`, `metadata_risk_domain`), and
+`llm_seconds_by_role` gives each role's wall-clock. Both are diagnostic: role
+names may be added, and a consumer must not switch on them exhaustively.
+
+`transcribed_sections` counts sections whose prose reproduced the evidence block
+closely enough to be repaired or flagged, and `max_verbatim_ratio` is the worst
+such overlap in the document — a float. `repeated_subsection_titles` counts
+`###` titles used more than once across the whole report. All three are quality
+telemetry, not contract: they say how much to trust the prose, and a value of
+`0` is the healthy reading.
 
 ### 8.2 `structured_metadata`
 
@@ -857,6 +878,17 @@ Any record, whatever its source, may additionally carry `category`, `qualifier`
 and `entities` when it came from an extracted atomic fact. A fact keeps its
 parent chunk's `chunk_id`, `source_id` and `locator`, so provenance resolves
 identically whether an item is a chunk or a fact.
+
+`channels` names how the item was reached, and it is diagnostic rather than
+contractual: a consumer must not switch on it. Its values are `chunk_dense`,
+`chunk_lexical`, `fact_dense`, `fact_lexical`, `entity`, and — when those
+optional indexes exist and are enabled — `hype` and `graph`. Both of the latter
+two reach *facts* that were already in the corpus: `hype` means a hypothetical
+question written about the fact matched the query, and `graph` means the fact
+was linked to the risk domain being explored. Neither changes what the record
+contains. A question is never stored as evidence and never appears in any of
+these fields; the record is the fact, with the provenance the fact has always
+had.
 
 `locator` is a human-readable pointer — `"A video title @ 01:20:40-01:21:38"` for
 a transcript, a heading path for a wiki page. Display it; do not parse it.

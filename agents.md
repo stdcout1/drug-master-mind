@@ -156,6 +156,49 @@
   recorded in `outline.json`, never swallowed. Spans are only ever matched
   against `Evidence`, so `PED.md` cannot ground a claim by construction — keep
   it that way rather than adding a rule to a prompt.
+- **A section that copies its evidence is grounded and still wrong, so it is
+  measured after the fact rather than gated before it.** Every grounding check
+  in this repository asks whether a claim is supported by its evidence, and a
+  transcription passes all of them because it *is* the evidence.
+  `transcription_ratio` is the other question: the fraction of twelve-word runs
+  in the finished prose that also appear in the evidence block. Healthy sections
+  sit at 0.01–0.05; a masteron `interactions` section reached 0.81 and published
+  transcript filler and a mis-transcribed drug name at a wholly normal word
+  count. Keep `generation.transcription.max_verbatim_ratio` above the healthy
+  band — 0.30 — because copied *wiki* prose scores 0.27 and reads fine, and
+  paying to rewrite it buys nothing.
+- **A carried `…` is proof, not suspicion.** `prompts._clip` is the only thing
+  that writes that character, and it writes it onto an excerpt it had to cut. One
+  in the finished prose means a clipped excerpt was copied, so it triggers a
+  rewrite on its own regardless of the ratio. Do not introduce a second source of
+  that character, and do not let a cleaner strip it — stripping it would hide the
+  evidence of copying while leaving the truncated sentence in place.
+- The transcription rewrite runs at `generation.transcription.temperature` 0.4
+  rather than the writer's 0.0 on purpose: a retry at zero on a near-identical
+  prompt returns the paragraphs that caused the retry. Its result is kept only
+  when it has fewer clip markers, or the same number and a lower ratio. A
+  rewrite that copies just as much is discarded and the original stands, with
+  `verbatim_ratio` still reporting the failure rather than hiding it.
+- **Debug artifacts are filed under the report's slug, not the display name.**
+  `debug/<slug>/` and `drafts/rag/<slug>.md` name the same report, and `replay`
+  resolves the same way. They did not: the writer keyed off `slugify(drug)`, so
+  "Clomiphene Citrate (Clomid)" wrote to `debug/clomiphene-citrate-clomid/`
+  beside `drafts/rag/clomiphene-citrate.md`, and `replay clomiphene-citrate`
+  looked in a directory that did not exist. `hgh` and `liothyronine-t3` are
+  split the same way on disk. Pass `slug=` through `build_section`,
+  `compose_section` and `MetadataExtractor.extract` rather than re-deriving it.
+- The metadata stage's `except Exception` renders the report with every
+  structured array empty and puts the reason in `stats["metadata_error"]`. That
+  is deliberate and FORMAT.md 9 tells consumers to read that key before
+  reporting a field as empty — but it also means a plain `NameError` in the
+  debug writer reads downstream as "this compound has no esters". Any test that
+  builds a report and asserts on metadata must assert `metadata_error is None`
+  first, or a crash arrives as six unrelated content failures.
+- `stats["llm_calls"]` counts calls; `stats["llm_attempts"]` counts transport
+  attempts, and they differ by exactly `llm_retries`. Both are per report even
+  when a bulk run shares one client. Dossiers written before that was true carry
+  the process total instead — a nine-section report claiming 1152 calls is
+  reading the process, not the report.
 - `claims.min_term_overlap` is a backstop, not a paraphrase detector, and
   raising it back toward 0.5 is a mistake that has already been made once. On
   one section the overreach it exists to catch scored 12% and three grounded
@@ -203,6 +246,74 @@
   and a trenbolone report can be entirely correct while naming one of the three
   esters the corpus documents — which is the whole reason this retrieves
   separately instead of scraping the finished document.
+- **A risk-domain pass reads a narrower window than the other four objectives,
+  and both numbers came from measurement.** `metadata.risk_domains.pass_evidence_limit`
+  is 36 against `metadata.pass_evidence_limit`'s 45, and the domain hydration
+  budget is 6,000 against 12,000. The asymmetry is the argument: identity and
+  dosing are where a miss is unrecoverable, while a domain pass checks a supplied
+  concern vocabulary against passages its own queries ranked. Measured on
+  trenbolone with `work/risk_domain_window.py`, which re-runs retrieval with no
+  model calls and asks whether the passages the previous run's domains cited are
+  still inside the window: 45/12000 kept 37 of 37 at 699,662 prompt characters,
+  36/6000 kept 36 at 485,837, and 24/6000 kept 29 at 355,003. 24 was the first
+  guess and it costs a fifth of the grounded evidence for another 18% of prompt.
+  Do not narrow this further without re-running that harness, and never narrow
+  `metadata.pass_evidence_limit` to match: it is a different question.
+- This narrows the window, never the search. `metadata.retrieval_limit` still
+  returns 60 candidates per domain. A fix for "the domain missed something" is a
+  query or a channel, not a bigger prompt.
+- **A hypothetical question is never evidence, and the guard is a missing wire
+  rather than a rule.** `dmm/ingestion/hype.py` writes questions about facts and
+  indexes them in their own collection; the retrieval channel records its hit
+  against `parent_fact_id` with no payload and no text, so `_hydrate` fetches the
+  real fact and the question string is never assigned to an `Evidence`. Keep it
+  that way. A generated sentence entering the evidence stream is the failure this
+  whole repository is built to prevent, and a prompt instruction is not a defence.
+- **A partial HyPE index is worse than none**, which is why the channel is gated
+  on `hype.enabled` and not on the collection existing. The channel can only lift
+  facts that happen to have questions, so a half-generated index systematically
+  favours whichever slice was generated first -- the same class of defect as the
+  lexical fact index that once held 1,502 of 53,566 facts. Measured on trenbolone
+  with questions for 99 facts, switching it on took retained cited passages from
+  36 to 28. Generate the whole eligible population before enabling it.
+- HyPE generation is opt-in and cached exactly as fact extraction is: one model
+  call per fact, `hype.enabled` false by default, invalidated only by
+  `hype.prompt_version`. `--limit` caps the facts a run works on and `--naming`
+  restricts to one compound, which is what makes "generate for one compound,
+  measure, then decide" possible before a corpus-scale job.
+- **The evidence graph is an index, not a source.** `dmm/retrieval/evidence_graph.py`
+  joins facts to risk domains through the concern spellings already in
+  `config/metadata_objectives.yaml`. Reuse that vocabulary rather than adding a
+  second ontology file: a concept that maps a fact to a domain here must be one
+  some concern under that domain can also accept, or the graph offers candidates
+  for claims no pass could ever ground. The mapping means "this fact mentions a
+  concept this domain covers", never "this compound has this risk".
+- The graph is derived, like the lexical index, and must not fall behind what it
+  describes. `ingest` rebuilds it from the same `all_facts` the fact BM25 index
+  is built from, `rag_pipeline.py graph` rebuilds it from the fact collection
+  with no model calls, and `status` warns when its fact count is below Qdrant's.
+  A derived index that silently searches a smaller corpus is a failure this
+  project has already paid for once.
+- `metadata.risk_domains.graph.enabled` is false, and it is false because it was
+  measured rather than because it was untried. On the current corpus trenbolone
+  retained 36 of 37 cited passages without the channel and 35 with it, and two
+  other compounds were unchanged. The channel claims a slot in the span
+  allocation like any other query, so an unhelpful candidate displaces a useful
+  one. The likely cause is coverage, not design: 8,475 of 39,652 facts carry any
+  risk-domain wording and no trenbolone fact is linked to `cardiovascular`,
+  because the fact corpus covers 39 of 330 transcripts. Re-measure after a larger
+  extraction.
+- Both new channels are named separately in `channel_weights`, `Evidence.channels`
+  and `RetrievalRun.channel_counts`. Do not fold either into another channel's
+  score: a contribution that cannot be counted cannot be justified, and both of
+  these had to be measured before they could be believed.
+- **`Report.stats` counts one report, not the process.** `llm_calls`,
+  `llm_retries` and `embedding_api_calls` are deltas taken across `build`, and
+  `llm_seconds_by_role` says where the time went. They used to be the client's
+  running totals, so bulk dossiers recorded 45, 66, 296 and 1152 calls for the
+  same nine sections and no per-compound cost was readable from any artifact.
+  Anything added to `LocalLLM` that a report should be charged for needs the same
+  snapshot-and-subtract treatment, and every call site passes `role=`.
 - Metadata retrieval calls the existing retriever with its own queries and its
   own `limit` and overrides nothing else. `span_reserve`,
   `max_items_per_source`, `fusion_mode`, the channel weights and hydration are
@@ -294,6 +405,14 @@
   Fixing it means changing the extraction prompt, which means bumping
   `facts.prompt_version` and re-extracting; do not do that casually.
   `work/fact_contradictions.py` measures the shape.
+- **A spelling list in `config/metadata_objectives.yaml` is capped at 24 and the
+  cap is silent.** `_term_map` calls `strings(values, limit=24)`, so the 25th
+  spelling onward is dropped with no warning, no log line and a passing test
+  suite. The `endocrine.assay_interference` list was written at 35 and lost its
+  last eleven — including the three phrasings the corpus actually uses, which
+  were at the end. Count before adding, and order a list most-specific first so
+  that anything the cap eats is the least load-bearing. A concern whose evidence
+  stops grounding for no visible reason is this.
 - Resolve a proposed vocabulary value through its spelling table, never by key
   lookup. The model is told to read the passage, so it answers with the passage's
   words: `monitoring` lost `c-reactive protein`, `red blood cell count` and
@@ -662,6 +781,23 @@
   something to the blood and belongs to `risk_domains` and `monitoring`. The
   direction falls back to `unknown_direction` rather than being inferred from the
   mechanism, and an assay name is held to the same standard as a supporting span.
+- **The array is being retired in schema 6 and its content has already moved to
+  `endocrine.assay_interference`.** It fired on two of nine schema-5 reports,
+  both `estradiol` with `unknown_direction`, for the price of its own retrieval
+  objective and a model call per report. The concern under the risk domain costs
+  nothing, because a domain pass is one model call however many queries feed its
+  window. Keep the concern's spellings in step with `lab_interference_terms`
+  until the array goes, and keep the distinction both encode: "artificially
+  elevated" is deliberately absent from both, because a level an exogenous
+  hormone genuinely raised is the compound working, not the test failing.
+- The two assay queries on the `endocrine` domain are a measured number, not a
+  starting point. Queries are retrieval rather than a model call, but they
+  compete for the domain's 36 window slots: at four, trenbolone lost a
+  previously-cited endocrine passage to buy an assay passage it did not need,
+  since grounding takes one supporting span and not all of them. Re-run
+  `work/risk_domain_window.py` on trenbolone *and* equipoise before adding a
+  third — equipoise reaches no assay passage without these two, so it is the
+  compound that says whether they are still earning their slots.
 - A drug class is a definition, so its span must name the compound. `routes`
   and `forms` fail open when a span names no other compound, which is right for
   them: "inject every other day" in a passage about this compound means this

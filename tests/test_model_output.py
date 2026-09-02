@@ -13,6 +13,8 @@ that was almost entirely usable.
 
 from __future__ import annotations
 
+from collections import defaultdict
+
 from dmm.models.ollama_client import (
     _answers,
     extract_json_object,
@@ -99,12 +101,21 @@ class FakeChat:
     """A LocalLLM whose transport is scripted, so retries can be counted."""
 
     def __init__(self, responses):
+        from dmm.models.ollama_client import LocalLLM
+
         self.responses = list(responses)
         self.calls = 0
         self.attempts = 3
         self.context_window = 4096
         self.call_count = 0
         self.salvaged_json_count = 0
+        # The real accounting, not a stub of it: these tests are about how many
+        # attempts a response costs, which is exactly what `_record` reports.
+        self.retry_count = 0
+        self.seconds_by_role = defaultdict(float)
+        self.calls_by_role = defaultdict(int)
+        self.retries_by_role = defaultdict(int)
+        self._record = LocalLLM._record.__get__(self, FakeChat)
 
     def _chat(self, model, prompt, *, system, options, response_format):
         self.calls += 1

@@ -106,6 +106,7 @@ class Reranker:
                 temperature=0.0,
                 num_predict=400,
                 default={"scores": []},
+                role="rerank",
             )
             for entry in result.get("scores") or []:
                 if not isinstance(entry, dict):

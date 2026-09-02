@@ -20,6 +20,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -222,7 +223,15 @@ class ReportBuilder:
         already_covered: Sequence[str],
         drug_context: str,
         used_evidence: Collection[str] = (),
+        slug: str = "",
     ) -> SectionResult:
+        # Debug artifacts are filed under the report's slug, so `debug/<slug>/`
+        # and `drafts/rag/<slug>.md` name the same report. They did not: the
+        # writer keyed off the display name, so "Clomiphene Citrate (Clomid)"
+        # wrote to `debug/clomiphene-citrate-clomid/` while its report was
+        # `clomiphene-citrate.md`, and `replay clomiphene-citrate` looked in a
+        # directory that did not exist.
+        key = slug or slugify(drug)
         debug = self.debug
         final_k = int(self.config.get("retrieval.final_rerank_k", 45))
         max_queries = int(self.config.get("retrieval.max_queries_per_section", 70))
@@ -239,11 +248,11 @@ class ReportBuilder:
             ped_context=self.ped_context,
             drug_context=drug_context,
         )
-        debug.write_json(drug, section.id, "retrieval_plan", plan.as_dict())
+        debug.write_json(key, section.id, "retrieval_plan", plan.as_dict())
 
         queries = plan.queries[:max_queries]
         run = self.retriever.retrieve(queries, aliases=aliases, demote=used_evidence)
-        debug.write_json(drug, section.id, "retrieval_results", run.as_dict())
+        debug.write_json(key, section.id, "retrieval_results", run.as_dict())
         self.log(
             f"  [retrieve] {section.heading}: {len(queries)} queries -> "
             f"{run.candidates_before_truncation} candidates, {len(run.evidence)} kept"
@@ -264,13 +273,13 @@ class ReportBuilder:
                 iteration=iteration,
             )
             coverage_results.append(result)
-            debug.write_json(drug, section.id, f"coverage_pass_{iteration}", result.as_dict())
+            debug.write_json(key, section.id, f"coverage_pass_{iteration}", result.as_dict())
             remaining = max_queries - len(executed)
             additional = result.additional_queries[:remaining] if remaining > 0 else []
             if not additional:
                 break
             extra = self.retriever.retrieve(additional, aliases=aliases, demote=used_evidence)
-            debug.write_json(drug, section.id, f"additional_results_{iteration}", extra.as_dict())
+            debug.write_json(key, section.id, f"additional_results_{iteration}", extra.as_dict())
             runs.append(extra)
             executed.extend(additional)
             merged = merge_runs(runs, final_k, **fusion)
@@ -288,7 +297,7 @@ class ReportBuilder:
             merged.evidence, drug=drug, section=section, limit=final_k
         )
         debug.write_json(
-            drug,
+            key,
             section.id,
             "final_evidence",
             {
@@ -305,6 +314,7 @@ class ReportBuilder:
             evidence=evidence,
             other_sections=other_sections,
             already_covered=already_covered,
+            slug=key,
         )
 
         return SectionResult(
@@ -327,6 +337,7 @@ class ReportBuilder:
         evidence: Sequence[Evidence],
         other_sections: Sequence[str],
         already_covered: Sequence[str] = (),
+        slug: str = "",
     ) -> tuple[Outline, WrittenSection, dict[str, Any]]:
         """Organize, write, and check one section over evidence already chosen.
 
@@ -336,6 +347,7 @@ class ReportBuilder:
         time, and a change to organizing or writing that is measured against a
         moving evidence set is not measured at all.
         """
+        key = slug or slugify(drug)
         debug = self.debug
         outline = self.organizer.organize(
             drug=drug,
@@ -345,7 +357,7 @@ class ReportBuilder:
             ped_context=self.ped_context,
             already_covered=already_covered,
         )
-        debug.write_json(drug, section.id, "outline", outline.as_dict())
+        debug.write_json(key, section.id, "outline", outline.as_dict())
 
         written = self.writer.write(
             drug=drug,
@@ -361,7 +373,7 @@ class ReportBuilder:
         # text either side of it"; the rendered block answers "what did that
         # look like", which no other artifact can.
         debug.write_json(
-            drug,
+            key,
             section.id,
             "writer_evidence",
             {
@@ -369,13 +381,13 @@ class ReportBuilder:
                 "items": hydration_summary(written.evidence, written.dispositions),
             },
         )
-        debug.write_text(drug, section.id, "writer_evidence.txt", written.evidence_block)
+        debug.write_text(key, section.id, "writer_evidence.txt", written.evidence_block)
 
         claim_record = self._settle_claims(
             drug=drug, section=section, outline=outline, written=written
         )
-        debug.write_json(drug, section.id, "claim_coverage", claim_record)
-        debug.write_text(drug, section.id, "section.md", written.markdown + "\n")
+        debug.write_json(key, section.id, "claim_coverage", claim_record)
+        debug.write_text(key, section.id, "section.md", written.markdown + "\n")
         self.log(
             f"  [write] {section.heading}: {written.word_count} words, "
             f"{len(written.subsection_titles)} subsections"
@@ -416,6 +428,14 @@ class ReportBuilder:
 
     # -- whole report ------------------------------------------------------
     def build(self, drug: str, aliases: Sequence[str] = (), *, slug: str | None = None) -> Report:
+        # Everything counted below is a delta across this one report. The client
+        # is shared across a whole bulk run, so its own counters are running
+        # totals: dossiers on disk record 45, 66, 296 and 1152 `llm_calls` for
+        # the same nine sections, which made per-compound cost unreadable from
+        # the artifacts and any optimisation unmeasurable from them.
+        started = time.perf_counter()
+        report_slug = slug or slugify(drug)
+        opening = self._usage_snapshot()
         sections = self.config.sections()
         headings = [section.heading for section in sections]
         alias_list = [drug, *[alias for alias in aliases if alias and alias.lower() != drug.lower()]]
@@ -436,6 +456,7 @@ class ReportBuilder:
                 already_covered=already_covered,
                 drug_context=drug_context,
                 used_evidence=used_evidence,
+                slug=report_slug,
             )
             results.append(result)
             # Only evidence the writer actually received counts as used; items
@@ -445,15 +466,21 @@ class ReportBuilder:
                 item.doc_id for item in result.evidence if item.label in written_ids
             )
             if result.written and result.written.subsection_titles:
-                already_covered.append(
-                    f"{section.heading}: " + "; ".join(result.written.subsection_titles)
+                # One line per title rather than one semicolon-joined line per
+                # section. The joined form was easy to skim past: 17 of the 27
+                # reports on disk reuse a subsection title, one of them six
+                # times, and a later section cannot avoid a title it never
+                # really read.
+                already_covered.extend(
+                    f"{section.heading} — {title}"
+                    for title in result.written.subsection_titles
                 )
             elif result.written and result.written.markdown:
                 already_covered.append(section.heading)
             if section.seeds_drug_context and result.evidence:
                 drug_context = evidence_digest(result.evidence, limit=12, chars=200)
 
-        metadata = self._extract_metadata(drug, alias_list[1:])
+        metadata = self._extract_metadata(drug, alias_list[1:], slug=report_slug)
         generated_at = datetime.now(UTC).isoformat()
         markdown = self._assemble(drug, alias_list, results, metadata)
         return Report(
@@ -497,11 +524,12 @@ class ReportBuilder:
                     len(result.written.evidence_ids) if result.written else 0
                     for result in results
                 ),
-                "llm_calls": self.llm.call_count,
+                **self._usage_delta(opening, started),
                 # Nonzero means a structured response was cut off and read back
                 # from its complete prefix. The section survived; a num_predict
                 # for that role is too tight.
-                "salvaged_json_responses": getattr(self.llm, "salvaged_json_count", 0),
+                "salvaged_json_responses": getattr(self.llm, "salvaged_json_count", 0)
+                - opening["salvaged"],
                 "planned_details": sum(
                     (result.claim_coverage or {}).get("before", {}).get("planned_details", 0)
                     for result in results
@@ -512,7 +540,39 @@ class ReportBuilder:
                      or {}).get("by_status", {}).get("missing", 0)
                     for result in results
                 ),
-                "embedding_api_calls": self.embedder.api_call_count if self.embedder else None,
+                # How much of the prose is the corpus's own words rather than
+                # the writer's, and how often a heading was written twice. Both
+                # were invisible before: a section that transcribes its evidence
+                # scores a healthy word count, and one masteron run repeated a
+                # subsection title three times without anything noticing.
+                "transcribed_sections": sum(
+                    1
+                    for result in results
+                    if result.written
+                    and (result.written.transcription_repaired or result.written.clipped_spans)
+                ),
+                "max_verbatim_ratio": round(
+                    max(
+                        (
+                            result.written.verbatim_ratio
+                            for result in results
+                            if result.written
+                        ),
+                        default=0.0,
+                    ),
+                    3,
+                ),
+                "repeated_subsection_titles": sum(
+                    count - 1
+                    for count in Counter(
+                        title.strip().lower()
+                        for result in results
+                        if result.written
+                        for title in result.written.subsection_titles
+                        if title.strip()
+                    ).values()
+                    if count > 1
+                ),
                 # What the metadata stage produced, and what it refused. A large
                 # `metadata_rejected` beside a small `metadata_items` is the
                 # extractor overreaching and grounding holding; both being zero
@@ -524,7 +584,63 @@ class ReportBuilder:
             },
         )
 
-    def _extract_metadata(self, drug: str, aliases: Sequence[str]) -> StructuredMetadata:
+    # -- cost accounting ---------------------------------------------------
+    def _usage_snapshot(self) -> dict[str, Any]:
+        """The shared clients' running totals, before this report spends any."""
+        return {
+            "calls": getattr(self.llm, "call_count", 0),
+            "salvaged": getattr(self.llm, "salvaged_json_count", 0),
+            "retries": getattr(self.llm, "retry_count", 0),
+            "embeddings": self.embedder.api_call_count if self.embedder else 0,
+            "seconds_by_role": dict(getattr(self.llm, "seconds_by_role", {})),
+            "calls_by_role": dict(getattr(self.llm, "calls_by_role", {})),
+        }
+
+    def _usage_delta(self, opening: dict[str, Any], started: float) -> dict[str, Any]:
+        """What this report cost, by the job each call was doing.
+
+        `seconds_by_role` is what makes an optimisation arguable from an
+        artifact: a stage that is claimed to be 7m45s should say so here rather
+        than in somebody's notes, and a change that moves the number should be
+        visible in the next dossier without a stopwatch.
+        """
+        before_seconds = opening["seconds_by_role"]
+        before_calls = opening["calls_by_role"]
+        seconds = {
+            role: round(total - before_seconds.get(role, 0.0), 3)
+            for role, total in getattr(self.llm, "seconds_by_role", {}).items()
+            if round(total - before_seconds.get(role, 0.0), 3) > 0
+        }
+        calls = {
+            role: total - before_calls.get(role, 0)
+            for role, total in getattr(self.llm, "calls_by_role", {}).items()
+            if total - before_calls.get(role, 0) > 0
+        }
+        # `llm_calls` counts calls, and a call that had to be retried is still
+        # one call. `LocalLLM.call_count` counts transport attempts, so the two
+        # differ by exactly the retries -- a masteron run read 74 against 72 by
+        # role with no way to tell which number answered which question. The
+        # attempt count is worth keeping, under a name that says what it counts,
+        # because it is what the model was actually asked to do.
+        attempts = getattr(self.llm, "call_count", 0) - opening["calls"]
+        return {
+            # A client that does not track roles still has to report a call
+            # count; falling through to zero would read as "this report was
+            # free" rather than "this client cannot say".
+            "llm_calls": sum(calls.values()) if calls else attempts,
+            "llm_attempts": attempts,
+            "llm_retries": getattr(self.llm, "retry_count", 0) - opening["retries"],
+            "llm_calls_by_role": calls,
+            "llm_seconds_by_role": seconds,
+            "embedding_api_calls": (
+                self.embedder.api_call_count - opening["embeddings"] if self.embedder else None
+            ),
+            "wall_seconds": round(time.perf_counter() - started, 3),
+        }
+
+    def _extract_metadata(
+        self, drug: str, aliases: Sequence[str], *, slug: str = ""
+    ) -> StructuredMetadata:
         """Run the structured-metadata stage, and survive it failing.
 
         A compound whose metadata extraction throws still gets its report. That
@@ -537,7 +653,7 @@ class ReportBuilder:
             return StructuredMetadata(model=self.metadata_extractor.model)
         self.log("[metadata] structured fields")
         try:
-            metadata = self.metadata_extractor.extract(drug=drug, aliases=aliases)
+            metadata = self.metadata_extractor.extract(drug=drug, aliases=aliases, slug=slug)
         except Exception as exc:  # noqa: BLE001 - the report is the deliverable
             self.log(f"  [metadata] failed: {type(exc).__name__}: {exc}")
             return StructuredMetadata(

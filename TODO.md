@@ -931,3 +931,281 @@ overwriting.
 **The point of this ordering is to pay that cost once.** Every item above
 changes what a report contains; running the regeneration before they are all
 done means running it twice.
+
+## 8. Risk-domain retrieval cost — done, with two channels held back
+
+The sixteen risk-domain passes were the largest single block of prefill in a
+report: 45 evidence items and a 12 KB hydration budget each, sixteen times per
+compound, for answers that are a handful of concerns. On the measured trenbolone
+run each domain grounded between zero and five items out of the 45 it was shown.
+
+**What shipped.** A domain pass now reads 36 items with a 6,000-character
+hydration budget, against 45 and 12,000 for the four recall-critical objectives.
+The numbers came from `work/risk_domain_window.py`, which re-runs retrieval with
+no model calls and asks whether the passages the previous run's domains actually
+cited are still inside the window:
+
+| window | hydration | prompt characters | cited passages retained |
+|---|---|---|---|
+| 45 | 12000 | 699,662 | 37 of 37 |
+| 45 | 6000 | 591,029 | 37 of 37 |
+| **36** | **6000** | **485,837** | **36 of 37** |
+| 30 | 6000 | 421,630 | 32 of 37 |
+| 24 | 6000 | 355,003 | 29 of 37 |
+
+24 was the first guess and it is the wrong one: the last 18% of prompt costs a
+fifth of the grounded evidence. This narrows the window, never the search —
+`retrieval_limit` still returns 60 candidates per domain.
+
+With the model in the loop (`work/risk_domain_bench.py`, one process, seed
+pinned) the trenbolone metadata stage went from **496.9s to 434.1s**, of which
+the risk-domain calls went from 212.0s to 185.9s, while emitting the same 13
+domains, the same 47 grounded items, 38 concerns against 36, and 60 rejections
+against 61. Treat the concern count as unchanged rather than improved: a
+different window changes the prompt and so the whole sampling path, and this
+stage is a sampler.
+
+**What was built and is off.** Two recall channels were added to put good
+passages inside the narrower cut, and neither earned its place on this corpus:
+
+- **The evidence graph** (`dmm/retrieval/evidence_graph.py`, `rag_pipeline.py
+  graph`) links facts to risk domains through the concern spellings already in
+  `config/metadata_objectives.yaml`. Trenbolone retained 36 of 37 cited passages
+  without it and 35 with it; clenbuterol and liothyronine were unchanged; it
+  rescued nothing.
+- **HyPE** (`dmm/ingestion/hype.py`, `rag_pipeline.py hype`) writes the questions
+  a fact answers and indexes them as a second representation of it. With
+  questions generated for 99 facts, switching the channel on took retained cited
+  passages from 36 to **28** — a partial question index is not a neutral channel,
+  because it can only lift the facts that happen to have questions.
+
+**Both are corpus problems rather than design problems, and the same corpus
+problem.** Only 8,475 of 39,652 indexed facts carry any risk-domain wording, and
+not one trenbolone fact is linked to `cardiovascular`, because the fact corpus
+covers the wiki and catalog fully but just 39 of 330 transcripts — item 6. Retest
+both after that extraction:
+
+```powershell
+python rag_pipeline.py graph
+python work/risk_domain_window.py trenbolone --graph-candidates 40
+python rag_pipeline.py hype                    # the whole eligible population
+python work/risk_domain_window.py trenbolone --hype-top-k 10
+```
+
+HyPE must not be enabled until generation covers the whole eligible population.
+The gate is `hype.enabled`, deliberately not "the collection exists", because a
+resumable generator leaves a partial index most of the time.
+
+**What is still unmeasured.** The retention figures compare against what an
+earlier run cited, and that run has drifted: today's 45-item baseline itself
+recovers only 37 of the 108 passages the August trenbolone run cited. The
+comparison supports one setting against another on today's corpus, which is the
+question being asked, and it does not support any claim about absolute recall.
+`work/risk_domain_bench.py` is the other half — it runs the stage twice for real
+and diffs emitted domains and concerns — and it should be run on a second and
+third compound class before the bulk regeneration in item 7.
+
+## 9. Two report-quality defects found by reading five fresh reports, and what is left of them
+
+Generating masteron, omega-3-fish-oil, clomiphene-citrate, metformin and bpc-157
+in one bulk process turned up two defects that had been on disk for months, plus
+one gap that is a schema decision rather than a bug.
+
+**Fixed: the writer sometimes transcribes its evidence.** Measured as the
+fraction of twelve-word runs in the finished prose that also appear in the
+evidence block. Median over the 56 sections with debug artifacts is 0.01;
+`masteron/interactions` was 0.81 and published transcript filler, a
+mis-transcribed drug name and four paragraphs ending mid-word on a copied clip
+marker, all at a normal word count. `generation.transcription` now measures every
+section and rewrites the ones over 0.30 or carrying a clip marker, as role
+`transcription_repair`. `tests/test_transcription.py` pins the threshold, the
+retry, the discard rule and the off switch.
+
+**Mitigated, not fixed: repeated subsection titles.** 17 of the 27 reports on
+disk reuse a `###` title; halotestin repeats one six times, and masteron repeated
+one three times with jaccard ≈ 0.40 between the bodies. The organizer's "already
+covered" block had been one semicolon-joined line per section, which is easy to
+skim past; it is now one line per title and the instruction names near-duplicates
+explicitly. `repeated_subsection_titles` is in the stats block so the next bulk
+run says whether that was enough. **It probably is not** — this is a prompt
+mitigation for a model behaviour, and the honest next step is to measure it over
+a full regeneration before deciding whether the organizer needs a deterministic
+guard.
+
+**Not fixed, needs a schema decision: liquid dose units.** An omega-3 dosing
+entry of `{"unit": "tbsp", "value": 1}` and another of `{"unit": "mL", "value":
+5}` were both rejected as `no amount with a supported unit`. `DOSE_UNITS` is a
+closed twelve-member enum of mass, IU and per-kilogram units, and FORMAT.md tells
+consumers they may switch on it exhaustively — so adding a volumetric unit is a
+contract change with a schema bump behind it, not a vocabulary edit. It affects
+every liquid-form compound, which is most of the OTC supplement category. Decide
+before the bulk regeneration in item 7, because that is what fixes the reports.
+
+**Confirmed correct, do not "fix":** `routes: []` on the omega-3 report. The two
+cited passages say the product is "taken with meals" and never name a route, so
+grounding refused `oral` correctly. Adding "with meals" to the `oral` spellings
+would be inference, which is the thing the whole grounding layer exists to
+prevent. FORMAT.md already says `[]` never means "the compound does not have
+this".
+
+**Also verified clean:** none of the corpus's promotional material reaches the
+prose. The omega-3 evidence includes a brand endorsement and "it's linked down
+below in case you want to give that a try"; no report body carries any of it.
+
+## 10. Retire `lab_interferences` in schema 6
+
+**The field does not earn its call.** Across the nine schema-5 reports on disk it
+is populated twice — trenbolone and equipoise — and both records are identical in
+shape:
+
+```json
+{"marker": "estradiol", "direction": "unknown_direction", "evidence_refs": [...]}
+```
+
+`LAB_DIRECTIONS` has four values and the only one ever produced is
+`unknown_direction`, which is the one that carries no information. So the field
+as actually populated says "estradiol, somehow" on two 19-nor compounds and
+nothing at all on the other seven. Its evidence is real — a transcript states
+outright that trenbolone "will count as estrogen… a false estrogen reading" — but
+one true marker on two compounds does not need a top-level array, a closed
+four-member direction vocabulary and a retrieval objective.
+
+**It is not a grounding failure, so tuning will not recover it.**
+`metadata_raw.json` shows the pass returning `{"lab_interferences": []}` on
+masteron, omega-3, clomiphene and metformin. The model proposes nothing;
+grounding never gets the chance to reject anything. The corpus simply does not
+discuss assay interference, which is a reasonable thing for a corpus of lifter
+transcripts and a wiki not to discuss.
+
+**What it costs.** One model call per report inside the `metadata` role, which
+ran 52s per call on metformin. Over the 138 compounds of the item-7 regeneration
+that is roughly two hours of GPU for two estradiol records.
+
+### What removing it involves
+
+Removing a key is a schema bump — FORMAT.md 3 promises a consumer that keys are
+not renamed or repurposed across versions — and the v4→v5 removal of
+`reported_concentrations` and `source_disagreements` is the precedent to copy.
+
+- `REPORT_SCHEMA_VERSION` → 6, with the reasoning comment extended in
+  `dmm/generation/report_builder.py`.
+- Drop `lab_interferences` from `METADATA_FIELDS` and delete `LAB_DIRECTIONS`
+  from `dmm/generation/metadata.py`; drop the `lab_interference` objective from
+  `config/metadata_objectives.yaml` and its grounding branch from
+  `dmm/generation/metadata_grounding.py`.
+- FORMAT.md: delete 6.9, drop `lab direction (4)` from the closed-vocabulary
+  checklist in 9, add the v6 row to the schema table in 3, and drop
+  `lab_interferences` from the v6 key list in 5.
+- **`dmm/report_frontmatter.py` keeps reading it.** A v5 document on disk carries
+  the key and must keep round-tripping, exactly as a v4 document still carries
+  its two dead keys. `normalize` passes unrecognised keys through, so this is
+  already true; the point is not to "tidy" it away. Removing it from the reader
+  would make the reader lossy against the documents it exists to read, which is
+  the mistake that module's docstring was written to prevent.
+- `tests/test_format_doc.py` asserts the version table row; `tests/test_frontmatter.py`
+  pins `REPORT_SCHEMA_VERSION == 5` and needs both a v5 round-trip case and the
+  new constant.
+
+**Do it before the item-7 regeneration, not after** — a bulk run is what rewrites
+every report to the new schema, and doing it in the other order means paying for
+the pass 138 times and then regenerating again.
+
+### The fact has been moved already; the removal is what is left
+
+`endocrine.assay_interference` now exists in `config/metadata_objectives.yaml`,
+with the four assay-targeted queries the endocrine domain needed to reach the
+evidence. **Queries are retrieval, not a model call** — the domain pass is one
+call however many feed its window — so the concern costs nothing per report and
+the `lab_interference` objective's call is now pure saving.
+
+Six of the eight spans that grounded on the trenbolone and equipoise runs match
+the new concern; the two that do not are supporting detail, and one span is
+enough to ground. `tests/test_metadata.py::test_the_endocrine_domain_can_carry_an_assay_interference`
+pins all five load-bearing phrasings plus the negative control that keeps a
+genuinely raised level from reading as a misread test.
+
+### Verified: the evidence reaches the endocrine window, at no cost
+
+Measured on both compounds at the shipped 36-item window. The condition was that
+the estradiol-assay passages land **and** no previously-cited endocrine passage
+be pushed out; the first attempt used four queries and failed the second half, so
+it ships with two:
+
+| queries added | tren endocrine | tren assay | eq endocrine | eq assay |
+|---|---|---|---|---|
+| none | 4/6 | 1/4 | 1/2 | 0/3 |
+| **immunoassay, cross reactivity** | **4/6** | **2/4** | **1/2** | **1/3** |
+| plus assay interference, false estrogen reading | 3/6 | 3/4 | 1/2 | 2/3 |
+
+Grounding needs one supporting span, not all of them, so the third row's extra
+passage is worth less than the endocrine passage it costs trenbolone. Two
+queries, zero displacement, and both compounds keep evidence the concern can
+ground on. Re-measure before adding a third.
+
+Note the `none` row: equipoise reaches **no** assay passage without them, so the
+queries are what make the fact survive the move at all.
+
+### What is left
+
+Run the removal checklist above, regenerate, and confirm trenbolone and equipoise
+still record the fact — as an `endocrine` concern rather than a
+`lab_interferences` entry. That regeneration is the only remaining proof, because
+the concern has never been through a live extraction pass; everything measured so
+far is retrieval and grounding, not the model choosing to emit it.
+
+## 11. Volumetric dose units, for the same schema change as item 10
+
+`DOSE_UNITS` is a closed twelve-member enum — `mcg`, `mg`, `g`, `IU` and eight
+per-kilogram forms — and FORMAT.md 9 tells a consumer it may be switched on
+exhaustively. So a compound the corpus doses by volume cannot be recorded at all.
+On the omega-3 run two entries were refused with `no amount with a supported
+unit`:
+
+```json
+{"unit": "tbsp", "value": 1}
+{"unit": "mL",   "value": 5}
+```
+
+Both are correct refusals against the current contract, and both are real dosing
+the report now does not carry. This is not rare: liquid is the ordinary form for
+fish oil, MCT oil, liquid carnitine, and the research-liquid presentations of
+clenbuterol and T3, which is a large part of the OTC and fat-loss categories.
+
+**Ship it with item 10.** Both are schema changes to the same frontmatter block,
+and one bump costing one regeneration is much cheaper than two.
+
+### The decision, which is not just "add mL"
+
+A volume is not a dose. `5 mL` means nothing without a concentration, and the
+concentration is a separate fact that often is not in the same passage — this is
+exactly the reasoning that removed `reported_concentrations` in v4→v5. Three
+options, in the order they should be considered:
+
+1. **Add `mL` and `tbsp` to `DOSE_UNITS` and stop.** A consumer displays "5 mL"
+   as reported and never converts. Cheapest, honest, and consistent with
+   `injection` being deliberately weaker than `intramuscular` — the record says
+   what the source said. `tbsp` needs a spelling table (`tablespoon`,
+   `tablespoons`, `tbsp`, `tbs`) the way the mass units have one.
+2. **Add them alongside a `basis: volume` marker**, mirroring
+   `basis: body_weight`, so the existing rule "never sum or compare a
+   body-weight figure with an absolute one" extends to volume for free, and a
+   consumer already handling `basis` needs no new branch.
+3. **Do not add them, and record the refusal instead.** Requires nothing new in
+   the contract, but leaves the field silently empty for a whole product class,
+   which is the failure `[]` never means "none" exists to paper over.
+
+Option 1 is the recommendation. Option 2 is better if anything downstream ever
+does arithmetic on doses.
+
+### If it ships
+
+- `ABSOLUTE_DOSE_UNITS` is the wrong home — those are mass and IU. Add a
+  `VOLUME_DOSE_UNITS` tuple and fold it into `DOSE_UNITS` the way
+  `WEIGHT_BASED_DOSE_UNITS` already is, so the "absolute" set keeps its meaning
+  and `normalized.amount_per_week` never derives a volume.
+- FORMAT.md 6.5 states twelve units and 9 lists `dose unit (12)`; both are
+  asserted by `tests/test_format_doc.py` and both need the new count.
+- Spelling tables in `config/metadata_objectives.yaml` for each new unit,
+  remembering the 24-entry cap noted in `agents.md`.
+- A grounding test named for the failure: `5 mL` grounds, and `5 mL` is never
+  reconciled against a `mg` figure in the same entry.

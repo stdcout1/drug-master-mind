@@ -59,6 +59,38 @@ storage:
     url: http://localhost:6333
     chunk_collection: transcript_chunks
     fact_collection: atomic_facts
+    # Questions live apart from the facts they were written about, so the direct
+    # fact-dense channel ranks exactly as it did before they existed -- which is
+    # what makes their contribution measurable rather than assumed.
+    hype_collection: fact_questions
+
+hype:
+  # Hypothetical questions written about each fact and indexed as a second
+  # retrieval representation of it, so a query phrased the way a reader asks can
+  # reach a fact phrased the way a speaker said it.
+  #
+  # Generation is one model call per fact and is opt-in for the same reason
+  # `facts.enabled` is: a corpus-scale model run must never start as a side
+  # effect of another command. `python rag_pipeline.py hype --limit N` walks
+  # forward through the eligible population and is safe to interrupt.
+  #
+  # `enabled` gates the retrieval channel, deliberately not "the collection
+  # exists". Generation is resumable and therefore usually partial, and a partial
+  # question index is not a neutral channel -- it can only lift the facts that
+  # happen to have questions. Measured on trenbolone with questions for 99 of
+  # 39,652 facts, switching it on took retained cited passages from 36 to 28.
+  # Turn it on when the eligible population is covered, and re-measure with
+  # work/risk_domain_window.py.
+  enabled: false
+  model: qwen3.5:4b
+  questions_per_fact: 4
+  num_predict: 512
+  # `domain_relevant` is every fact the evidence graph links to a risk domain --
+  # 8,475 of 39,652 here, and the stage this exists to make cheaper. `all` is a
+  # much larger job for a broader benefit.
+  scope: domain_relevant
+  # Bump when the question prompt changes. Nothing else invalidates the cache.
+  prompt_version: 1
 
 facts:
   # Atomic fact extraction. Reports work with or without facts; when facts are
@@ -82,6 +114,14 @@ retrieval:
   fact_dense_top_k: 10
   fact_lexical_top_k: 10
   entity_top_k: 8
+  # Two optional channels, both off unless their index has been generated and
+  # switched on. `hype_top_k` searches hypothetical questions written about facts
+  # and resolves a hit back to the fact behind it; `graph_top_k` is how many
+  # domain-linked facts the evidence graph may offer a risk-domain pass. Zero
+  # turns either off. See the notes under `metadata.risk_domains.graph` and
+  # `hype` for what each was measured to be worth.
+  hype_top_k: 10
+  graph_top_k: 40
   # Reciprocal-rank-fusion constant. Lower favours top-ranked hits more.
   fusion_k: 60
   final_rerank_k: 45
@@ -131,6 +171,13 @@ retrieval:
     fact_dense: 0.9
     fact_lexical: 0.9
     entity: 0.5
+    # A question about a fact is a paraphrase of it: weaker than the fact's own
+    # embedding matching, but only slightly, since the point is reaching a fact
+    # whose wording the query would never have matched.
+    hype: 0.85
+    # The weakest claim any channel makes -- this fact mentions a concept the
+    # domain covers. Offered so a passage is considered, not preferred.
+    graph: 0.5
   rerank:
     mode: rrf # rrf | llm
     model: qwen3.5:4b
@@ -188,6 +235,36 @@ generation:
   backfill_dispositions: [reserve, belongs_elsewhere, irrelevant]
   # Characters of each evidence item shown to the writer.
   evidence_excerpt_chars: 900
+  # Catching the writer transcribing its evidence instead of reporting from it.
+  #
+  # The failure is rare, severe, and was invisible: a transcribing section keeps
+  # a normal word count and a normal heading structure, so nothing downstream
+  # noticed. What it produces is the corpus's own speech — filler words,
+  # mis-transcribed names, no sentence boundaries — and, where an excerpt had
+  # been cut to fit, paragraphs that end mid-word on the clip marker and run
+  # into the next heading.
+  #
+  # Measured as the fraction of twelve-word runs in the finished prose that also
+  # appear in the evidence block, over the 56 sections with debug artifacts:
+  #
+  #   masteron/interactions        0.81   raw transcript
+  #   equipoise/interactions       0.65   raw transcript
+  #   clenbuterol/adverse-effects  0.33   mixed
+  #   growth-hormone/overview      0.30   mixed
+  #   trenbolone/mechanism         0.27   wiki prose, reads fine
+  #   median of all 56             0.01
+  #
+  # 0.30 clears every healthy section and catches the failures, so a normal
+  # section never spends the extra call. Clip markers are judged on their own:
+  # nothing but a cut excerpt puts one in the prose, so one is enough.
+  # Set repair: false to measure the ratio without paying to fix it.
+  transcription:
+    repair: true
+    repair_clipped: true
+    max_verbatim_ratio: 0.30
+    # Above the writer's 0.0 deliberately — a retry at zero temperature on a
+    # near-identical prompt returns the paragraphs that caused the retry.
+    temperature: 0.4
   # Post-selection hydration: how much of the source text stored either side of
   # a chunk (`chunking.context_chars`) is rendered with it. Small chunks rank
   # well and read badly, and the fix is not a bigger chunk -- it is showing the
@@ -304,6 +381,50 @@ metadata:
     # Off renders `risk_domains: []`, which reads the way every empty array here
     # reads: this document records none.
     enabled: true
+    # What one domain pass reads, and how much source text is rendered around it.
+    # Both sit below the metadata defaults above, and the asymmetry is the point:
+    # identity and dosing are recall-critical, since an ester or a dose that is
+    # never retrieved cannot be recovered later, while a domain pass checks a
+    # supplied concern vocabulary against passages its own queries ranked.
+    #
+    # Set by measurement, not by taste. `work/risk_domain_window.py` re-runs
+    # retrieval with no model calls and asks whether the passages the previous
+    # run's domains were grounded on are still inside the window. On trenbolone:
+    #
+    #   window  hydration  prompt chars  cited passages retained
+    #   45      12000      699,662       37 of 37   (the baseline)
+    #   45       6000      591,029       37 of 37
+    #   36       6000      485,837       36 of 37
+    #   30       6000      421,630       32 of 37
+    #   24       6000      355,003       29 of 37
+    #
+    # 24 looks attractive and is the wrong number: the last 18% of the prompt
+    # costs a fifth of the evidence the domains were grounded on. 36 is where the
+    # curve turns.
+    #
+    # This narrows the *window*, never the search: `retrieval_limit` still
+    # returns 60 candidates per domain, so nothing becomes un-findable.
+    pass_evidence_limit: 36
+    hydration:
+      context_chars: 250
+      context_budget: 6000
+    graph:
+      # The EvidenceGraph names facts already linked to this domain's concern
+      # vocabulary and offers them as extra candidates, merged through the same
+      # fusion and span allocation as every other channel. The graph is never
+      # evidence: the facts it names are, with their ordinary provenance.
+      #
+      # Off, and measured off rather than assumed off. On the current corpus it
+      # changes nothing -- trenbolone retained 36 of 37 cited passages without it
+      # and 35 with it, clenbuterol and liothyronine were identical either way,
+      # and it rescued no passage the other channels missed. That reads as a
+      # corpus problem rather than a design problem: only 8,475 of 39,652
+      # indexed facts carry any risk-domain wording, and the fact corpus covers
+      # the wiki and catalog fully but just 39 of 330 transcripts. Re-measure
+      # after a larger extraction; the harness is one command.
+      # How many candidates it may offer is `retrieval.graph_top_k`, beside the
+      # other channel limits.
+      enabled: false
   # Queries one objective issues. The expansion spends this budget on the bare
   # names first, then every template for the compound itself, then the aliases --
   # so this number decides how much alias breadth there is, never whether the

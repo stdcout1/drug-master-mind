@@ -384,6 +384,21 @@ its source and locator, and which channels fired. It is the fastest way to check
 whether a fact is retrievable before asking why a report omitted it — and to see
 which of the three sources is carrying a given compound.
 
+`status` also reports the evidence graph and the question index beside the chunk
+and fact counts, and warns when either has fallen behind the vector store. Both
+are derived indexes, and a derived index that quietly searches a smaller corpus
+than its partner is a failure mode this project has already paid for once.
+
+```powershell
+python rag_pipeline.py graph          # rebuild the evidence graph, no model calls
+python rag_pipeline.py hype --limit 500   # generate questions for facts, opt-in
+```
+
+`graph` reads the fact payloads already in Qdrant and rebuilds the fact/entity/
+domain index in seconds; `ingest` keeps it current on its own, so this is for
+when `status` says it has drifted. `hype` is a model run and says what it will
+cost before it starts.
+
 ### Why it is built this way
 
 The failure this design targets is silent omission. A report section may depend
@@ -573,6 +588,59 @@ one untitled block. `extract_json_object` now repairs a truncated outer object
 in preference to returning a fragment from inside it, and `salvaged_json_responses`
 in the stats block says when that happened.
 
+### When the writer transcribes instead of writing
+
+Grounding asks whether a claim is supported by its evidence. A section that has
+copied its evidence passes that perfectly, because it *is* the evidence — so the
+one failure grounding cannot see is the writer reproducing its sources instead of
+reporting from them.
+
+It was found by reading a finished masteron report. The `interactions` section
+had a healthy word count, four `###` headings, no error anywhere in the dossier
+and prose like this:
+
+> …you still need ancillaries and over-the-counter supplements to keep your
+> total cholesterol levels in your lipid parameters. under control i don't use
+> scientific evidence to um exclude the azetimibe…
+
+That is a transcript, filler words and all, with a mis-transcribed drug name and
+no sentence boundary. Four of its paragraphs also ended mid-word on `…` — the
+character `prompts._clip` appends to an excerpt it had to cut — and ran straight
+into the next heading.
+
+The measurement is the fraction of twelve-word runs in the finished prose that
+also appear in the evidence block. Twelve consecutive identical words is not a
+shared term of art; it is a sentence being carried across. Over the 56 sections
+with debug artifacts on disk:
+
+| section | ratio | what it reads like |
+|---|---|---|
+| masteron/interactions | 0.81 | raw transcript |
+| equipoise/interactions | 0.65 | raw transcript |
+| clenbuterol/adverse-effects | 0.33 | mixed |
+| growth-hormone/overview | 0.30 | mixed |
+| trenbolone/mechanism | 0.27 | wiki prose, reads fine |
+| median of all 56 | 0.01 | written |
+
+Note the last two. Copying a wiki monograph produces a readable section, and
+copying a transcript does not, so the ratio alone cannot be the whole test —
+which is why a carried clip marker is judged separately. Nothing else in the
+pipeline writes that character, so one of them is proof rather than suspicion.
+
+`generation.transcription.max_verbatim_ratio` defaults to 0.30, above every
+healthy section and below both failures, so an ordinary section never buys the
+extra call. A section over the line is written once more with the failure named,
+as role `transcription_repair`, and the second attempt is kept only if it
+actually reads less like the source — a rewrite that copies just as much has said
+the evidence is the problem, and the first answer at least had the writer's whole
+attention. Set `repair: false` to keep measuring without paying.
+
+Three numbers in the stats block say what happened: `transcribed_sections`,
+`max_verbatim_ratio`, and `repeated_subsection_titles` — the last because 17 of
+the 27 reports on disk reuse a `###` title, one of them six times, and the
+organizer's "already covered" block had been listing whole sections rather than
+the individual titles it was asking about.
+
 ### What the allocation change measured
 
 Same corpus, same prompts, same nine sections, same 45 model calls and eleven
@@ -679,7 +747,8 @@ serves routes well would have handed it over. A class is a definition, and a
 definition names its subject.
 
 `config/metadata_objectives.yaml` holds the four objectives — `identity`,
-`dosing`, `pharmacology`, `lab_interference` — plus one per risk domain (below),
+`dosing`, `pharmacology`, `lab_interference` (being retired; see below) — plus
+one per risk domain (below),
 as deterministic `{drug}` query templates, expanded
 over the compound and its first few aliases the way `seed_queries` are. The
 catalog already records "Trenbolone Acetate" and "Tren Hex" as aliases, so those
@@ -695,6 +764,65 @@ overrides none of the tuning: `span_reserve`, `max_items_per_source`,
 exactly as a section's retrieval leaves them. Recall here comes from asking more
 questions, not from loosening anything, which is what makes it structurally
 unable to change what a section retrieves.
+
+**A risk-domain pass reads a narrower window than the other four, and the
+number was measured rather than chosen.** Sixteen domain prompts rendering 45
+evidence items and 12 KB of hydration each were the largest single block of
+prefill in a report, and each of them grounded between zero and five items out
+of the 45 it was shown. But smaller is not automatically better: the passage a
+domain would have been grounded on can fall outside a narrower cut.
+
+`work/risk_domain_window.py` settles that without a model call. Retrieval is
+deterministic, and the previous run recorded which evidence each domain actually
+cited, so the harness re-runs retrieval under new settings and asks whether
+those passages are still inside the window. On trenbolone:
+
+| window | hydration | prompt characters | cited passages retained |
+|---|---|---|---|
+| 45 | 12000 | 699,662 | 37 of 37 |
+| 45 | 6000 | 591,029 | 37 of 37 |
+| **36** | **6000** | **485,837** | **36 of 37** |
+| 30 | 6000 | 421,630 | 32 of 37 |
+| 24 | 6000 | 355,003 | 29 of 37 |
+
+24 was the first guess and it is the wrong one: the last 18% of the prompt costs
+a fifth of the evidence the domains were grounded on. The shipped setting is 36
+items and a 6,000-character hydration budget — **31% less prompt for one
+passage**. Halving hydration alone drops no items at all, since membership does
+not depend on it.
+
+This narrows the *window*, never the search. `metadata.retrieval_limit` still
+returns 60 candidates per domain, so nothing became un-findable, and the four
+recall-critical objectives keep the full 45: an ester or a dose that is never
+retrieved cannot be recovered at any later stage, and a domain concern that
+misses one passage usually has another.
+
+**And the same measurement with the model in the loop.**
+`work/risk_domain_bench.py` runs the metadata stage twice in one process, seed
+pinned, and diffs what each side emitted. On trenbolone:
+
+| | 45 items, 12 KB | 36 items, 6 KB |
+|---|---|---|
+| metadata stage, seconds | 496.9 | **434.1** |
+| of that, risk-domain calls | 212.0 | **185.9** |
+| domains emitted | 13 | 13 |
+| concerns emitted | 36 | 38 |
+| grounded items | 47 | 47 |
+| rejections | 61 | 60 |
+
+13% off the stage for no loss: the same thirteen domains, the same forty-seven
+grounded items, two more concerns and one fewer rejection. Read the concern
+count as unchanged rather than improved — a different window changes the prompt
+and therefore the whole sampling path, and this stage is a sampler (three
+liothyronine runs once proposed 8, 18 and 5 dose candidates from one index). The
+seed makes a configuration repeatable against itself, not comparable across a
+prompt change.
+
+Read the retention numbers with their caveat. They compare against what a
+previous run cited, so a corpus that has moved since then lowers both columns
+together — on this measurement today's 45-item baseline itself recovers 37 of
+the 108 passages the August run cited. What the comparison supports is one
+setting against another on the same corpus, which is the question being asked.
 
 **Nothing is published because it parsed.** Every item cites evidence and quotes
 it, and `dmm/generation/metadata_grounding.py` applies the same gates
@@ -848,6 +976,109 @@ and no existing report has to be regenerated before the application works: a
 schema-3 document simply reads back with every structured field empty, and a
 schema-4 one keeps the two keys schema 5 removed.
 
+**`lab_interferences` is on its way out, and the fact it carried is not.** Across
+the nine schema-5 reports it fired twice — trenbolone and equipoise — and both
+records read `{"marker": "estradiol", "direction": "unknown_direction"}`.
+`LAB_DIRECTIONS` has four values and the only one ever produced is the one that
+carries no information. It is not a grounding failure that tuning would recover:
+`metadata_raw.json` shows the pass returning `[]` on masteron, omega-3,
+clomiphene and metformin, so the model proposes nothing and grounding never gets
+a chance to refuse it. The corpus does not discuss assay interference, which is a
+fair thing for lifter transcripts and a wiki not to discuss.
+
+The evidence behind those two records is real, so it moves rather than dying:
+`endocrine.assay_interference` is a concern under the risk domain whose pass
+already runs, which makes it free — a domain pass is one model call however many
+queries feed its window. Two assay queries were added to `endocrine` to reach the
+passages, and the number is measured rather than chosen. Endocrine passages the
+domain previously grounded on, against assay passages reaching the 36-item
+window:
+
+| queries added | tren endocrine | tren assay | eq endocrine | eq assay |
+|---|---|---|---|---|
+| none | 4/6 | 1/4 | 1/2 | 0/3 |
+| **immunoassay, cross reactivity** | **4/6** | **2/4** | **1/2** | **1/3** |
+| plus assay interference, false estrogen reading | 3/6 | 3/4 | 1/2 | 2/3 |
+
+Grounding needs one supporting span, not all of them, so the third row buys a
+passage worth less than the endocrine one it costs trenbolone. Two it is. The
+`none` row is why the queries exist at all: without them equipoise reaches no
+assay passage.
+
+Deleting the array itself is a schema bump, and `TODO.md` items 10 and 11 carry
+it together with the other outstanding frontmatter change — volumetric dose
+units, which `DOSE_UNITS` cannot express, so a fish oil dosed by the tablespoon
+has nowhere to land. One bump, one regeneration, both changes.
+
+### Two channels that are built, measured, and off
+
+Narrowing the domain window raised an obvious question: if a passage can fall
+outside the cut, can retrieval be made to put the right ones inside it? Two
+answers were built for that, and the measurement said no to both on this corpus.
+Both ship, both default off, and both are one config value and one harness run
+away from being re-tested when the corpus changes.
+
+**An evidence graph over the atomic facts.** `dmm/retrieval/evidence_graph.py`
+is a SQLite index — facts, their entity labels, and the risk domains whose
+concepts they mention — built from the fact payloads already in Qdrant by
+`python rag_pipeline.py graph`, with no model calls. It answers one question:
+*which facts naming this compound also mention this domain's concepts?* Those
+facts are offered to a domain's retrieval as extra candidates on a channel of
+their own, ranked by how many of the domain's concerns they touch.
+
+It is not GraphRAG and deliberately not: no community summaries, no graph walk,
+no server, no second extraction pass. And it needs no new ontology, because
+`config/metadata_objectives.yaml` already carries a concern vocabulary per
+domain — the same spellings grounding checks an emitted concern against, which
+is what stops the graph offering candidates for a claim no pass could ground.
+The mapping means *this fact mentions a concept this domain covers*, never *this
+compound has this risk*; the graph is an index, and the facts it names are the
+evidence, arriving with ordinary provenance.
+
+On the current corpus it changes nothing. Trenbolone retained 36 of 37 cited
+passages without it and 35 with it; clenbuterol and liothyronine were identical
+either way; it rescued no passage the other channels missed. That reads as a
+corpus problem rather than a design problem: only **8,475 of 39,652** indexed
+facts carry any risk-domain wording, and not one trenbolone fact is linked to
+`cardiovascular` — because the fact corpus covers the wiki and catalog fully but
+just 39 of 330 transcripts (see the extraction backlog in `TODO.md`). The graph
+cannot link what was never extracted.
+
+**HyPE, hypothetical questions over facts.** `dmm/ingestion/hype.py` writes the
+questions each fact answers, embeds them into their own Qdrant collection, and
+adds a retrieval channel that resolves a question hit back to its parent fact.
+A query phrased the way a reader asks and a fact phrased the way a speaker said
+it often do not meet; a question written about the fact meets both.
+
+```powershell
+python rag_pipeline.py graph                       # the eligible population
+python rag_pipeline.py hype --limit 500            # opt-in, resumable
+python rag_pipeline.py hype --naming Trenbolone    # or one compound first
+```
+
+The generated question is never evidence. The channel records its hit against
+`parent_fact_id` with no text at all, so the retriever's existing hydration
+fetches the real fact from the fact store — the question string is never
+assigned to an `Evidence`, and a test asserts it appears in no artifact any
+stage reads. Generation is opt-in and cached exactly as fact extraction is,
+invalidated only by `hype.prompt_version`, and scoped by default to the facts
+the graph links to a risk domain, which is 8,475 rather than 39,652.
+
+Measured on trenbolone with questions generated for 99 facts, **turning the
+channel on made retrieval worse**: retained cited passages fell from 36 to 28.
+That is the finding worth keeping. A partial question index is not a neutral
+channel — it can only lift the facts that happen to have questions, so it
+systematically favours whichever slice was generated first, which is the same
+class of defect as a lexical index holding 3% of the corpus. So the channel is
+gated on `hype.enabled` rather than on the collection existing, and it must not
+be switched on until generation covers the whole eligible population.
+
+Both channels are named separately in `channel_weights`, in `Evidence.channels`
+and in `RetrievalRun.channel_counts`, so `retrieval_results.json` already tells a
+BM25 hit from a dense hit from a HyPE hit from a graph hit. That separation is
+the point: a channel folded into another's score cannot be measured, and these
+two had to be measurable before they could be believed.
+
 ### PED.md is context, not evidence
 
 `PED.md` is passed to the planner, coverage checker, organizer, and writer as
@@ -891,6 +1122,12 @@ debug/trenbolone/metadata/
                            what it retrieved, and whether anything was emitted
   substance_vocabulary.json  what "a different compound" meant on this run
 ```
+
+`retrieval_results.json` distinguishes every channel a passage was reached by,
+including the two optional ones: `hype` for a hit on a question written about a
+fact, and `graph` for a fact the evidence graph linked to this domain. That is
+how "did the new channel contribute anything" is answered from an artifact
+rather than asserted.
 
 `risk_domain_coverage.json` is the one that answers a question the others cannot.
 Only positively supported domains reach the frontmatter, so an absent domain has

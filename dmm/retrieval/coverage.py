@@ -136,6 +136,7 @@ class CoverageChecker:
             temperature=float(self.config.get("generation.coverage_temperature", 0.3)),
             num_predict=int(self.config.get("generation.coverage_num_predict", 1000)),
             default={"gaps": [], "additional_queries": []},
+            role="coverage",
         )
 
         executed_keys = {" ".join(query.lower().split()) for query in executed_queries}

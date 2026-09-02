@@ -922,12 +922,19 @@ class MetadataExtractor:
         retrieval_limit = int(self.config.get("metadata.retrieval_limit", 60))
         evidence_limit = int(self.config.get("metadata.evidence_limit", 180))
 
+        graph_enabled = bool(self.config.get("metadata.risk_domains.graph.enabled", True))
         passes: list[tuple[Objective, list[str], RetrievalRun]] = []
         for objective in self.objectives:
             queries = expand_queries(objective, drug, aliases, query_limit)
             if not queries:
                 continue
-            run = self.retriever.retrieve(queries, aliases=aliases, limit=retrieval_limit)
+            # A domain pass may also be offered facts the evidence graph has
+            # already linked to this compound and this domain. The retriever
+            # owns what that does to the ranking; this only names the domain.
+            domain = domain_of(objective.id) if graph_enabled else ""
+            run = self.retriever.retrieve(
+                queries, aliases=aliases, limit=retrieval_limit, graph_domain=domain
+            )
             passes.append((objective, queries, run))
         evidence = merge_objective_runs(
             [(objective.id, run) for objective, _, run in passes], evidence_limit
@@ -945,19 +952,77 @@ class MetadataExtractor:
             return lab_interference_schema(markers)
         return SCHEMAS[objective_id]
 
+    # -- per-pass budgets --------------------------------------------------
+    #
+    # A risk domain reads a narrower window than an identity or a dosing pass,
+    # and the asymmetry is deliberate. Those two are the recall-critical passes:
+    # an ester or a dose that is never retrieved cannot be recovered by any later
+    # stage, which is what `metadata.retrieval_limit: 60` and a 45-item window
+    # are for. A domain pass asks a yes/no question of a vocabulary it was handed
+    # -- "does the evidence support any of these sixteen cardiovascular concerns"
+    # -- and on a measured run each of the sixteen found between 0 and 5 usable
+    # items in its 45. The rest was prefill nobody read, sixteen times per
+    # compound.
+    @property
+    def domain_evidence_limit(self) -> int:
+        return int(
+            self.config.get(
+                "metadata.risk_domains.pass_evidence_limit",
+                self.config.get("metadata.pass_evidence_limit", 45),
+            )
+        )
+
+    @property
+    def domain_hydration(self) -> tuple[int, int]:
+        """Characters of neighbouring source text a domain pass renders.
+
+        Separate from `metadata.hydration.*` because the two answer different
+        questions of a passage. Hydration exists because a *figure* often sits
+        beside the retrieved sentence rather than inside it -- the ester
+        half-lives case that motivated the feature. A domain concern is normally
+        written in the passage itself, so a domain pass buys less with the same
+        characters.
+        """
+        return (
+            int(
+                self.config.get(
+                    "metadata.risk_domains.hydration.context_chars",
+                    self.config.get("metadata.hydration.context_chars", 250),
+                )
+            ),
+            int(
+                self.config.get(
+                    "metadata.risk_domains.hydration.context_budget",
+                    self.config.get("metadata.hydration.context_budget", 12000),
+                )
+            ),
+        )
+
     # -- extraction --------------------------------------------------------
-    def _common(self, drug: str, evidence: Sequence[Evidence]) -> str:
+    def _common(
+        self,
+        drug: str,
+        evidence: Sequence[Evidence],
+        *,
+        hydration: tuple[int, int] | None = None,
+    ) -> str:
+        context_chars, context_budget = hydration or (
+            int(self.config.get("metadata.hydration.context_chars", 250)),
+            int(self.config.get("metadata.hydration.context_budget", 12000)),
+        )
         return COMMON_RULES.format(
             drug=drug,
             evidence=format_evidence(
                 evidence,
                 excerpt_chars=int(self.config.get("generation.evidence_excerpt_chars", 900)),
-                context_chars=int(self.config.get("metadata.hydration.context_chars", 250)),
-                context_budget=int(self.config.get("metadata.hydration.context_budget", 12000)),
+                context_chars=context_chars,
+                context_budget=context_budget,
             ),
         )
 
-    def _structured(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+    def _structured(
+        self, prompt: str, schema: dict[str, Any], *, role: str = "metadata"
+    ) -> dict[str, Any]:
         return self.llm.structured(
             self.model,
             prompt,
@@ -967,6 +1032,7 @@ class MetadataExtractor:
             num_predict=int(self.config.get("generation.metadata_num_predict", 3000)),
             seed=self.seed,
             default={},
+            role=role,
         )
 
     def _call(self, objective_id: str, drug: str, evidence: Sequence[Evidence]) -> dict[str, Any]:
@@ -982,9 +1048,11 @@ class MetadataExtractor:
             drug=drug,
             domain_label=spec.domain.replace("_", " "),
             concerns="\n".join(f"- {concern}" for concern in concerns),
-            common=self._common(drug, evidence),
+            common=self._common(drug, evidence, hydration=self.domain_hydration),
         )
-        return self._structured(prompt, risk_domain_schema(concerns))
+        return self._structured(
+            prompt, risk_domain_schema(concerns), role="metadata_risk_domain"
+        )
 
     # -- repair --------------------------------------------------------
     @property
@@ -1037,9 +1105,13 @@ class MetadataExtractor:
             drug=drug,
             domain_label=spec.domain.replace("_", " "),
             concerns="\n".join(f"- {concern}" for concern in concerns),
-            common=self._common(drug, evidence),
+            common=self._common(drug, evidence, hydration=self.domain_hydration),
         )
-        return self._structured(f"{base_prompt}\n\n{addendum}", risk_domain_schema(concerns))
+        return self._structured(
+            f"{base_prompt}\n\n{addendum}",
+            risk_domain_schema(concerns),
+            role="metadata_risk_domain",
+        )
 
     def _read_with_repair(
         self,
@@ -1070,7 +1142,9 @@ class MetadataExtractor:
         metadata.repaired += metadata.item_count - before_items
         return repair_result
 
-    def extract(self, *, drug: str, aliases: Sequence[str] = ()) -> StructuredMetadata:
+    def extract(
+        self, *, drug: str, aliases: Sequence[str] = (), slug: str = ""
+    ) -> StructuredMetadata:
         """Run the whole stage for one compound.
 
         Returns a fully-formed ``StructuredMetadata`` in every case, including
@@ -1086,7 +1160,7 @@ class MetadataExtractor:
         evidence, passes = self.retrieve(drug=drug, aliases=alias_list)
         metadata.evidence = [item.provenance() for item in evidence]
         if not evidence:
-            self._write_debug(drug, metadata, passes, {})
+            self._write_debug(slug or drug, metadata, passes, {})
             return metadata
 
         by_label = {item.label: item for item in evidence}
@@ -1126,7 +1200,7 @@ class MetadataExtractor:
                 # are different statements and the field's whole invariant is
                 # the difference between them.
                 spec = self.policy.risk_domains[domain]
-                window = evidence_for(run, evidence, pass_limit)
+                window = evidence_for(run, evidence, self.domain_evidence_limit)
                 result = self._call_domain(spec, drug, window)
                 raw_outputs[objective.id] = result
                 repair_result = self._read_with_repair(
@@ -1172,7 +1246,7 @@ class MetadataExtractor:
             }
             for objective, queries, run in passes
         ]
-        self._write_debug(drug, metadata, passes, raw_outputs, foreign)
+        self._write_debug(slug or drug, metadata, passes, raw_outputs, foreign)
         return metadata
 
     # -- per-pass readers --------------------------------------------------
@@ -1416,7 +1490,7 @@ class MetadataExtractor:
     # -- artifacts ---------------------------------------------------------
     def _write_debug(
         self,
-        drug: str,
+        key: str,
         metadata: StructuredMetadata,
         passes: Sequence[tuple[Objective, list[str], RetrievalRun]],
         raw_outputs: Mapping[str, Any],
@@ -1433,26 +1507,26 @@ class MetadataExtractor:
         if self.debug is None or not self.debug.enabled:
             return
         write = self.debug.write_json
-        write(drug, DEBUG_SECTION, "retrieval_plan", {
+        write(key, DEBUG_SECTION, "retrieval_plan", {
             "objectives": [
                 {"id": objective.id, "description": objective.description, "queries": queries}
                 for objective, queries, _ in passes
             ]
         })
-        write(drug, DEBUG_SECTION, "retrieval_results", {
+        write(key, DEBUG_SECTION, "retrieval_results", {
             objective.id: run.as_dict() for objective, _, run in passes
         })
-        write(drug, DEBUG_SECTION, "final_evidence", {"evidence": metadata.evidence})
-        write(drug, DEBUG_SECTION, "metadata_raw", dict(raw_outputs))
-        write(drug, DEBUG_SECTION, "metadata_grounded", metadata.fields())
-        write(drug, DEBUG_SECTION, "metadata_rejected", {"rejected": metadata.rejected})
+        write(key, DEBUG_SECTION, "final_evidence", {"evidence": metadata.evidence})
+        write(key, DEBUG_SECTION, "metadata_raw", dict(raw_outputs))
+        write(key, DEBUG_SECTION, "metadata_grounded", metadata.fields())
+        write(key, DEBUG_SECTION, "metadata_rejected", {"rejected": metadata.rejected})
         # The searched-and-empty record, in its own artifact because it answers a
         # question the other five cannot: was this domain explored at all? A
         # frontmatter with no `renal` entry and a coverage record saying renal was
         # searched over 41 passages and grounded nothing is a report that looked;
         # without this artifact the two are the same empty list.
         write(
-            drug,
+            key,
             DEBUG_SECTION,
             "risk_domain_coverage",
             {"domains": metadata.domain_coverage},
@@ -1461,7 +1535,7 @@ class MetadataExtractor:
         # stable and reviewable; the fact-entity half grows with extraction, and
         # a refusal that reads oddly is answered by looking at this list rather
         # than by guessing at what was in it.
-        write(drug, DEBUG_SECTION, "substance_vocabulary", {"names": list(foreign_names)})
+        write(key, DEBUG_SECTION, "substance_vocabulary", {"names": list(foreign_names)})
 
 
 def _items(value: Any) -> list[Mapping[str, Any]]:

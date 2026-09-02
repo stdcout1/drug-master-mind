@@ -3192,9 +3192,13 @@ class StubRetriever:
     def __init__(self, evidence: list[Evidence]) -> None:
         self.evidence = evidence
         self.calls: list[tuple[tuple[str, ...], int | None]] = []
+        # Which domain each call named for the graph channel, so a test can
+        # assert that a domain pass offers one and an identity pass does not.
+        self.graph_domains: list[str] = []
 
-    def retrieve(self, queries, *, aliases=(), limit=None, demote=()):
+    def retrieve(self, queries, *, aliases=(), limit=None, demote=(), graph_domain=""):
         self.calls.append((tuple(queries), limit))
+        self.graph_domains.append(graph_domain)
         items = [
             Evidence(
                 doc_id=item.doc_id,
@@ -3579,6 +3583,43 @@ def test_a_domain_pass_is_asked_only_about_its_own_concerns():
     assert "never as" in prompt and "safe" in prompt
 
 
+def test_the_endocrine_domain_can_carry_an_assay_interference():
+    """The home `lab_interferences` is being retired into, with its real evidence.
+
+    That array fired on two of the nine schema-5 reports, both times `estradiol`
+    with `unknown_direction`, and cost its own retrieval objective and a model
+    call per report. The evidence behind it is real, so it moves to a concern
+    under the domain whose pass already runs. These are the spans grounding
+    actually accepted on the trenbolone and equipoise runs; if the spellings are
+    trimmed, or `lab_interference_terms` is deleted along with the array in
+    schema 6, the fact stops being recordable and nothing else says so.
+    """
+    from dmm.generation.metadata_grounding import term_in
+
+    concerns = POLICY.risk_domains["endocrine"].concerns
+    assert "assay_interference" in concerns
+    terms = concerns["assay_interference"]
+
+    for span in (
+        "These will count tren as estrogen. This will give you a false estrogen reading.",
+        "there is cross-reactivity and roughly 0.1% will bind to trenbolone",
+        "The assay used for testing estradiol will not give a false reading when using tren.",
+        "Direct estradiol immunoassays are vulnerable to nonspecificity, reflecting "
+        "steroid cross-reactivity",
+        "shown to interfere with estradiol immunoassays in patients receiving conjugated "
+        "equine estrogens",
+    ):
+        assert any(term_in(term, span) for term in terms), span
+
+    # The distinction the array existed to draw, and the reason the spellings are
+    # the reviewed list rather than anything about tests: a level the compound
+    # genuinely raised is not the assay misreading it.
+    assert not any(
+        term_in(term, "estradiol is artificially elevated by the aromatizing compound")
+        for term in terms
+    ), "a real hormonal change must not read as an interference"
+
+
 def test_a_quotation_stitched_across_an_ellipsis_becomes_two():
     """Measured: a span arrived as two sentences joined by " ... ".
 
@@ -3953,6 +3994,13 @@ def build_report(config, embedder, workspace):
         )
         report = builder.build("boldenone", ["Equipoise"])
         paths = builder.write_outputs(report)
+    # The stage swallows its own exceptions on purpose -- nine sections of
+    # grounded prose are not worth discarding because one JSON response did not
+    # arrive -- so a crash here renders a complete report with every structured
+    # array empty. Without this line a `NameError` in the debug writer surfaced
+    # as six separate tests disagreeing about esters, drug classes and coverage
+    # artifacts, and none of them named the error.
+    assert report.stats.get("metadata_error") is None, report.stats.get("metadata_error")
     return report, paths
 
 
@@ -4409,3 +4457,102 @@ def test_a_first_pass_accepted_dose_survives_a_repair_call_on_a_different_dose()
         "repaired dose must be added beside it, not in place of it"
     )
     assert metadata.repaired == 1
+
+
+# -- what a risk-domain pass reads --------------------------------------------
+#
+# The sixteen domain prompts were the largest single block of prefill in a
+# report: 45 evidence items and 12 KB of hydration each, sixteen times per
+# compound, for answers that are a handful of concerns. They read a narrower
+# window than the four recall-critical objectives now, and these pin the
+# asymmetry -- because narrowing the wrong pass is how an ester or a dose
+# stops being retrievable.
+def _domain_prompt_sizes(config, evidence, routes=()):
+    """Every prompt the extractor built, split by whether it is a domain pass."""
+    _, llm = run_extractor(config, evidence, routes)
+    domain, other = [], []
+    for prompt in llm.structured_prompts:
+        marker = "concerns these passages attribute to"
+        (domain if marker in prompt else other).append(prompt)
+    return domain, other
+
+
+def test_a_risk_domain_pass_reads_a_narrower_window_than_a_dosing_pass():
+    from dmm.config import load_config
+
+    config = load_config(Path("config/pipeline.yaml"))
+    extractor = MetadataExtractor(ScriptedLLM([]), config, retriever=object())
+    assert extractor.domain_evidence_limit < int(config.get("metadata.pass_evidence_limit"))
+    assert extractor.domain_evidence_limit == int(
+        config.get("metadata.risk_domains.pass_evidence_limit")
+    )
+
+
+def test_the_domain_hydration_budget_moves_on_its_own():
+    """Separate from `metadata.hydration.*`, because the two answer different
+    questions of a passage: a figure often sits *beside* the retrieved sentence,
+    while a domain concern is normally written inside it."""
+    from dmm.config import load_config
+
+    config = load_config(Path("config/pipeline.yaml"))
+    extractor = MetadataExtractor(ScriptedLLM([]), config, retriever=object())
+    chars, budget = extractor.domain_hydration
+    assert budget == int(config.get("metadata.risk_domains.hydration.context_budget"))
+    assert budget < int(config.get("metadata.hydration.context_budget"))
+    assert chars == int(config.get("metadata.risk_domains.hydration.context_chars"))
+
+
+def test_narrowing_the_domain_window_leaves_the_other_objectives_alone():
+    """The failure this prevents is a shared budget: identity and dosing are the
+    passes where a miss is unrecoverable, and they must not shrink because the
+    domain passes did."""
+    from dmm.config import load_config
+
+    config = load_config(Path("config/pipeline.yaml"))
+    evidence = [chunk(f"x{index}", MULTI_ESTER) for index in range(60)]
+    domain, other = _domain_prompt_sizes(config, evidence)
+    assert domain and other
+    # Every domain prompt renders fewer evidence blocks than every other pass.
+    def blocks(prompt: str) -> int:
+        return len(re.findall(r"^\[E\d+\]", prompt, flags=re.MULTILINE))
+
+    assert max(blocks(prompt) for prompt in domain) <= int(
+        config.get("metadata.risk_domains.pass_evidence_limit")
+    )
+    assert max(blocks(prompt) for prompt in other) > int(
+        config.get("metadata.risk_domains.pass_evidence_limit")
+    )
+
+
+def test_a_domain_pass_names_its_domain_for_the_graph_and_others_do_not():
+    """The graph channel is a risk-domain feature. A section's retrieval, and the
+    four other metadata objectives, must be exactly what they were."""
+    from dmm.config import load_config
+
+    config = load_config(Path("config/pipeline.yaml"))
+    config.data.setdefault("metadata", {}).setdefault("risk_domains", {}).setdefault(
+        "graph", {}
+    )["enabled"] = True
+    retriever = StubRetriever([chunk("x", MULTI_ESTER)])
+    MetadataExtractor(ScriptedLLM([]), config, retriever=retriever).extract(
+        drug="Trenbolone", aliases=[]
+    )
+    assert retriever.graph_domains[:4] == ["", "", "", ""], "the four objectives name no domain"
+    named = [domain for domain in retriever.graph_domains if domain]
+    assert set(named) <= set(RISK_DOMAINS)
+    assert len(named) == len(RISK_DOMAINS)
+
+
+def test_the_graph_channel_is_off_unless_it_is_asked_for():
+    """Measured off rather than assumed off: on the current corpus it displaced
+    a cited passage and rescued none. Shipping it on would be a change nobody
+    measured."""
+    from dmm.config import load_config
+
+    config = load_config(Path("config/pipeline.yaml"))
+    assert config.get("metadata.risk_domains.graph.enabled") is False
+    retriever = StubRetriever([chunk("x", MULTI_ESTER)])
+    MetadataExtractor(ScriptedLLM([]), config, retriever=retriever).extract(
+        drug="Trenbolone", aliases=[]
+    )
+    assert set(retriever.graph_domains) == {""}
