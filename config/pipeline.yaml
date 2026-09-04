@@ -444,8 +444,13 @@ metadata:
       # domain links, and on trenbolone it injected 27 candidates across 11 of
       # 16 domains to rescue one cited passage (hepatic) and displace another
       # (renal): net retention 33 with it, 33 without. Twenty-seven candidates
-      # is real space inside a 36-item window -- psychiatric took 6 -- so this
-      # stays off on evidence, not pending a third measurement.
+      # is real space inside a 36-item window -- psychiatric took 6.
+      #
+      # That retest is one compound, where the finding it replaced covered
+      # three, so this stays off on evidence that is real but narrower than it
+      # was written up as being. TODO.md item 8a has the clenbuterol,
+      # liothyronine and growth hormone runs that would settle it and the rule
+      # they would be read against; they need no GPU.
       # How many candidates it may offer is `retrieval.graph_top_k`, beside the
       # other channel limits.
       enabled: false

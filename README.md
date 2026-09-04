@@ -1035,13 +1035,13 @@ The mapping means *this fact mentions a concept this domain covers*, never *this
 compound has this risk*; the graph is an index, and the facts it names are the
 evidence, arriving with ordinary provenance.
 
-It changed nothing on the partial corpus, and **it still changes nothing on the
-complete one** — which was the test it was owed. The first measurement was
-discounted as a corpus problem: only 8,475 of 39,652 indexed facts carried any
-risk-domain wording, and not one trenbolone fact was linked to `cardiovascular`,
-because the fact corpus then covered just 39 of 330 transcripts. That excuse is
-gone. The graph now links **37,743 of 168,069** facts through 41,677 domain
-links, and the retest says:
+It changed nothing on the partial corpus, and **it changes nothing on the
+complete one either — on the one compound it has been retested against.** The
+first measurement was discounted as a corpus problem: only 8,475 of 39,652
+indexed facts carried any risk-domain wording, and not one trenbolone fact was
+linked to `cardiovascular`, because the fact corpus then covered just 39 of 330
+transcripts. That excuse is gone — the graph now links **37,743 of 168,069**
+facts through 41,677 domain links — and the retest on trenbolone says:
 
 | | |
 |---|---|
@@ -1052,8 +1052,13 @@ links, and the retest says:
 
 Injecting 27 candidates into windows capped at 36 is real space spent —
 psychiatric took 6, reproductive 5, metabolic 4 — for no net gain. So
-`metadata.risk_domains.graph.enabled` stays `false`, now on evidence rather than
-on a pending retest.
+`metadata.risk_domains.graph.enabled` stays `false`.
+
+Note the scope honestly: the earlier finding covered three compounds and this
+retest covers one, so it is evidence rather than a settled answer. `TODO.md`
+item 8a carries the clenbuterol, liothyronine and growth hormone runs that would
+settle it — retrieval only, no GPU — and the decision rule they would be read
+against.
 
 **HyPE, hypothetical questions over facts.** `dmm/ingestion/hype.py` writes the
 questions each fact answers, embeds them into their own Qdrant collection, and

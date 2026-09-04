@@ -1094,7 +1094,7 @@ overwriting.
 changes what a report contains; running the regeneration before they are all
 done means running it twice.
 
-## 8. Risk-domain retrieval cost — done; the graph is closed, HyPE is untested
+## 8. Risk-domain retrieval cost — the window narrowing, benched and costed
 
 The sixteen risk-domain passes were the largest single block of prefill in a
 report: 45 evidence items and a 12 KB hydration budget each, sixteen times per
@@ -1146,21 +1146,16 @@ passages inside the narrower cut, and neither earned its place on this corpus:
 was linked to `cardiovascular`, because the fact corpus covered the wiki and
 catalog fully but just 39 of 330 transcripts — item 6.
 
-**Item 6 is done and the graph has been retested. It is a design problem.** The
-graph now links **37,743 of 168,069** facts through 41,677 domain links, and
-`work/risk_domain_window.py trenbolone --graph-candidates 40` says:
+**Item 6 is done, and the graph was retested on one compound.** The graph now
+links **37,743 of 168,069** facts through 41,677 domain links, so the corpus
+excuse is spent, and on trenbolone it injected 27 candidates across 11 of 16
+domains to rescue one cited passage and displace another — net retention 33
+either way. `metadata.risk_domains.graph.enabled` stays `false`.
 
-| | |
-|---|---|
-| items the graph injected | 27, across 11 of 16 domains |
-| cited passages rescued | 1 (hepatic, 8 → 9) |
-| cited passages displaced | 1 (renal, 2 → 1) |
-| net retention, with vs without | 33 = 33 |
-
-Twenty-seven candidates pushed into windows capped at 36 — psychiatric 6,
-reproductive 5, metabolic 4 — to rescue one passage and lose another. The corpus
-excuse is spent; `metadata.risk_domains.graph.enabled` stays `false` on evidence
-now, and this line closes rather than staying open for a third retest.
+That is one compound, against the three the original finding used, so it is
+recorded as what it is rather than as a closure. **The full table and the
+measurement that would settle it are in item 8a**, together with the other
+channel, which was never tested at all.
 
 **Read the retention numbers with the harness's own control in front of them.**
 `retained_in_baseline` asks whether today's *45-item baseline* still holds the
@@ -1169,6 +1164,111 @@ passages the baseline run cited, and it holds **41 of 108** — up from the 37 o
 a 75-passage loss to the narrowing; it is 33 of the 41 still reachable at all,
 80%. The corpus has moved under this comparison twice now, and the shipped
 36/6000 setting has never been validated against a stable baseline.
+
+**What is still unmeasured.** The retention figures compare against what an
+earlier run cited, and that run has drifted: today's 45-item baseline itself
+recovers only 37 of the 108 passages the August trenbolone run cited. The
+comparison supports one setting against another on today's corpus, which is the
+question being asked, and it does not support any claim about absolute recall.
+`work/risk_domain_bench.py` is the other half — it runs the stage twice for real
+and diffs emitted domains and concerns.
+
+**It has now been run on the second and third compound class, and the result is
+that one run a side cannot answer the question.** Liothyronine (oral thyroid
+pharmaceutical) and growth hormone (peptide, dosed in IU) against the trenbolone
+run already recorded:
+
+| | tren | liothyronine | growth hormone |
+|---|---|---|---|
+| domains emitted, 45 → 36 | 13 → 13 | **3 → 2** | **5 → 7** |
+| concerns, 45 → 36 | 38 → 36 | 4 → 3 | 10 → 17 |
+| grounded items | 47 → 47 | 17 → 16 | 37 → 39 |
+| stage seconds | 496.9 → 434.1 | **763.0 → 824.3** | **790.0 → 821.8** |
+
+The narrowed window lost `cardiovascular` and its `cardiac_remodeling` concern
+on liothyronine and gained `dermatologic` and `endocrine` with seven more
+concerns on growth hormone. Moving in both directions across three compounds is
+the signature of the sampler, not of the window — which is what the item's own
+caution predicted — so the bench confirms nothing and refutes nothing at one run
+a side. Deciding the window on it would need several runs per side per compound,
+which is a GPU day for a setting whose remaining benefit is prompt size.
+
+**The saving this item shipped has evaporated, and that is the finding.** The
+narrowed side was *slower in wall time on both new compounds*, while its
+risk-domain model time fell 72.2s → 54.3s on liothyronine and was identical
+(104.6s) on growth hormone. The 496.9 → 434.1 gain measured on trenbolone was
+taken when model time dominated the stage; after item 6 it does not. The metadata
+stage is now 14m25s of which 5m44s is retrieval against a 168,069-point
+local-mode collection (item 7). The honest claim for 36/6000 is **31% fewer
+prompt characters** — 671,898 → 465,207, re-measured on the full corpus — and no
+longer a wall-clock saving. Keep the setting; stop describing it as speed.
+
+## 8a. Neither retrieval channel is honestly measured
+
+Both optional channels are off, and neither is off for a reason that has been
+measured to the standard this file applies elsewhere. They are collected here so
+item 8 describes what shipped and this item describes what is still owed.
+
+### The graph, measured on one compound
+
+The *index* covers everything: 37,743 of 168,069 facts linked through 41,677
+domain links, rebuilt after item 6 and confirmed by `status`. The *measurement*
+does not. It is one compound:
+
+| trenbolone, `--graph-candidates 40` | |
+|---|---|
+| candidates the graph injected | 27, across 11 of 16 domains |
+| cited passages rescued | 1 (hepatic, 8 → 9) |
+| cited passages displaced | 1 (renal, 2 → 1) |
+| net retention, with vs without | 33 = 33 |
+
+**That is narrower than the finding it replaced**, which covered trenbolone,
+clenbuterol and liothyronine. It is also narrower than the standard this item
+applies to HyPE below, and than the benches in item 8, which moved in both
+directions across three compounds. The direction is probably right — 27
+candidates spent to rescue one passage and lose another is not a near miss — but
+one compound is not the answer, and it was written up as though it were.
+
+**The measurement, which needs no GPU.** Retrieval only, no model calls, roughly
+7–15 minutes each. Serial: embedded Qdrant holds an exclusive directory lock.
+
+```powershell
+python work/risk_domain_window.py Clenbuterol --graph-candidates 40 `
+  --alias Clen --alias Clembuterol --alias "Clenbuterol Hydrochloride" `
+  --json work/window-clen-graph40.json
+
+python work/risk_domain_window.py Liothyronine --graph-candidates 40 `
+  --alias T3 --alias Cytomel --alias Triiodothyronine `
+  --json work/window-lio-graph40.json
+
+python work/risk_domain_window.py "Growth Hormone" --graph-candidates 40 `
+  --alias HGH --alias GH --alias Somatropin --alias "Human Growth Hormone" `
+  --json work/window-hgh-graph40.json
+```
+
+The alias lists are the ones the real runs used (`work/clen-report-v3.log`,
+`work/t3-report-v3.log`, `work/hgh-report-v3.log`), not invented: alias breadth
+feeds query expansion, so a different list measures different retrieval. Each
+compound's citation baseline is its own `debug/<slug>/metadata` — clenbuterol
+2026-08-31, liothyronine and growth hormone 2026-09-01, all predating the fact
+ingest, which is the situation the trenbolone measurement was taken in.
+
+**Read the control before the result.** `retained_in_baseline` says how much of
+that compound's cited set today's 45-item baseline still holds. Where it is low
+the absolute retention says little, because the corpus moved under it — but the
+with-graph against without-graph difference stays valid, since both sides are
+measured today on one index. That difference is the whole question.
+
+**The decision rule, written before the numbers exist.** The graph earns
+reconsideration if `retained > retained_without_graph` on any compound with no
+displacement elsewhere. Net zero across all three confirms the closure on the
+spread the original finding used, and this item closes. Anything in between is
+mixed, and it stays open rather than being read to taste.
+
+**`graph.enabled` does not move on a result.** Even a positive finding earns a
+deliberate decision, not a config edit buried in a measurement commit. Nothing
+currently argues for turning it on; what is in doubt is only how firmly it can
+be said to be worthless.
 
 ### HyPE has not been tested, and here is the test
 
@@ -1215,12 +1315,16 @@ python work/risk_domain_window.py trenbolone --hype-top-k 10 --json work/window-
 `--hype-top-k` turns the channel on for the measurement without touching
 `hype.enabled`, so nothing about the live configuration changes to run this.
 
-**The baseline it is measured against already exists.**
-`work/window-tren-graph40.json`, taken 2026-09-04 on this corpus: 33 of 108
-cited passages retained, 41 of 108 held by the 45-item baseline itself, 465,207
-prompt characters. That file is a valid baseline only while `status` reports the
-same corpus counts; if it has moved, take the pair fresh by running the harness
-once with `--hype-top-k 0` and once with 10.
+**Take both sides fresh; do not difference against the recorded file.**
+`work/window-tren-graph40.json` records 33 of 108 cited passages retained and
+465,207 prompt characters, and it *cannot be reproduced from this tree*. The
+harness derives its cited set from `debug/<slug>/metadata`, that measurement ran
+against the 2026-08-31 artifacts, and the 2026-09-04 report rerun replaced them
+— 101 distinct cited passages then against 123 now. Differencing a new run
+against that file would compare two different denominators and read as a change
+in the channel. Run the harness twice in the current state instead, once with
+`--hype-top-k 0` and once with 10. The 8/31 artifacts are preserved at
+`work/premeasure-baseline/trenbolone-debug` if the original pair is ever needed.
 
 **What the result has to clear.** Report it exactly as the graph retest above is
 reported — candidates injected, cited passages rescued, cited passages
@@ -1251,44 +1355,6 @@ python work/risk_domain_window.py trenbolone --hype-top-k 10
 HyPE must not be enabled until generation covers the whole eligible population.
 The gate is `hype.enabled`, deliberately not "the collection exists", because a
 resumable generator leaves a partial index most of the time.
-
-**What is still unmeasured.** The retention figures compare against what an
-earlier run cited, and that run has drifted: today's 45-item baseline itself
-recovers only 37 of the 108 passages the August trenbolone run cited. The
-comparison supports one setting against another on today's corpus, which is the
-question being asked, and it does not support any claim about absolute recall.
-`work/risk_domain_bench.py` is the other half — it runs the stage twice for real
-and diffs emitted domains and concerns.
-
-**It has now been run on the second and third compound class, and the result is
-that one run a side cannot answer the question.** Liothyronine (oral thyroid
-pharmaceutical) and growth hormone (peptide, dosed in IU) against the trenbolone
-run already recorded:
-
-| | tren | liothyronine | growth hormone |
-|---|---|---|---|
-| domains emitted, 45 → 36 | 13 → 13 | **3 → 2** | **5 → 7** |
-| concerns, 45 → 36 | 38 → 36 | 4 → 3 | 10 → 17 |
-| grounded items | 47 → 47 | 17 → 16 | 37 → 39 |
-| stage seconds | 496.9 → 434.1 | **763.0 → 824.3** | **790.0 → 821.8** |
-
-The narrowed window lost `cardiovascular` and its `cardiac_remodeling` concern
-on liothyronine and gained `dermatologic` and `endocrine` with seven more
-concerns on growth hormone. Moving in both directions across three compounds is
-the signature of the sampler, not of the window — which is what the item's own
-caution predicted — so the bench confirms nothing and refutes nothing at one run
-a side. Deciding the window on it would need several runs per side per compound,
-which is a GPU day for a setting whose remaining benefit is prompt size.
-
-**The saving this item shipped has evaporated, and that is the finding.** The
-narrowed side was *slower in wall time on both new compounds*, while its
-risk-domain model time fell 72.2s → 54.3s on liothyronine and was identical
-(104.6s) on growth hormone. The 496.9 → 434.1 gain measured on trenbolone was
-taken when model time dominated the stage; after item 6 it does not. The metadata
-stage is now 14m25s of which 5m44s is retrieval against a 168,069-point
-local-mode collection (item 7). The honest claim for 36/6000 is **31% fewer
-prompt characters** — 671,898 → 465,207, re-measured on the full corpus — and no
-longer a wall-clock saving. Keep the setting; stop describing it as speed.
 
 ## 9. Two report-quality defects found by reading five fresh reports, and what is left of them
 
