@@ -78,16 +78,21 @@ hype:
   # exists". Generation is resumable and therefore usually partial, and a partial
   # question index is not a neutral channel -- it can only lift the facts that
   # happen to have questions. Measured on trenbolone with questions for 99 of
-  # 39,652 facts, switching it on took retained cited passages from 36 to 28.
-  # Turn it on when the eligible population is covered, and re-measure with
-  # work/risk_domain_window.py.
+  # the 39,652 facts indexed at the time, switching it on took retained cited
+  # passages from 36 to 28. The corpus has since quadrupled and the coverage
+  # gap with it -- see `scope` below -- so that finding applies more strongly,
+  # not less. Turn it on when the eligible population is covered, and re-measure
+  # with work/risk_domain_window.py.
   enabled: false
   model: qwen3.5:4b
   questions_per_fact: 4
   num_predict: 512
   # `domain_relevant` is every fact the evidence graph links to a risk domain --
-  # 8,475 of 39,652 here, and the stage this exists to make cheaper. `all` is a
-  # much larger job for a broader benefit.
+  # 37,743 of 168,069 now that extraction is complete, against 8,475 of 39,652
+  # when this was written, and the stage this exists to make cheaper. `all` is a
+  # much larger job for a broader benefit. Questions currently exist for 1,959
+  # of the eligible population, so `enabled` below is roughly 5% of the way to
+  # the coverage it requires.
   scope: domain_relevant
   # Bump when the question prompt changes. Nothing else invalidates the cache.
   prompt_version: 1
@@ -402,6 +407,17 @@ metadata:
     # costs a fifth of the evidence the domains were grounded on. 36 is where the
     # curve turns.
     #
+    # What this setting buys is prompt size -- 671,898 to 465,207 characters,
+    # 31%, re-measured on the complete fact corpus. It is no longer a wall-clock
+    # saving: benched against the 45/12000 baseline on liothyronine and growth
+    # hormone the narrowed side was *slower* end to end (763.0 -> 824.3s,
+    # 790.0 -> 821.8s) even though its risk-domain model time fell or held,
+    # because the metadata stage is now dominated by retrieval against a
+    # 168,069-point collection rather than by prefill. The three benched
+    # compounds emitted 13 -> 13, 3 -> 2 and 5 -> 7 domains, moving in both
+    # directions, which is the sampler rather than the window; one run a side
+    # cannot settle it and several would cost a GPU day.
+    #
     # This narrows the *window*, never the search: `retrieval_limit` still
     # returns 60 candidates per domain, so nothing becomes un-findable.
     pass_evidence_limit: 36
@@ -414,14 +430,20 @@ metadata:
       # fusion and span allocation as every other channel. The graph is never
       # evidence: the facts it names are, with their ordinary provenance.
       #
-      # Off, and measured off rather than assumed off. On the current corpus it
-      # changes nothing -- trenbolone retained 36 of 37 cited passages without it
-      # and 35 with it, clenbuterol and liothyronine were identical either way,
-      # and it rescued no passage the other channels missed. That reads as a
-      # corpus problem rather than a design problem: only 8,475 of 39,652
-      # indexed facts carry any risk-domain wording, and the fact corpus covers
-      # the wiki and catalog fully but just 39 of 330 transcripts. Re-measure
-      # after a larger extraction; the harness is one command.
+      # Off, and measured off twice rather than assumed off. On the partial fact
+      # corpus it changed nothing -- trenbolone retained 36 of 37 cited passages
+      # without it and 35 with it, clenbuterol and liothyronine were identical
+      # either way. That was discounted as a corpus problem: only 8,475 of
+      # 39,652 indexed facts carried risk-domain wording, from just 39 of 330
+      # transcripts.
+      #
+      # Extraction is now complete and the retest says the same thing with the
+      # excuse removed. The graph links 37,743 of 168,069 facts through 41,677
+      # domain links, and on trenbolone it injected 27 candidates across 11 of
+      # 16 domains to rescue one cited passage (hepatic) and displace another
+      # (renal): net retention 33 with it, 33 without. Twenty-seven candidates
+      # is real space inside a 36-item window -- psychiatric took 6 -- so this
+      # stays off on evidence, not pending a third measurement.
       # How many candidates it may offer is `retrieval.graph_top_k`, beside the
       # other channel limits.
       enabled: false

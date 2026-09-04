@@ -10,6 +10,14 @@ contains or how reproducibly it is produced. Item 6 is compute, not
 architecture. Item 7 pays the one expensive regeneration, once, after everything
 above it has stopped changing the output. Doing 7 earlier means doing it twice.
 
+**Items 1 to 6 are done.** Item 6 completed on 2026-09-04 — 168,069 facts across
+all 854 sources — and its validation, the two channels item 8 held back for it,
+and the cost figures item 7 plans against were all re-measured against the
+finished corpus. What is left is a store-deployment probe (item 6a), a
+schema decision (items 10 and 11, which ship together), the regeneration itself
+(item 7), and two recorded non-fixes (5a, 9). The one open question that blocks
+nothing else is item 11's choice of how to record a volumetric dose.
+
 **Items 1 to 5 are done and measured against the live index.** The schema is
 final at version 5 and nothing above item 6 is still changing what a report
 contains. They are kept in place rather than deleted because item 7 validates
@@ -241,6 +249,8 @@ One scheduling constraint ties item 6 to the rest: embedded Qdrant holds an
 exclusive directory lock, so an extraction run blocks `report`, `replay`,
 `search` and `status` for its whole duration. Items 6 and 7, and any measurement
 in 1–5 that needs retrieval, are serial with each other whatever the plan says.
+That lock is a property of embedded mode rather than of Qdrant, which is part of
+what item 6a is about.
 
 ---
 
@@ -326,10 +336,12 @@ The interference gate was exercised in both directions on the same marker: one
 describes no interference with a measurement, only an effect on the marker
 itself". That is the distinction the field exists to make.
 
-**Cost, measured rather than estimated.** The metadata stage alone is **7m45s**
-per compound on this machine, and a full nine-section report is **26m36s** —
+**Cost, measured rather than estimated.** The metadata stage alone was **7m45s**
+per compound on this machine, and a full nine-section report **26m36s** —
 against the 13 minutes item 7 was still planning with. `llm_calls` went from
-roughly 48 to 67. See item 7, whose estimate is corrected.
+roughly 48 to 67. Both figures were re-measured after item 6 completed and both
+are now larger, for a reason that is not this item's doing: 14m25s and 36m00s.
+See item 7, whose estimate is corrected there.
 
 ---
 
@@ -664,9 +676,10 @@ generation:
 
 ## 5a. Atomic facts that contradict their own passage
 
-**Status:** confirmed, measured, unfixed. This is a new item, opened by the
-equipoise run, and it sits here because it has to be decided before item 6 spends
-a day extracting more of them.
+**Status:** confirmed, measured, unfixed — and the cheap moment to fix it has
+passed. It was opened by the equipoise run and placed here because it had to be
+decided before item 6 spent a day extracting more of them. Item 6 has since run
+in full; see the closing note below for what that leaves.
 
 **The defect.** From one chunk of `-b31WQQ0OBE` the extractor wrote both:
 
@@ -699,23 +712,78 @@ and above zero. It is not a crisis and it is not nothing.
 **What a fix costs, which is why it is not done here.** The remedy is a rule in
 the extraction prompt — do not restate a conditional without its condition, and
 keep the hedge — and `agents.md` is explicit that changing that prompt means
-bumping `facts.prompt_version`, which invalidates all 53,968 cached facts and
-re-extracts them. That is days of GPU and it is not a decision to make as a side
-effect of a bug hunt.
+bumping `facts.prompt_version`, which invalidates every cached fact and
+re-extracts it. That was 53,968 facts when this was written and is **168,069**
+now that item 6 has run. That is days of GPU and it is not a decision to make as
+a side effect of a bug hunt.
 
-**The cheap thing that should happen anyway.** Item 6 is going to extract 7,818
-more chunks. If the prompt is going to change at all, it should change *before*
-that run rather than after, or the corpus ends up with two populations extracted
-under different rules. That is the scheduling constraint this item exists to
-raise.
+**The cheap thing that should have happened anyway, and the window has closed.**
+This item existed to raise one scheduling constraint: item 6 was going to extract
+7,818 more chunks, and if the prompt was going to change at all it should change
+*before* that run, or the corpus ends up with two populations extracted under
+different rules.
+
+**Item 6 has now run, at `facts.prompt_version: 1`.** The corpus is one
+population, extracted under the unfixed prompt, and the price of the fix is no
+longer days of GPU for the tail — it is re-extracting all **168,069** facts. The
+choice left is therefore binary and should be recorded as a decision rather than
+left to drift: accept a contradiction rate measured under 0.4% of chunks and
+above zero, or spend a full re-extraction on it. Accepting is the recommendation
+— the rate is small, half the detected pairs are false positives, and the same
+prompt edit can ride along with the next `prompt_version` bump made for another
+reason. What must not happen is this item sitting open as though the cheap
+option were still available.
 
 ---
 
-## 6. Finish atomic fact extraction for transcripts
+## 6. Finish atomic fact extraction for transcripts — done
 
-**Status:** 114 of 330 transcripts have facts. No wiki page or catalog record
-has any, and that is the right priority: transcripts are the highest-value
-source in the corpus.
+**Status: complete.** All 854 sources carry facts — 330 transcripts, 79 wiki
+pages, 445 catalog records and stack articles — and `status` reports **168,069
+facts** in both the Qdrant `atomic_facts` collection and the lexical fact index,
+with no divergence warning. The manifest was regenerated 2026-09-04. The
+validation clause at the end of this item has been run and is answered below;
+everything above it is kept as the record of how the run was planned and what it
+cost.
+
+**What the validation found, and it is not what the item predicted.**
+`work/evidence_breadth.py` reads a run's own debug artifacts — no model calls,
+no retrieval — so before and after is a diff of two directories. Trenbolone, the
+2026-08-31 run against 39 fact-extracted transcripts, against a fresh run on the
+complete corpus:
+
+| | 39 transcripts | full corpus |
+|---|---|---|
+| evidence items | 405 | 405 |
+| facts in the window | 137 (34%) | 122 (30%) |
+| distinct documents | 286 | 319 |
+| distinct sources | 85 | 60 |
+| promoted details | 82 | 95 |
+| ...citing a fact | 1 (1%) | 12 (13%) |
+| subsection evidence refs | 127 | 184 |
+| ...facts | 8 (6%) | 30 (16%) |
+
+The fact **share** of the window fell, and it had to: the window is a fixed 45
+items per section, so a four-times-larger fact corpus competes with itself for
+405 slots and displaces chunks rather than adding evidence. Judging this run on
+the share — the obvious reading, and the one this item's own "83 of 405" figure
+invites — would call it a regression. What actually moved is what the organizer
+*does* with the facts: 6% to 16% of subsection references, and 1% to 13% of
+promoted details. That is this item's premise ("a fact is retrieved and judged
+as a unit") reaching the artifact for the first time. One run against one run,
+both stages sampling: a direction, not a coefficient.
+
+**One result went the wrong way and is not explained.** Distinct sources fell
+85 → 60 while distinct documents rose 286 → 319 — more documents, fewer sources.
+Nothing in the stats block names this; `distinct_documents` and
+`max_items_from_one_source` both look healthy. It appeared exactly when the fact
+corpus quadrupled, which fits well-covered transcripts each supplying many
+facts, but that is a hypothesis. Measure a second compound before acting on it.
+
+**The prompt-version window closed while this ran — see item 5a.** The whole
+corpus is extracted at `facts.prompt_version: 1`, so the contradiction fix that
+item 5a wanted to land *before* this run now costs a re-extraction of 168,069
+facts rather than of the tail.
 
 **Treat this as a compute task, not a new architecture task.** The extraction
 system is already resumable and cache-aware and needs no new machinery. It needs
@@ -723,7 +791,8 @@ a GPU and about half a day of not being interrupted for very long. Continue
 extraction across the remaining transcript corpus rather than adding
 source-ordering or source-type filtering machinery.
 
-**Where it stands, measured on the current store.**
+**Where it stood when this item was written** — kept because the estimate below
+was made from it, and the run came in against it.
 
 | | |
 |---|---|
@@ -765,8 +834,9 @@ every ten sources, so a killed run no longer discards its own bookkeeping, and
 `status` now compares the two indexes and warns when they diverge instead of
 printing both numbers and leaving the reader to notice. The repair run made no
 model calls, re-embedded one source's 475 facts (439 of them embedding-cache
-hits), and recovered the 402: both indexes now hold 14,797 chunks and 53,968
-facts and `status` reports no warnings.
+hits), and recovered the 402: both indexes then held 14,797 chunks and 53,968
+facts with no warnings, and after the full extraction they hold 14,799 chunks
+and 168,069 facts, still with none.
 
 **Sequencing within the corpus: transcripts, and do not build machinery to
 reorder it.** `Indexer.loaders()` runs transcripts, then catalog, then wiki, and
@@ -839,6 +909,83 @@ report reads.
 mixture of chunk-level and fact-level evidence is the normal state and reports
 must keep working correctly in it. `README.md`'s **Current limitations** still
 describes the 22-source state; its figures need refreshing when this is done.
+*(Done — the section was rewritten against the finished corpus on 2026-09-04.)*
+
+---
+
+## 6a. Get Qdrant out of embedded local mode, or decide not to
+
+**Status:** open, unmeasured, and it is now the cheapest hour available. This
+item exists because item 6 moved the bottleneck, and item 7's budget is the
+thing that pays for it either way.
+
+**The measurement that opened it.** After extraction the metadata stage is
+14m25s per compound, of which model time is 8m41s (`metadata` 299.6s,
+`metadata_risk_domain` 221.8s). The remaining **~5m44s is retrieval and
+embedding**, against a fact collection that went from 39,652 to 168,069 points.
+Every run prints the store's own warning about it:
+
+```text
+Local mode is not recommended for collections with more than 20,000 points.
+Collection <atomic_facts> contains 168069 points.
+```
+
+The bench numbers say the same thing from the other side: the narrowed
+risk-domain window cut prompt characters by 31% and made the stage *slower* end
+to end on both liothyronine and growth hormone, because prefill is no longer
+what the stage spends its time on. Item 8 took the prompt-side saving already;
+there is no second one to take.
+
+**What it is worth.** ~5m44s per compound over the 138 of item 7 is about
+**13 hours** of the ~83-hour estimate, and that is only the metadata stage —
+the nine section retrievals pay the same tax and are not separately measured
+yet. A second, non-time benefit is structural: the exclusive directory lock that
+serialises every item in this file is a property of embedded mode. In server
+mode `report`, `search`, `status` and an extraction run stop blocking each
+other, and the bulk run stops being a thing that must own the machine.
+
+**What is already true, so this is smaller than it sounds.** `storage.qdrant`
+already carries `mode: local | server` and a `url`, and `open_client` in
+`dmm/retrieval/store.py` is a two-branch function that honours it. Nothing in
+the pipeline is written against embedded mode. This is a container, a config
+line, and a migration — not a code change.
+
+**What is genuinely unknown, in the order it should be answered.**
+
+1. **The speedup, measured rather than assumed.** `work/metadata_probe.py` runs
+   the metadata stage alone in about eight minutes and is exactly the right
+   probe: same compound, same seed, local against server. If the retrieval share
+   does not fall substantially, stop here — the rest of this item is not worth
+   doing for its own sake.
+2. **The migration, and what it costs.** The local-mode on-disk format is the
+   client's, not the server's, so the collections are rebuilt rather than
+   copied. Item 6 established that this needs **no model calls**: the fact cache
+   is what decides whether a source was extracted, and an ordinary `ingest`
+   re-indexes from it. Embeddings are the real question — the repair run
+   re-embedded 475 facts with 439 embedding-cache hits, so the cache covers most
+   of the corpus, but "most" over 168,069 facts is not nothing and should be
+   counted before the run rather than discovered during it.
+3. **Whether retrieval is identical afterwards.** This is the trap. A migration
+   that quietly changes ranking would invalidate every measurement in this file
+   and be attributed to whatever ships next. `work/risk_domain_window.py` is the
+   check that already exists: run it on trenbolone before and after and require
+   the same windows, not merely similar ones. The `pytest` suite passing is not
+   evidence here — it runs against fixtures, not this corpus.
+4. **Payload indexes, which local mode silently ignores.** The test run prints
+   `Payload indexes have no effect in the local Qdrant`, so any filtering the
+   code asks for is being done the slow way today. Whether that matters is worth
+   knowing once the client is one that honours it.
+
+**What would make this not worth doing.** A server is a second process to run,
+back up and keep alive, against a pipeline whose whole design premise is that it
+runs locally with no hosted dependency — `README.md` says so in its first
+paragraphs. If step 1 shows a small gain, the honest outcome is to record the
+number here and keep embedded mode, and item 7 pays 83 hours once. That is a
+legitimate result and this item should not be treated as a foregone conclusion.
+
+**Sequencing.** Do step 1 before the item 7 regeneration, because 13-plus hours
+is worth an eight-minute probe. Do not do steps 2 to 4 *during* the regeneration
+— a store migration and a 138-compound run must not be in flight together.
 
 ---
 
@@ -895,16 +1042,30 @@ python rag_pipeline.py bulk --force
 index.** The old figure of roughly thirteen minutes a compound is stale and the
 new one is not a guess:
 
-| | before | now |
-|---|---|---|
-| metadata stage alone | ~1 min (3 calls) | **7m45s** (20 calls) |
-| full nine-section report | ~13 min | **26m36s** |
-| `llm_calls` per compound | ~48 | 67 |
-| 138 compounds | ~30 h | **~61 h** |
+| | before | after items 1–5 | after item 6 |
+|---|---|---|---|
+| metadata stage alone | ~1 min (3 calls) | 7m45s (20 calls) | **14m25s** (31 calls) |
+| full nine-section report | ~13 min | 26m36s | **36m00s** |
+| `llm_calls` per compound | ~48 | 67 | **77** |
+| 138 compounds | ~30 h | ~61 h | **~83 h** |
 
-Sixty-one hours is two and a half days of GPU, and it is the number to plan the
-bulk run against. Two levers, both already in the configuration and both a real
-trade rather than a free saving:
+**Eighty-three hours is the number to plan the bulk run against**, and the third
+column is not more model work — it is the fact collection. Of the 14m25s
+metadata stage, model time is 8m41s (`metadata` 299.6s, `metadata_risk_domain`
+221.8s), leaving about **5m44s of retrieval and embedding** per compound against
+a collection that went from 39,652 to 168,069 points. Embedded Qdrant prints a
+warning above 20,000 points on every single run and this is what it is warning
+about.
+
+That reorders the levers. The prompt-side saving has already been taken (item 8)
+and is now worth nothing in wall time; **the cheapest remaining hour is a Qdrant
+deployment change, not a narrower window or a shorter prompt.** That is item 6a,
+which is unmeasured and worth about 13 of these 83 hours on the metadata stage
+alone. Its first step is an eight-minute probe, so run it before committing this
+budget — and do not run its migration during the regeneration.
+
+Two levers below, both already in the configuration and both a real trade rather
+than a free saving:
 
 - `metadata.risk_domains.enabled: false` removes 16 retrievals and 16 calls per
   compound and takes the report back to roughly the old cost. It also renders
@@ -979,11 +1140,44 @@ passages inside the narrower cut, and neither earned its place on this corpus:
   passages from 36 to **28** — a partial question index is not a neutral channel,
   because it can only lift the facts that happen to have questions.
 
-**Both are corpus problems rather than design problems, and the same corpus
-problem.** Only 8,475 of 39,652 indexed facts carry any risk-domain wording, and
-not one trenbolone fact is linked to `cardiovascular`, because the fact corpus
-covers the wiki and catalog fully but just 39 of 330 transcripts — item 6. Retest
-both after that extraction:
+**Both were called corpus problems rather than design problems.** Only 8,475 of
+39,652 indexed facts carried any risk-domain wording, and not one trenbolone fact
+was linked to `cardiovascular`, because the fact corpus covered the wiki and
+catalog fully but just 39 of 330 transcripts — item 6.
+
+**Item 6 is done and the graph has been retested. It is a design problem.** The
+graph now links **37,743 of 168,069** facts through 41,677 domain links, and
+`work/risk_domain_window.py trenbolone --graph-candidates 40` says:
+
+| | |
+|---|---|
+| items the graph injected | 27, across 11 of 16 domains |
+| cited passages rescued | 1 (hepatic, 8 → 9) |
+| cited passages displaced | 1 (renal, 2 → 1) |
+| net retention, with vs without | 33 = 33 |
+
+Twenty-seven candidates pushed into windows capped at 36 — psychiatric 6,
+reproductive 5, metabolic 4 — to rescue one passage and lose another. The corpus
+excuse is spent; `metadata.risk_domains.graph.enabled` stays `false` on evidence
+now, and this line closes rather than staying open for a third retest.
+
+**Read the retention numbers with the harness's own control in front of them.**
+`retained_in_baseline` asks whether today's *45-item baseline* still holds the
+passages the baseline run cited, and it holds **41 of 108** — up from the 37 of
+108 recorded above, but nowhere near all of them. So "33 of 108 retained" is not
+a 75-passage loss to the narrowing; it is 33 of the 41 still reachable at all,
+80%. The corpus has moved under this comparison twice now, and the shipped
+36/6000 setting has never been validated against a stable baseline.
+
+HyPE was not retested, deliberately. Its default scope is the domain-linked
+facts, which the same rebuild took from 8,475 to **37,743**, while questions
+exist for **1,959** of them — about 5% covered. The gate says the channel must
+not be switched on until generation covers the eligible population, and a
+partial index measured *worse* (36 → 28), so testing it at 5% would re-measure
+the known defect at four times the old scale. Generating the remainder is a
+model run of its own and belongs in a scheduling decision, not here.
+
+The commands, for when that decision is made:
 
 ```powershell
 python rag_pipeline.py graph
@@ -1002,8 +1196,37 @@ recovers only 37 of the 108 passages the August trenbolone run cited. The
 comparison supports one setting against another on today's corpus, which is the
 question being asked, and it does not support any claim about absolute recall.
 `work/risk_domain_bench.py` is the other half — it runs the stage twice for real
-and diffs emitted domains and concerns — and it should be run on a second and
-third compound class before the bulk regeneration in item 7.
+and diffs emitted domains and concerns.
+
+**It has now been run on the second and third compound class, and the result is
+that one run a side cannot answer the question.** Liothyronine (oral thyroid
+pharmaceutical) and growth hormone (peptide, dosed in IU) against the trenbolone
+run already recorded:
+
+| | tren | liothyronine | growth hormone |
+|---|---|---|---|
+| domains emitted, 45 → 36 | 13 → 13 | **3 → 2** | **5 → 7** |
+| concerns, 45 → 36 | 38 → 36 | 4 → 3 | 10 → 17 |
+| grounded items | 47 → 47 | 17 → 16 | 37 → 39 |
+| stage seconds | 496.9 → 434.1 | **763.0 → 824.3** | **790.0 → 821.8** |
+
+The narrowed window lost `cardiovascular` and its `cardiac_remodeling` concern
+on liothyronine and gained `dermatologic` and `endocrine` with seven more
+concerns on growth hormone. Moving in both directions across three compounds is
+the signature of the sampler, not of the window — which is what the item's own
+caution predicted — so the bench confirms nothing and refutes nothing at one run
+a side. Deciding the window on it would need several runs per side per compound,
+which is a GPU day for a setting whose remaining benefit is prompt size.
+
+**The saving this item shipped has evaporated, and that is the finding.** The
+narrowed side was *slower in wall time on both new compounds*, while its
+risk-domain model time fell 72.2s → 54.3s on liothyronine and was identical
+(104.6s) on growth hormone. The 496.9 → 434.1 gain measured on trenbolone was
+taken when model time dominated the stage; after item 6 it does not. The metadata
+stage is now 14m25s of which 5m44s is retrieval against a 168,069-point
+local-mode collection (item 7). The honest claim for 36/6000 is **31% fewer
+prompt characters** — 671,898 → 465,207, re-measured on the full corpus — and no
+longer a wall-clock saving. Keep the setting; stop describing it as speed.
 
 ## 9. Two report-quality defects found by reading five fresh reports, and what is left of them
 

@@ -1035,14 +1035,25 @@ The mapping means *this fact mentions a concept this domain covers*, never *this
 compound has this risk*; the graph is an index, and the facts it names are the
 evidence, arriving with ordinary provenance.
 
-On the current corpus it changes nothing. Trenbolone retained 36 of 37 cited
-passages without it and 35 with it; clenbuterol and liothyronine were identical
-either way; it rescued no passage the other channels missed. That reads as a
-corpus problem rather than a design problem: only **8,475 of 39,652** indexed
-facts carry any risk-domain wording, and not one trenbolone fact is linked to
-`cardiovascular` — because the fact corpus covers the wiki and catalog fully but
-just 39 of 330 transcripts (see the extraction backlog in `TODO.md`). The graph
-cannot link what was never extracted.
+It changed nothing on the partial corpus, and **it still changes nothing on the
+complete one** — which was the test it was owed. The first measurement was
+discounted as a corpus problem: only 8,475 of 39,652 indexed facts carried any
+risk-domain wording, and not one trenbolone fact was linked to `cardiovascular`,
+because the fact corpus then covered just 39 of 330 transcripts. That excuse is
+gone. The graph now links **37,743 of 168,069** facts through 41,677 domain
+links, and the retest says:
+
+| | |
+|---|---|
+| items the graph injected | 27, across 11 of 16 domains |
+| cited passages it rescued | 1 (hepatic, 8 → 9) |
+| cited passages it displaced | 1 (renal, 2 → 1) |
+| net retention, with vs without | 33 = 33 |
+
+Injecting 27 candidates into windows capped at 36 is real space spent —
+psychiatric took 6, reproductive 5, metabolic 4 — for no net gain. So
+`metadata.risk_domains.graph.enabled` stays `false`, now on evidence rather than
+on a pending retest.
 
 **HyPE, hypothetical questions over facts.** `dmm/ingestion/hype.py` writes the
 questions each fact answers, embeds them into their own Qdrant collection, and
@@ -1062,7 +1073,10 @@ fetches the real fact from the fact store — the question string is never
 assigned to an `Evidence`, and a test asserts it appears in no artifact any
 stage reads. Generation is opt-in and cached exactly as fact extraction is,
 invalidated only by `hype.prompt_version`, and scoped by default to the facts
-the graph links to a risk domain, which is 8,475 rather than 39,652.
+the graph links to a risk domain — **37,743 of 168,069** now that extraction is
+complete, against the 8,475 of 39,652 that scope meant before. Questions exist
+for 1,959 of them, so the eligible population is about 5% covered and the gate
+below applies more strongly than when it was written, not less.
 
 Measured on trenbolone with questions generated for 99 facts, **turning the
 channel on made retrieval worse**: retained cited passages fell from 36 to 28.
@@ -1314,19 +1328,45 @@ command to continue from the saved audio, transcript, or summary chunks.
 
 ## Current limitations
 
-- Atomic fact extraction now covers **all 79 wiki pages and all 445 catalog
-  records/stack articles** (39,652 facts indexed) plus 39 of 330 transcripts;
-  216 transcripts have never been fact-extracted, and 75 more were extracted
-  once but currently show zero facts in the index — a chunk-level cache gap
-  left by the ASR-misspelling correction (see the note on `_facts_cached`'s
-  all-or-nothing-per-source behaviour below). Facts are retrieved alongside
-  chunks and can carry a section — 83 of the 405 evidence items in the
-  trenbolone report are facts — but claim-level granularity is currently
-  concentrated in the wiki/catalog and thin across the transcript corpus.
-  Finishing the remaining 216 transcripts is estimated at roughly 61 hours of
-  GPU-bound extraction and has been deliberately deferred rather than run
-  opportunistically, so it is not silently eaten by an unrelated `--facts`
-  invocation.
+- Atomic fact extraction is **complete across the corpus**: all 854 sources —
+  330 transcripts, 79 wiki pages, 445 catalog records and stack articles —
+  carry facts, and `status` reports **168,069 facts** in both the vector
+  collection and the lexical fact index with no divergence warning. The
+  mixed-granularity state the rest of this section was written against is over;
+  what remains is not coverage but what the pipeline does with the coverage.
+- **A fact reaching the writer and a fact being promoted are different things,
+  and the gap is the real limitation now.** Measured on trenbolone before and
+  after the extraction (`work/evidence_breadth.py`, which reads a run's own
+  debug artifacts and needs no model calls):
+
+  | | 39 of 330 transcripts | full corpus |
+  |---|---|---|
+  | evidence items | 405 | 405 |
+  | facts in the window | 137 (34%) | 122 (30%) |
+  | distinct documents | 286 | 319 |
+  | distinct sources | 85 | 60 |
+  | promoted details | 82 | 95 |
+  | ...citing a fact | 1 (1%) | 12 (13%) |
+  | subsection evidence refs | 127 | 184 |
+  | ...facts | 8 (6%) | 30 (16%) |
+
+  The fact *share* of the window cannot grow, and reading it as the success
+  measure would call this run a regression: the window is a fixed 45 items per
+  section, so a four-times-larger fact corpus competes with itself for the same
+  405 slots and displaces chunks rather than adding evidence. What moved is what
+  the organizer does with those facts — 2.7× at the subsection level and 1 → 12
+  at the detail level. That is the premise atomic extraction was built on
+  ("a fact is retrieved and judged as a unit") appearing in the artifact for the
+  first time. It is one run against one run, and both stages sample, so treat it
+  as a direction and not a coefficient.
+- **Breadth moved in two directions at once and only one of them is good.**
+  Distinct documents rose 286 → 319 while distinct *sources* fell 85 → 60: the
+  same report now reads more documents from fewer sources. No metric in the
+  stats block names this — `distinct_documents` and `max_items_from_one_source`
+  both look healthy — and it appeared at the same moment the fact corpus
+  quadrupled, which is consistent with well-covered transcripts each supplying
+  many facts. Unexplained, unfixed, and worth a second compound before anyone
+  acts on it.
 - Getting a fact in front of the writer used to not guarantee the writer used
   it. Grounded claims, hydration, and the post-write check address that; see
   [Grounded claims and hydration](#grounded-claims-and-hydration). On a full
@@ -1365,12 +1405,24 @@ command to continue from the saved audio, transcript, or summary chunks.
   record exists to make readable. What has not been measured is breadth: two
   compounds is not 138, and the concern vocabularies have only been checked
   against what one steroid's corpus writes.
-- The stage is expensive now. A full report is **26m36s** per compound against
-  roughly 13 minutes before, and the metadata stage alone is **7m45s** of that —
-  sixteen extra retrievals and sixteen extra model calls. Across the 138
-  compounds that clear the evidence floor that is about **61 hours** rather than
-  30. `metadata.risk_domains.enabled: false` takes it back to the old cost and
-  renders `risk_domains: []`; `TODO.md` item 7 carries the trade.
+- The stage is expensive now, and **the cost has moved from the model to
+  retrieval**. A full report is **36m00s** per compound (`wall_seconds` 2159.7,
+  77 `llm_calls`), against 26m36s before the extraction and roughly 13 minutes
+  before the metadata stage existed. The metadata stage alone is **14m25s** of
+  that, against 7m45s. Across the 138 compounds that clear the evidence floor
+  that is about **83 hours** rather than 61, and 30 before that.
+
+  The doubling is not more model work. Of the 14m25s, model time is 8m41s
+  (`metadata` 299.6s plus `metadata_risk_domain` 221.8s, the latter in line with
+  the 185.9s measured when the window was narrowed), leaving roughly **5m44s of
+  pure retrieval and embedding** against a fact collection that went from 39,652
+  to 168,069 points. Embedded Qdrant warns about exactly this above 20,000
+  points on every run. So the lever for the bulk-run budget is the store
+  deployment, not a narrower prompt — the prompt saving has already been taken
+  and is no longer where the time goes.
+  `metadata.risk_domains.enabled: false` still removes 16 retrievals and 16
+  calls per compound and renders `risk_domains: []`; `TODO.md` item 7 carries
+  the trade.
 - Reports on disk are stale with respect to the schema, deliberately. Every
   report in `drafts/rag/` was written under schema 3 or 4 and keeps that
   frontmatter until it is regenerated, because `corpus_fingerprint` covers the
