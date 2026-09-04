@@ -11,9 +11,10 @@ architecture. Item 7 pays the one expensive regeneration, once, after everything
 above it has stopped changing the output. Doing 7 earlier means doing it twice.
 
 **Items 1 to 6 are done.** Item 6 completed on 2026-09-04 — 168,069 facts across
-all 854 sources — and its validation, the two channels item 8 held back for it,
-and the cost figures item 7 plans against were all re-measured against the
-finished corpus. What is left is a store-deployment probe (item 6a), a
+all 854 sources — and its validation, the **evidence graph**, and the cost
+figures item 7 plans against were all re-measured against the finished corpus.
+**HyPE, the other channel item 8 held back, has not been tested**; item 8 now
+carries the procedure and what it would cost. What is left is a store-deployment probe (item 6a), a
 schema decision (items 10 and 11, which ship together), the regeneration itself
 (item 7), and two recorded non-fixes (5a, 9). The one open question that blocks
 nothing else is item 11's choice of how to record a volumetric dose.
@@ -1093,7 +1094,7 @@ overwriting.
 changes what a report contains; running the regeneration before they are all
 done means running it twice.
 
-## 8. Risk-domain retrieval cost — done, with two channels held back
+## 8. Risk-domain retrieval cost — done; the graph is closed, HyPE is untested
 
 The sixteen risk-domain passes were the largest single block of prefill in a
 report: 45 evidence items and a 12 KB hydration budget each, sixteen times per
@@ -1169,19 +1170,80 @@ a 75-passage loss to the narrowing; it is 33 of the 41 still reachable at all,
 80%. The corpus has moved under this comparison twice now, and the shipped
 36/6000 setting has never been validated against a stable baseline.
 
-HyPE was not retested, deliberately. Its default scope is the domain-linked
-facts, which the same rebuild took from 8,475 to **37,743**, while questions
-exist for **1,959** of them — about 5% covered. The gate says the channel must
-not be switched on until generation covers the eligible population, and a
-partial index measured *worse* (36 → 28), so testing it at 5% would re-measure
-the known defect at four times the old scale. Generating the remainder is a
-model run of its own and belongs in a scheduling decision, not here.
+### HyPE has not been tested, and here is the test
 
-The commands, for when that decision is made:
+**State, counted rather than estimated.** The default scope is the domain-linked
+facts, which the graph rebuild took from 8,475 to **37,743**. `storage/hype/`
+holds **1,959 questions covering 491 facts** across 471 sources — **1.3% of the
+eligible population**, not the 5% an earlier draft of this item claimed by
+reading the question count as a fact count.
+
+**The corpus-wide run is not the only way to test this, and treating it as one
+was the mistake.** A partial index is not a neutral channel because it can only
+lift the facts that happen to have questions, so it favours whichever slice was
+generated first — that is why enabling it at 99 facts took retained cited
+passages from 36 to 28. But `rag_pipeline.py hype` has `--naming`, and
+restricting generation to one compound makes the index **complete over the
+population that compound's retrieval draws from**, which is the only population
+a measurement on that compound reads. The objection does not apply to a scoped
+measurement. The flag's own comment in `rag_pipeline.py` says as much:
+
+> Narrow to the facts naming particular compounds. What makes it possible to
+> generate for one compound, measure the channel on it, and only then decide
+> whether the corpus-wide job is worth paying for -- which is the order this
+> feature has to be judged in.
+
+**Sizes, from `EvidenceGraph.domain_fact_ids()` intersected with
+`_facts_naming()`**, against the code's own printed estimate of 1.5 s per call:
+
+| | domain-linked and naming it | generation |
+|---|---|---|
+| trenbolone | 859 | ~21 min |
+| liothyronine | 713 | ~18 min |
+| growth hormone | 1,006 | ~25 min |
+| whole eligible population | 37,743 (37,252 uncached) | **~15.5 h** |
+
+**The procedure.** The evidence graph must be current first — both `--naming`
+and `domain_relevant` resolve through it.
 
 ```powershell
-python rag_pipeline.py graph
-python work/risk_domain_window.py trenbolone --graph-candidates 40
+python rag_pipeline.py graph                     # if status says it has drifted
+python rag_pipeline.py hype --naming Trenbolone  # 859 facts, ~21 min, resumable
+python work/risk_domain_window.py trenbolone --hype-top-k 10 --json work/window-tren-hype.json
+```
+
+`--hype-top-k` turns the channel on for the measurement without touching
+`hype.enabled`, so nothing about the live configuration changes to run this.
+
+**The baseline it is measured against already exists.**
+`work/window-tren-graph40.json`, taken 2026-09-04 on this corpus: 33 of 108
+cited passages retained, 41 of 108 held by the 45-item baseline itself, 465,207
+prompt characters. That file is a valid baseline only while `status` reports the
+same corpus counts; if it has moved, take the pair fresh by running the harness
+once with `--hype-top-k 0` and once with 10.
+
+**What the result has to clear.** Report it exactly as the graph retest above is
+reported — candidates injected, cited passages rescued, cited passages
+displaced, net retention with against without. The channel earns its place only
+if retention *rises* and no cited passage is displaced. Unchanged retention while
+injecting candidates into a 36-item window is precisely the graph's result, and
+it means there what it would mean here.
+
+**One compound is not an answer.** The benches recorded below moved in both
+directions across three compounds. Liothyronine is the second run and should be
+done before any conclusion is drawn; growth hormone is the third if the first
+two disagree.
+
+**The trap.** Generating for one compound and then flipping `hype.enabled` would
+reintroduce the partial-index defect for all 137 other compounds — every one of
+them would be ranked against a question index that covers a rival. The bounded
+run is a **measurement, not a rollout**. `hype.enabled` flips only once the whole
+eligible population is covered, which is the ~15.5 h job above, and that is the
+decision this test exists to inform.
+
+The commands for the corpus-wide run, for when that decision is made:
+
+```powershell
 python rag_pipeline.py hype                    # the whole eligible population
 python work/risk_domain_window.py trenbolone --hype-top-k 10
 ```

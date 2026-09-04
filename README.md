@@ -1074,9 +1074,12 @@ assigned to an `Evidence`, and a test asserts it appears in no artifact any
 stage reads. Generation is opt-in and cached exactly as fact extraction is,
 invalidated only by `hype.prompt_version`, and scoped by default to the facts
 the graph links to a risk domain — **37,743 of 168,069** now that extraction is
-complete, against the 8,475 of 39,652 that scope meant before. Questions exist
-for 1,959 of them, so the eligible population is about 5% covered and the gate
-below applies more strongly than when it was written, not less.
+complete, against the 8,475 of 39,652 that scope meant before. The cache holds
+1,959 questions covering **491 facts**, so the eligible population is **1.3%**
+covered and the gate below applies more strongly than when it was written, not
+less. The channel has not been re-measured on the finished corpus; `TODO.md`
+item 8 carries the scoped test that would do it without the ~15.5-hour
+corpus-wide generation, and what its result would have to clear.
 
 Measured on trenbolone with questions generated for 99 facts, **turning the
 channel on made retrieval worse**: retained cited passages fell from 36 to 28.

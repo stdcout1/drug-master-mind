@@ -90,9 +90,11 @@ hype:
   # `domain_relevant` is every fact the evidence graph links to a risk domain --
   # 37,743 of 168,069 now that extraction is complete, against 8,475 of 39,652
   # when this was written, and the stage this exists to make cheaper. `all` is a
-  # much larger job for a broader benefit. Questions currently exist for 1,959
-  # of the eligible population, so `enabled` below is roughly 5% of the way to
-  # the coverage it requires.
+  # much larger job for a broader benefit. The cache currently holds 1,959
+  # questions covering 491 facts, so `enabled` below is 1.3% of the way to the
+  # coverage it requires -- and covering the rest is about 15.5h at one model
+  # call each. TODO.md item 8 has a per-compound test that measures the channel
+  # without paying that first.
   scope: domain_relevant
   # Bump when the question prompt changes. Nothing else invalidates the cache.
   prompt_version: 1
