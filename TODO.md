@@ -1086,6 +1086,51 @@ partly non-deterministic, and nothing in the code specifies it.** The
 compatibility risk to be justified, and the batched path is the first thing that
 would make these windows reproducible run to run.
 
+### Corrected on three compounds: the tie explanation does not generalise
+
+The paragraph above was written from trenbolone alone and **overstated its
+case**. Repeating the diff on liothyronine and growth hormone, and then checking
+every differing pair across all three:
+
+| | identical | reordered | membership changed |
+|---|---|---|---|
+| trenbolone | 11/16 | 2 | 3 |
+| liothyronine | **15/16** | 1 | **0** |
+| growth hormone | 11/16 | 2 | 3 |
+
+**37 of 48 windows are byte-identical.** Of the 18 differing pairs examined,
+**5 are bit-identical vectors and 13 are not.**
+
+Split by kind, because the two are not comparable:
+
+- **Membership changes: 5 of 6 are bit-identical duplicates.** Those are
+  benign — two facts indistinguishable to any dense retriever trading places.
+  **One is not:** growth hormone `dermatologic`, where the gained and lost
+  documents differ by 2.388e-02. That one is a real change of evidence and is
+  **unexplained**.
+- **Reorderings: 12 pairs, none bit-identical.** These are adjacent
+  transpositions of genuinely different documents — a chunk and a fact swapping
+  rank, for instance. Their *fused* scores must have been close to flip, but
+  "close" is not "equal", and the harness records no scores, so whether these
+  are ties is **not established**. The earlier claim that every difference was a
+  tie rested on trenbolone's three membership pairs and did not test the
+  reorderings at all.
+
+**So the bar is not met.** The batched path is not proven ranking-equivalent: it
+changes the relative order of documents that are not identical, and on one
+window it changes which evidence is present. `storage.dense_backend` stays
+`qdrant`.
+
+**What would settle it**, and it is small: `risk_domain_window.py` records
+`keys` but not scores. Emitting the fused score beside each key makes the
+question mechanical — a reordering whose two documents carry equal fused scores
+is a tie and is safe; one whose scores differ is a behaviour change and is not.
+That is the measurement to take before this is reconsidered, and it is cheaper
+than any of the runs already done.
+
+**What is not in doubt** is the speed: 68.7x on the dense channel, ~34.5 hours
+of a 115-hour regeneration. The prize is real and unclaimed.
+
 ### Why there are so many ties: the corpus has duplicate facts
 
 Measured over the whole fact collection: **8,593 redundant copies in 7,940
