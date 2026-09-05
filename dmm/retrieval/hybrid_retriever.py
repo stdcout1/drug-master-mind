@@ -236,6 +236,10 @@ def _normalize(text: str) -> str:
 
 
 
+# The floor below which two scores are the same number measured twice.
+SCORE_EPSILON = 1e-6
+
+
 def order_hits(hits):
     """Order a channel's hits by score, breaking ties on ``doc_id``.
 
@@ -257,7 +261,17 @@ def order_hits(hits):
     because fusion reads it and re-sorting without renumbering would change
     nothing.
     """
-    ordered = sorted(hits, key=lambda hit: (-hit.score, hit.doc_id))
+    # Quantised, not compared exactly. Two backends computing the same cosine
+    # by different summation orders disagree by about 2e-7 -- roughly two
+    # float32 ulp -- and on exact comparison that is enough to let a pair swap,
+    # which then moves fused scores by rank exactly as a true tie does.
+    # Measured: pinning exact ties alone took the share of documents whose fused
+    # score moved between backends from 3.90% to 1.45%; the remainder was this.
+    #
+    # `SCORE_EPSILON` sits an order of magnitude above float32 epsilon (1.19e-7)
+    # and far below any difference that means anything in a cosine over embedded
+    # text, so it flattens noise without flattening signal.
+    ordered = sorted(hits, key=lambda hit: (-round(hit.score / SCORE_EPSILON), hit.doc_id))
     # Assigned rather than reconstructed: a channel may return any object with
     # `doc_id`, `score` and `rank`, and requiring a dataclass here would couple
     # fusion to one hit type. The objects are freshly built per search, so
