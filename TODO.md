@@ -1018,6 +1018,45 @@ machine that is idle overnight.
 against the copy.** If the window diff comes back identical, it lands and every
 future run is cheap. If it does not, nothing was lost.
 
+### The spike is done, and batched retrieval is semantically identical
+
+`work/batched_dense_spike.py`, run against a read-only copy of `storage/` while
+the regeneration held the live lock — which is the read-replica trick working as
+advertised. 50 real queries through the real embedder, top-10, against all
+168,069 facts:
+
+| | |
+|---|---|
+| shipped path, one query at a time | 50.9 s |
+| batched, one matmul | **0.74 s** |
+| speedup | **68.7x** |
+| identical top-10 as a set | 49 / 50 |
+| identical top-10 *in order* | 29 / 50 |
+| mean overlap | 99.8% |
+
+**The 21 reorderings are exact ties, not disagreements.** Measured directly: the
+score gap between the two documents at every swap point is **0.000e+00** — not
+small, zero — on all 22 measured cases, and the largest score difference on any
+shared document is **2.383e-07**, about two float32 ulp. The two paths compute
+the same cosine to the precision of the type and differ only in how they order
+documents whose scores are bit-identical. One query in fifty has a different
+top-10 *set*, which is the same phenomenon landing across the k boundary.
+
+**That makes it adoptable, and it argues for going further than parity.** Rank
+feeds RRF fusion (`record()` contributes `weight / (fusion_k + rank + 1)`), so a
+tie ordered differently does change a document's fused score — symmetrically,
+and only against a document it is tied with. The shipped path breaks those ties
+by whatever order the scan happens to produce, which is not specified anywhere.
+A batched implementation should sort by `(-score, doc_id)` and be **more**
+reproducible than what it replaces, rather than merely as reproducible.
+
+**What is still owed before this ships.** This measured the fact collection's
+dense channel in isolation. A real implementation has to keep `_hydrate`'s
+payload fetch working, leave the chunk collection and the lexical channels
+untouched, and be validated end to end on `work/risk_domain_window.py --json` —
+ordered `keys` arrays, not the printed table. And the `dense_backend` switch does
+not go under `retrieval:`, which is inside `corpus_fingerprint`.
+
 **One trap for whoever implements it.** A `dense_backend` switch must NOT go
 under the `retrieval:` block — that block is inside `corpus_fingerprint`
 (`bulk.py:139-160`) and touching it stales every report on disk. And if a store
