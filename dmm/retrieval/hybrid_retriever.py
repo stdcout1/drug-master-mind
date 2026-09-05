@@ -42,6 +42,7 @@ from typing import Any, Collection, Sequence
 
 from dmm.models.embeddings import Embedder
 from dmm.retrieval.bm25 import BM25Index
+from dmm.retrieval.matrix_index import index_from_store
 from dmm.retrieval.store import VectorStore
 
 # Provenance keys that exist only for a given source type.
@@ -262,6 +263,22 @@ class HybridRetriever:
         self.hype_store = hype_store
         self.graph = graph
         self.config = config
+        # Read the collections into one array each when asked for. Costs one
+        # scroll per collection at construction -- about 51s for the 168,069
+        # facts -- and repays it after roughly a hundred queries, against the
+        # 1,335 a single report issues. Off by default, so a run that does not
+        # ask for it pays nothing and behaves exactly as before.
+        backend = str(config.get("storage.dense_backend", "qdrant")).lower()
+        self.chunk_matrix = (
+            index_from_store(chunk_store)
+            if backend == "matrix" and chunk_store is not None
+            else None
+        )
+        self.fact_matrix = (
+            index_from_store(fact_store)
+            if backend == "matrix" and fact_store is not None
+            else None
+        )
         self.weights = {
             **DEFAULT_CHANNEL_WEIGHTS,
             **(config.get("retrieval.channel_weights") or {}),
@@ -314,11 +331,27 @@ class HybridRetriever:
             self.channel_seconds[name] += perf_counter() - started
             self.channel_calls[name] += 1
 
-    def _dense(self, store: VectorStore | None, vector: Sequence[float], top_k: int, name: str = "dense"):
-        if store is None or top_k <= 0:
+    @staticmethod
+    def _dense_hits(store, index, vector: Sequence[float], top_k: int):
+        """One query's dense hits, from the matrix index when there is one.
+
+        The single place that decides which backend answers, so the choice
+        cannot drift between the chunk and fact channels. When ``index`` is
+        ``None`` this is exactly the call the retriever has always made.
+        """
+        if top_k <= 0:
+            return []
+        if index is not None:
+            return index.search(vector, top_k)
+        if store is None:
+            return []
+        return store.search(vector, top_k)
+
+    def _dense(self, store: VectorStore | None, vector: Sequence[float], top_k: int, name: str = "dense", index=None):
+        if (store is None and index is None) or top_k <= 0:
             return []
         with self._timed(name):
-            return store.search(vector, top_k)
+            return self._dense_hits(store, index, vector, top_k)
 
     def _lexical(self, index: BM25Index | None, query: str, top_k: int, name: str = "lexical"):
         if index is None or top_k <= 0:
@@ -412,10 +445,18 @@ class HybridRetriever:
 
         for query, vector in zip(clean_queries, vectors):
             before = len(scores)
-            for hit in self._dense(self.chunk_store, vector, dense_k, "chunk_dense"):
-                record("chunk", hit.doc_id, hit.rank, "chunk_dense", query, hit.payload, hit.payload.get("text"))
-            for hit in self._dense(self.fact_store, vector, fact_dense_k, "fact_dense"):
-                record("fact", hit.doc_id, hit.rank, "fact_dense", query, hit.payload, hit.payload.get("text"))
+            for hit in self._dense(self.chunk_store, vector, dense_k, "chunk_dense", self.chunk_matrix):
+                # `or None`, because an empty payload is *absent*, not known. The
+                # matrix backend carries no payloads -- it holds vectors -- and
+                # recording `{}` marked the document as hydrated, so `_hydrate`
+                # skipped it, the text never arrived and the evidence was
+                # dropped. Every dense hit vanished from the run while the
+                # channel counts still looked healthy.
+                record("chunk", hit.doc_id, hit.rank, "chunk_dense", query,
+                       hit.payload or None, (hit.payload or {}).get("text") or None)
+            for hit in self._dense(self.fact_store, vector, fact_dense_k, "fact_dense", self.fact_matrix):
+                record("fact", hit.doc_id, hit.rank, "fact_dense", query,
+                       hit.payload or None, (hit.payload or {}).get("text") or None)
             for hit in self._lexical(self.chunk_index, query, lexical_k, "chunk_lexical"):
                 record("chunk", hit.doc_id, hit.rank, "chunk_lexical", query)
             for hit in self._lexical(self.fact_index, query, fact_lexical_k, "fact_lexical"):

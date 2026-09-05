@@ -285,3 +285,34 @@ sections:
 @pytest.fixture
 def embedder() -> BlindEmbedder:
     return BlindEmbedder()
+
+
+@pytest.fixture
+def chunk_store_with_vectors(tmp_path):
+    """A real embedded Qdrant collection with known vectors in it.
+
+    Deliberately not a mock. The property under test is that two code paths
+    agree against the *store*, and a stand-in that returns what it was told to
+    return would assert nothing about that.
+    """
+    from dmm.config import load_config
+    from dmm.retrieval.store import chunk_store, open_client
+
+    config = load_config(None)
+    config.data.setdefault("storage", {})["root"] = str(tmp_path / "storage")
+    config.data["storage"].setdefault("qdrant", {})["path"] = str(tmp_path / "storage" / "qdrant")
+    config.data["storage"]["qdrant"]["mode"] = "local"
+
+    store = chunk_store(open_client(config), config)
+    rows = {
+        "chunk-a": [1.0, 0.0, 0.0],
+        "chunk-b": [0.0, 1.0, 0.0],
+        "chunk-c": [0.0, 0.0, 1.0],
+        "chunk-d": [0.7, 0.7, 0.0],
+        "chunk-e": [0.5, 0.5, 0.7],
+    }
+    store.upsert([
+        (doc_id, f"text for {doc_id}", {"chunk_id": doc_id, "source_id": "s1"}, vector)
+        for doc_id, vector in rows.items()
+    ])
+    return store, list(rows)

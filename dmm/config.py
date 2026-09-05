@@ -58,6 +58,15 @@ DEFAULTS: dict[str, Any] = {
     },
     "storage": {
         "root": "storage",
+        # Which code path scores a dense query. `qdrant` asks the store one
+        # query at a time, as it always has. `matrix` reads the collection into
+        # one array and scores a whole batch in a single matmul -- exact, not
+        # approximate, and measured at 68.7x on the live corpus.
+        #
+        # It lives under `storage` and not under `retrieval` on purpose:
+        # `corpus_fingerprint` covers the whole `retrieval` block, so a knob
+        # there would stale every report on disk the moment it appeared.
+        "dense_backend": "qdrant",
         "qdrant": {
             "mode": "local",
             "path": "storage/qdrant",

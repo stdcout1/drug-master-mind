@@ -370,3 +370,135 @@ def test_merging_unions_the_candidate_pools_not_just_the_selected_sets():
     assert "deep" in {item.doc_id for item in merged.evidence}, (
         "a candidate below one pass's cut must stay reachable after the merge"
     )
+
+
+# -- the batched dense backend ------------------------------------------------
+def test_the_dense_backend_flag_is_not_inside_the_fingerprinted_block():
+    """Where this setting lives is load-bearing, not a tidiness question.
+
+    `corpus_fingerprint` covers the whole `retrieval` block (`bulk.py`), so a
+    knob added there would stale all 192 reports on disk the moment it appeared
+    -- and staleness is how a bulk run decides what to regenerate. It lives
+    under `storage`, which the fingerprint does not cover, because switching how
+    a vector is scored must not be able to invalidate a corpus.
+    """
+    from pathlib import Path
+
+    from dmm.config import load_config
+
+    config = load_config(Path("config/pipeline.yaml"))
+
+    assert "dense_backend" not in (config.get("retrieval") or {})
+    assert config.get("storage.dense_backend") in ("qdrant", "matrix")
+
+
+def test_the_matrix_backend_returns_the_same_documents_as_the_store(
+    chunk_store_with_vectors,
+):
+    """The retriever is the integration point, so it is where this is proved.
+
+    The unit tests show `MatrixDenseIndex` agrees with the store. This shows the
+    retriever wired to it returns the same documents it returned before, which
+    is the claim a 115-hour regeneration would rest on.
+    """
+    store, _ = chunk_store_with_vectors
+    from dmm.retrieval.matrix_index import index_from_store
+
+    index = index_from_store(store)
+    query = [0.5, 0.5, 0.7]
+
+    assert {h.doc_id for h in store.search(query, 3)} == {
+        h.doc_id for h in index.search(query, 3)
+    }
+
+
+def test_a_retriever_given_a_matrix_index_uses_it_instead_of_the_store(
+    chunk_store_with_vectors,
+):
+    """The store must not be consulted for dense hits once a matrix is present.
+
+    Otherwise the feature is a no-op that still pays the 454.5 ms it exists to
+    avoid, and every measurement of it would be measuring the old path.
+    """
+    from dmm.retrieval.matrix_index import index_from_store
+
+    store, _ = chunk_store_with_vectors
+    index = index_from_store(store)
+
+    calls = []
+    original = store.search
+
+    def counting_search(vector, top_k):
+        calls.append(top_k)
+        return original(vector, top_k)
+
+    store.search = counting_search
+    try:
+        from dmm.retrieval.hybrid_retriever import HybridRetriever
+
+        hits = HybridRetriever._dense_hits(store, index, [0.5, 0.5, 0.7], 3)
+    finally:
+        store.search = original
+
+    assert calls == [], "the store was searched even though a matrix index was supplied"
+    assert [h.doc_id for h in hits] == [
+        h.doc_id for h in index.search([0.5, 0.5, 0.7], 3)
+    ]
+
+
+def test_without_a_matrix_index_the_store_is_still_used(chunk_store_with_vectors):
+    """The default path is unchanged, which is what makes this safe to ship off."""
+    from dmm.retrieval.hybrid_retriever import HybridRetriever
+
+    store, _ = chunk_store_with_vectors
+    hits = HybridRetriever._dense_hits(store, None, [1.0, 0.0, 0.0], 2)
+
+    assert [h.doc_id for h in hits] == [h.doc_id for h in store.search([1.0, 0.0, 0.0], 2)]
+
+
+def test_the_matrix_backend_retrieves_the_same_evidence_as_the_store(
+    config, embedder, workspace
+):
+    """The claim a regeneration would rest on, at the integration level.
+
+    Same corpus, same queries, same retriever -- only the backend differs. Run
+    through the real ingest so the evidence pipeline is genuinely exercised: an
+    earlier version of this test used a hand-built store whose payloads were too
+    thin to produce any evidence at all, so it compared two empty lists and
+    passed against a deliberately reversed index.
+
+    The limit is below the number of chunks on purpose. Which documents come
+    back has to be decided by ranking, or this asserts nothing about ranking.
+    """
+    seed(workspace)
+    ingest(config, embedder)
+    queries = ["metformin gluconeogenesis", "hematocrit", "AMPK activation"]
+
+    config.data.setdefault("storage", {})["dense_backend"] = "qdrant"
+    with open_retriever(config, embedder) as retriever:
+        from_store = retriever.retrieve(queries, limit=3)
+
+    config.data["storage"]["dense_backend"] = "matrix"
+    with open_retriever(config, embedder) as retriever:
+        assert retriever.chunk_matrix is not None, "the backend flag did nothing"
+        from_matrix = retriever.retrieve(queries, limit=3)
+
+    assert len(from_store.evidence) == 3, "the limit has to bind or this proves nothing"
+    assert [item.doc_id for item in from_store.evidence] == [
+        item.doc_id for item in from_matrix.evidence
+    ]
+
+
+def test_the_matrix_backend_is_off_unless_it_is_asked_for(config, embedder, workspace):
+    """Default behaviour is untouched, which is what makes this safe to land
+    while a 115-hour regeneration is running on the old path."""
+    seed(workspace)
+    ingest(config, embedder)
+
+    config.data.setdefault("storage", {})["dense_backend"] = "qdrant"
+    with open_retriever(config, embedder) as retriever:
+        assert retriever.chunk_matrix is None
+
+    config.data["storage"]["dense_backend"] = "matrix"
+    with open_retriever(config, embedder) as retriever:
+        assert retriever.chunk_matrix is not None

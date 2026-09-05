@@ -53,6 +53,20 @@ embedding:
 
 storage:
   root: storage
+  # How a dense query is scored. `qdrant` asks the store one query at a time.
+  # `matrix` holds the collection as one array and scores a batch in a single
+  # matmul -- the same exhaustive comparison, arranged so the matrix is read
+  # once per batch rather than once per query.
+  #
+  # Measured on the live corpus (`work/batched_dense_spike.py`): 50 queries in
+  # 0.74s against 50.9s, and the reorderings against the store were exact ties
+  # with a score gap of 0.000e+00. It is not an approximation and has no recall
+  # parameter, which is why it was preferred to an HNSW server -- see TODO.md
+  # item 6a.
+  #
+  # Not under `retrieval:`, because that block is inside `corpus_fingerprint`
+  # and a knob there would stale every report on disk.
+  dense_backend: qdrant
   qdrant:
     mode: local # local (embedded, on-disk) | server
     path: storage/qdrant
