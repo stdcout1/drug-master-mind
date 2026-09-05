@@ -512,6 +512,16 @@ def test_the_ledger_records_what_metadata_each_compound_produced(
         assert entry["metadata_rejected"] == 3
         assert entry["metadata_fields"] == {"esters": 1, "reported_dosing": 1}
         assert entry["metadata_error"] is None
+        # The prose-quality numbers TODO item 9 needs the run to answer with.
+        # Recorded whatever their value, so "the run says whether the mitigation
+        # was enough" is true of the ledger rather than of 138 dossiers.
+        for key in (
+            "repeated_subsection_titles",
+            "near_duplicate_subsection_titles",
+            "transcribed_sections",
+        ):
+            assert isinstance(entry[key], int)
+        assert isinstance(entry["max_verbatim_ratio"], float)
 
     assert stats.metadata_items == 4 * len(written)
     assert stats.compounds_with_esters == len(written)

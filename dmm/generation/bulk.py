@@ -102,6 +102,22 @@ class LedgerEntry:
     metadata_rejected: int = 0
     metadata_fields: dict[str, int] = field(default_factory=dict)
     metadata_error: str | None = None
+    # Three prose-quality numbers, carried here so a finished bulk run can be
+    # judged from one JSONL file instead of by opening 138 dossiers. They are
+    # already computed per report in `report_builder`'s stats block; the only
+    # thing that was missing was somewhere to read them in aggregate.
+    #
+    # They exist because TODO.md item 9 says "the next bulk run says whether that
+    # was enough" about a prompt mitigation for repeated subsection titles, and
+    # without these that sentence is not true of any artifact the run produces.
+    # `near_duplicate_subsection_titles` is the one that matters most: the exact
+    # counter sees 51 across the reports on disk and the loose one sees 85, and
+    # near-duplicates are what the prompt change was actually aimed at.
+    repeated_subsection_titles: int = 0
+    near_duplicate_subsection_titles: int = 0
+    title_repairs: int = 0
+    transcribed_sections: int = 0
+    max_verbatim_ratio: float = 0.0
     report_sha256: str | None = None
     dossier_sha256: str | None = None
     hash_format: str | None = None
@@ -604,6 +620,15 @@ class BulkRunner:
                 metadata_rejected=int(report.stats.get("metadata_rejected", 0)),
                 metadata_fields={name: count for name, count in counts.items() if count},
                 metadata_error=report.stats.get("metadata_error"),
+                repeated_subsection_titles=int(
+                    report.stats.get("repeated_subsection_titles", 0)
+                ),
+                near_duplicate_subsection_titles=int(
+                    report.stats.get("near_duplicate_subsection_titles", 0)
+                ),
+                title_repairs=int(report.stats.get("title_repairs", 0)),
+                transcribed_sections=int(report.stats.get("transcribed_sections", 0)),
+                max_verbatim_ratio=float(report.stats.get("max_verbatim_ratio", 0.0)),
                 report_sha256=_file_sha256(paths["report"]),
                 dossier_sha256=_file_sha256(paths["dossier"]),
                 hash_format="utf8-bytes-v1",

@@ -68,6 +68,52 @@ def make_builder(config, embedder, retriever, llm):
     )
 
 
+def test_near_duplicate_titles_counts_rewordings_the_exact_check_cannot_see():
+    """The counter exists because the exact one understates the defect.
+
+    Measured over the 32 reports on disk: 51 exactly-repeated titles, and 85
+    near-duplicate pairs the exact count does not see. The organizer prompt was
+    changed to name near-duplicates explicitly, so the number that says whether
+    that worked has to be the loose one.
+    """
+    from dmm.generation.report_builder import near_duplicate_titles
+
+    # An exact repeat belongs to `repeated_subsection_titles`, not here.
+    assert near_duplicate_titles(["Cardiac risk", "Cardiac risk"]) == 0
+    # A punctuation-only variant is caught here, and this is the gap worth having.
+    # `repeated_subsection_titles` keys on `strip().lower()`, so "Cardiac Risk"
+    # and "cardiac risk!" are two different headings to it and it reports
+    # nothing. They are plainly the same heading, and something has to say so.
+    assert near_duplicate_titles(["Cardiac Risk", "cardiac risk!"]) == 1
+    # A real rewording is, when it shares enough of the heading.
+    assert near_duplicate_titles(
+        ["Cardiac remodeling and hypertrophy", "Cardiac remodeling and hypertrophy risk"]
+    ) == 1
+    # And the limit of a token measure, recorded rather than papered over: this
+    # is not stemmed, so "interactions" and "interaction" are two words and the
+    # pair scores 0.4. A stemmer would catch it and would also start pairing
+    # headings that merely share a topic. The threshold is where the measurement
+    # was taken, not where the method stops having edges.
+    assert near_duplicate_titles(
+        ["Glucocorticoid pathway interactions", "Glucocorticoid pathway interaction effects"]
+    ) == 0
+    # Unrelated headings are left alone.
+    assert near_duplicate_titles(["Hepatic strain", "Injection site pain"]) == 0
+    # Counted over distinct headings, so a title repeated three times that also
+    # near-matches a fourth is one pair here rather than three.
+    assert near_duplicate_titles(
+        ["Liver enzyme elevation"] * 3 + ["Liver enzyme elevation risk"]
+    ) == 1
+    # The threshold is a knob, and lowering it pairs more. The glucocorticoid
+    # pair above scores 0.4, so it is invisible at the shipped 0.6 and caught at
+    # 0.4 -- which is the trade `generation.subsection_titles.near_duplicate_jaccard`
+    # exists to let somebody make on measurement rather than by editing code.
+    assert near_duplicate_titles(
+        ["Glucocorticoid pathway interactions", "Glucocorticoid pathway interaction effects"],
+        threshold=0.4,
+    ) == 1
+
+
 def test_coverage_queries_trigger_another_retrieval_pass(config, embedder, workspace):
     seed(workspace)
     ingest(config, embedder)
@@ -407,7 +453,12 @@ def test_report_stats_report_transcription_and_repeated_titles(config, embedder,
         builder = make_builder(config, embedder, retriever, llm)
         report = builder.build("metformin", ["dimethylbiguanide"])
 
-    for key in ("transcribed_sections", "repeated_subsection_titles", "max_verbatim_ratio"):
+    for key in (
+        "transcribed_sections",
+        "repeated_subsection_titles",
+        "near_duplicate_subsection_titles",
+        "max_verbatim_ratio",
+    ):
         assert key in report.stats, f"{key} must be recorded even when it is zero"
     assert isinstance(report.stats["max_verbatim_ratio"], float)
     assert report.stats["transcribed_sections"] == 0
@@ -416,6 +467,9 @@ def test_report_stats_report_transcription_and_repeated_titles(config, embedder,
     # of the failure -- 17 of the 27 reports on disk reuse a title, one of them
     # six times -- and the counter has to see it.
     assert report.stats["repeated_subsection_titles"] == 1
+    # An exact repeat is the other counter's to report, so this one does not
+    # also count it. The two numbers describe disjoint pairs by construction.
+    assert report.stats["near_duplicate_subsection_titles"] == 0
 
 
 def test_debug_artifacts_record_every_stage(config, embedder, workspace):

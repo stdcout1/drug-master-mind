@@ -784,3 +784,135 @@ def test_the_shipped_configuration_declares_an_organizer_seed():
     assert "organizer_seed" in generation
     assert isinstance(generation["organizer_seed"], int)
     assert isinstance(generation["writer_seed"], int)
+
+
+# -- the subsection-title guard ----------------------------------------------
+def _outline(*titles):
+    return {
+        "subsections": [
+            {"title": title, "focus": "f", "evidence_ids": ["E1"]} for title in titles
+        ]
+    }
+
+
+class TitleLLM(ScriptedLLM):
+    """Answers the first organizer call and the retry differently."""
+
+    def __init__(self, first, retry):
+        super().__init__([])
+        self.first, self.retry = first, retry
+        self.roles: list[str] = []
+        self.prompts: list[str] = []
+
+    def structured(self, model, prompt, schema, *, default=None, **kwargs):
+        self.roles.append(kwargs.get("role", ""))
+        self.prompts.append(prompt)
+        return self.retry if kwargs.get("role") == "organizer_title_repair" else self.first
+
+
+def _organize(config, llm, already_covered):
+    from dmm.generation.organizer import ContentOrganizer
+
+    return ContentOrganizer(llm, config).organize(
+        drug="metformin",
+        section=config.sections()[0],
+        evidence=[chunk("E1", HEADER_BLOCK)],
+        other_sections=[],
+        ped_context="",
+        already_covered=already_covered,
+    )
+
+
+def test_a_reused_subsection_title_is_retried_once_and_the_better_answer_kept(config):
+    """The deterministic backstop for a prompt instruction that is already there.
+
+    17 of the reports on disk reuse a `###` title and halotestin repeats one six
+    times, across six different sections -- so the prompt telling the organizer
+    not to is not enough on its own by the ninth section, when `already_covered`
+    is forty lines long.
+    """
+    llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance in older adults"))
+    outline = _organize(config, llm, ["Pharmacokinetics — Renal clearance"])
+
+    assert llm.roles == ["organizer", "organizer_title_repair"], "exactly one retry"
+    assert [s.title for s in outline.subsections] == ["Renal clearance in older adults"]
+    assert outline.title_repairs == 1
+    assert outline.colliding_titles == []
+
+
+def test_the_retry_names_the_titles_that_collided(config):
+    """A retry that does not say what was wrong is just a second sample."""
+    llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance in older adults"))
+    _organize(config, llm, ["Pharmacokinetics — Renal clearance"])
+
+    assert "Renal clearance" in llm.prompts[1]
+    assert llm.prompts[1] != llm.prompts[0], "the retry prompt carries the warning"
+
+
+def test_a_retry_that_collides_just_as_much_is_discarded(config):
+    """Same rule as the transcription repair: keep it only if strictly better.
+
+    A second answer that repeats the title has said the evidence wants that
+    heading, and the first at least had an unprefixed prompt.
+    """
+    llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance"))
+    outline = _organize(config, llm, ["Pharmacokinetics — Renal clearance"])
+
+    assert llm.roles == ["organizer", "organizer_title_repair"]
+    assert [s.title for s in outline.subsections] == ["Renal clearance"], "the first answer stands"
+    assert outline.title_repairs == 0
+    assert outline.colliding_titles == ["Renal clearance"], "and the collision is still recorded"
+
+
+def test_a_near_duplicate_title_counts_as_a_collision(config):
+    """85 near-duplicate pairs sit beside the 51 exact repeats on disk, and
+    the prompt names near-duplicates explicitly, so the guard has to see them.
+    """
+    llm = TitleLLM(_outline("Renal clearance and excretion"), _outline("Excretion in older adults"))
+    outline = _organize(config, llm, ["Pharmacokinetics — Renal clearance excretion"])
+
+    assert outline.title_repairs == 1
+
+
+def test_an_unrelated_title_costs_no_extra_call(config):
+    """The guard is free on the sections that do not need it."""
+    llm = TitleLLM(_outline("Hepatic metabolism"), _outline("unused"))
+    outline = _organize(config, llm, ["Pharmacokinetics — Renal clearance"])
+
+    assert llm.roles == ["organizer"], "no retry when nothing collides"
+    assert outline.title_repairs == 0
+
+
+def test_the_title_guard_can_be_switched_off(config):
+    config.data["generation"].setdefault("subsection_titles", {})["repair"] = False
+    llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance in older adults"))
+    outline = _organize(config, llm, ["Pharmacokinetics — Renal clearance"])
+
+    assert llm.roles == ["organizer"]
+    assert outline.title_repairs == 0
+    assert outline.colliding_titles == ["Renal clearance"], "still measured, just not repaired"
+
+
+def test_a_failed_retry_leaves_the_first_outline_standing(config):
+    """The guard must never cost a section its structure.
+
+    It is an optional improvement on a plan that is already usable, so a model
+    error during the retry falls back to the first answer rather than
+    propagating. The collision is still recorded, because "tried and failed" and
+    "never ran" are different states.
+    """
+    from dmm.models.ollama_client import ModelError
+
+    class FailingRetry(TitleLLM):
+        def structured(self, model, prompt, schema, *, default=None, **kwargs):
+            if kwargs.get("role") == "organizer_title_repair":
+                self.roles.append(kwargs.get("role", ""))
+                raise ModelError("the model fell over")
+            return super().structured(model, prompt, schema, default=default, **kwargs)
+
+    llm = FailingRetry(_outline("Renal clearance"), _outline("unused"))
+    outline = _organize(config, llm, ["Pharmacokinetics — Renal clearance"])
+
+    assert [s.title for s in outline.subsections] == ["Renal clearance"]
+    assert outline.title_repairs == 0
+    assert outline.colliding_titles == ["Renal clearance"]

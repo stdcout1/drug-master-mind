@@ -93,6 +93,37 @@ from dmm.retrieval.reranker import Reranker, summarize_reranking
 REPORT_SCHEMA_VERSION = 6
 
 
+def _title_tokens(title: str) -> frozenset[str]:
+    return frozenset(re.findall(r"[a-z0-9]+", title.strip().lower()))
+
+
+def near_duplicate_titles(titles: Sequence[str], *, threshold: float = 0.6) -> int:
+    """How many pairs of subsection titles are near-duplicates of each other.
+
+    Token Jaccard over the whole report, counted in pairs rather than in excess
+    occurrences, because there is no canonical member of a near-duplicate group
+    to subtract.
+
+    Counted over the *distinct* headings, so a title repeated three times that
+    also near-matches a fourth contributes one pair here and not three. Exact
+    repeats are `repeated_subsection_titles`'s to count, so the two numbers never
+    describe the same pair. This one exists
+    because the organizer prompt was changed to name near-duplicates explicitly
+    and the exact counter cannot see whether that worked: on the reports on disk
+    it reports 51 while 83 near-pairs go unrecorded.
+    """
+    distinct = sorted({title.strip().lower() for title in titles if title.strip()})
+    tokenized = [(text, _title_tokens(text)) for text in distinct]
+    tokenized = [(text, tokens) for text, tokens in tokenized if tokens]
+    pairs = 0
+    for i, (_, tokens_a) in enumerate(tokenized):
+        for _, tokens_b in tokenized[i + 1 :]:
+            union = tokens_a | tokens_b
+            if union and len(tokens_a & tokens_b) / len(union) >= threshold:
+                pairs += 1
+    return pairs
+
+
 @dataclass
 class SectionResult:
     section: SectionSpec
@@ -496,7 +527,7 @@ class ReportBuilder:
                 # times, and a later section cannot avoid a title it never
                 # really read.
                 already_covered.extend(
-                    f"{section.heading} â€” {title}"
+                    f"{section.heading} — {title}"
                     for title in result.written.subsection_titles
                 )
             elif result.written and result.written.markdown:
@@ -596,6 +627,32 @@ class ReportBuilder:
                         if title.strip()
                     ).values()
                     if count > 1
+                ),
+                # The same defect one step looser, because the exact count cannot
+                # see the thing the mitigation was written against. Measured over
+                # the 32 reports on disk: 51 exactly-repeated titles across 20 of
+                # them, and 83 *near*-duplicate pairs across 28 -- so a report can
+                # score zero above and still open six sections with a rewording of
+                # one heading. Counting only exact matches would report the prompt
+                # change as a success it has not been shown to be.
+                # How often the organizer's title guard fired and its retry was
+                # kept. Zero beside a non-zero repeated-title count means the
+                # guard never ran; non-zero beside one means it ran and the
+                # collisions it could not fix are what is left.
+                "title_repairs": sum(
+                    result.outline.title_repairs for result in results if result.outline
+                ),
+                "near_duplicate_subsection_titles": near_duplicate_titles(
+                    [
+                        title
+                        for result in results
+                        if result.written
+                        for title in result.written.subsection_titles
+                        if title.strip()
+                    ],
+                    threshold=float(
+                        self.config.get("generation.subsection_titles.near_duplicate_jaccard", 0.6)
+                    ),
                 ),
                 # What the metadata stage produced, and what it refused. A large
                 # `metadata_rejected` beside a small `metadata_items` is the

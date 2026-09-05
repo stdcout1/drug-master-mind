@@ -23,8 +23,10 @@ supply a fact the corpus does not have.
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from dmm.config import SectionSpec
 from dmm.generation.grounding import DEFAULT_TERM_OVERLAP, KeyDetail, validate_details
@@ -37,7 +39,7 @@ from dmm.generation.prompts import (
     RESERVE,
     format_evidence,
 )
-from dmm.models.ollama_client import LocalLLM
+from dmm.models.ollama_client import LocalLLM, ModelError
 from dmm.retrieval.hybrid_retriever import Evidence
 
 _ID_ARRAY = {"type": "array", "items": {"type": "string"}}
@@ -83,6 +85,14 @@ OUTLINE_SCHEMA: dict[str, Any] = {
     },
     "required": ["subsections"],
 }
+
+TITLE_COLLISION_WARNING = """Your previous outline reused subsection titles that earlier sections of this report have already used: {titles}.
+
+A reader meeting the same heading twice cannot tell what is new in the second one. Retitle each of those subsections for what is specific to THIS section, or drop the subsection and put its material in `belongs_elsewhere` if this section genuinely has nothing to add on that topic. Do not simply reword the heading while covering the same ground.
+
+Keep everything else about the outline as it was.
+"""
+
 
 ORGANIZER_SYSTEM = (
     "You organize retrieved evidence into a section outline. You decide structure "
@@ -181,6 +191,55 @@ EVIDENCE:
 Return JSON with keys: subsections, evidence_dispositions, belongs_elsewhere, tensions, coverage_note."""
 
 
+def _title_tokens(title: str) -> frozenset[str]:
+    return frozenset(re.findall(r"[a-z0-9]+", str(title).strip().lower()))
+
+
+def _colliding_titles(
+    subsections: Sequence["Subsection"],
+    already_covered: Sequence[str],
+    *,
+    threshold: float,
+) -> list[str]:
+    """Which of these titles repeat, or nearly repeat, an earlier one.
+
+    ``already_covered`` arrives as ``"<section> - <title>"``, so the section
+    prefix is stripped before comparing: the collision is between headings, and
+    the section a heading was written under is not part of it.
+
+    Exact match is case- and punctuation-insensitive, and near-match is token
+    Jaccard over the same threshold the stats block counts with, so the check
+    and the measurement of the check agree.
+    """
+    seen: list[tuple[str, frozenset[str]]] = []
+    for item in already_covered:
+        text = str(item)
+        # `section - title`, em dash or hyphen. Split once, from the left.
+        for separator in (" — ", " - "):
+            if separator in text:
+                text = text.split(separator, 1)[1]
+                break
+        tokens = _title_tokens(text)
+        if tokens:
+            seen.append((" ".join(sorted(tokens)), tokens))
+
+    collisions: list[str] = []
+    for subsection in subsections:
+        title = getattr(subsection, "title", "")
+        tokens = _title_tokens(title)
+        if not tokens:
+            continue
+        key = " ".join(sorted(tokens))
+        for other_key, other_tokens in seen:
+            union = tokens | other_tokens
+            if key == other_key or (
+                union and len(tokens & other_tokens) / len(union) >= threshold
+            ):
+                collisions.append(title)
+                break
+    return collisions
+
+
 @dataclass
 class Subsection:
     title: str
@@ -210,6 +269,15 @@ class Outline:
     rejected_details: list[dict[str, Any]] = field(default_factory=list)
     model: str = ""
     fallback_reason: str | None = None
+    # 1 when the title guard fired and its retry was kept, 0 otherwise. Recorded
+    # so "did the guard do anything" is answerable from the artifacts rather than
+    # by diffing outlines, and so an 83-hour run can be asked how many of its
+    # sections needed it.
+    title_repairs: int = 0
+    # Titles still colliding with an earlier section after the guard has had its
+    # turn. Non-empty here is the guard trying and failing, which is a different
+    # outcome from never having run and worth being able to tell apart.
+    colliding_titles: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -228,6 +296,8 @@ class Outline:
                 if disposition != ASSIGNED
             ],
             "rejected_details": self.rejected_details,
+            "title_repairs": self.title_repairs,
+            "colliding_titles": list(self.colliding_titles),
             "belongs_elsewhere": self.belongs_elsewhere,
             "tensions": self.tensions,
             "coverage_note": self.coverage_note,
@@ -284,6 +354,93 @@ class ContentOrganizer:
         value = self.config.get("generation.organizer_seed")
         return None if value is None else int(value)
 
+    def _title_repair_enabled(self) -> bool:
+        return bool(self.config.get("generation.subsection_titles.repair", True))
+
+    def _reorganize(self, prompt: str, collisions: Sequence[str]) -> Mapping[str, Any] | None:
+        """One more outline, with the repeated titles named. Never raises.
+
+        Its own role so the cost is separable in `llm_seconds_by_role` -- the
+        same reason `transcription_repair` has one. A guard that quietly adds a
+        model call per section to an 83-hour run has to be visible in the
+        accounting.
+        """
+        named = ", ".join(sorted({str(title) for title in collisions}))
+        try:
+            return self.llm.structured(
+                self.model,
+                TITLE_COLLISION_WARNING.format(titles=named) + prompt,
+                OUTLINE_SCHEMA,
+                system=ORGANIZER_SYSTEM,
+                temperature=float(
+                    self.config.get("generation.subsection_titles.temperature", 0.4)
+                ),
+                num_predict=int(self.config.get("generation.organizer_num_predict", 2000)),
+                seed=self.seed,
+                default={"subsections": []},
+                role="organizer_title_repair",
+            )
+        except ModelError:
+            # Narrow deliberately, matching `_rewrite` in `section_writer`. A
+            # bare `except` here would turn a bug in this guard into the guard
+            # silently never firing, which is the failure mode hardest to
+            # notice: the outputs stay plausible and the metric stays zero.
+            return None
+
+    def _parse_subsections(
+        self,
+        result: Mapping[str, Any],
+        by_label: Mapping[str, Evidence],
+        valid_ids: set[str],
+        *,
+        limit: int,
+        overlap: float,
+        max_details: int,
+    ) -> tuple[list["Subsection"], list[dict[str, Any]]]:
+        """Read one organizer response into subsections, dropping what fails.
+
+        Split out of ``organize`` so the title repair can parse a second
+        response the same way the first was parsed. Nothing here changed when
+        it moved.
+        """
+        subsections: list[Subsection] = []
+        rejected: list[dict[str, Any]] = []
+        for entry in result.get("subsections") or []:
+            if not isinstance(entry, dict):
+                continue
+            title = " ".join(str(entry.get("title", "")).split())
+            if not title:
+                continue
+            ids = [
+                identifier
+                for identifier in _string_list(entry.get("evidence_ids"), limit=limit)
+                if identifier in valid_ids
+            ]
+            details, dropped = validate_details(
+                entry.get("key_details") or [],
+                by_label,
+                min_term_overlap=overlap,
+                max_details=max_details,
+            )
+            rejected.extend(dropped)
+            # A promoted detail carries its evidence with it: a subsection that
+            # commits to a figure must hold the passage the figure came from,
+            # whatever the organizer listed under `evidence_ids`.
+            for detail in details:
+                for identifier in detail.evidence_ids:
+                    if identifier not in ids:
+                        ids.append(identifier)
+            subsections.append(
+                Subsection(
+                    title=title,
+                    focus=" ".join(str(entry.get("focus", "")).split()),
+                    evidence_ids=ids,
+                    key_details=details,
+                )
+            )
+
+        return subsections, rejected
+
     def organize(
         self,
         *,
@@ -304,6 +461,9 @@ class ContentOrganizer:
             )
 
         max_details = int(self.config.get("generation.claims.max_per_subsection", 4))
+        title_threshold = float(
+            self.config.get("generation.subsection_titles.near_duplicate_jaccard", 0.6)
+        )
         prompt = ORGANIZER_PROMPT.format(
             drug=drug,
             heading=section.heading,
@@ -352,41 +512,43 @@ class ContentOrganizer:
             self.config.get("generation.claims.min_term_overlap", DEFAULT_TERM_OVERLAP)
         )
 
-        subsections: list[Subsection] = []
-        rejected: list[dict[str, Any]] = []
-        for entry in result.get("subsections") or []:
-            if not isinstance(entry, dict):
-                continue
-            title = " ".join(str(entry.get("title", "")).split())
-            if not title:
-                continue
-            ids = [
-                identifier
-                for identifier in _string_list(entry.get("evidence_ids"), limit=limit)
-                if identifier in valid_ids
-            ]
-            details, dropped = validate_details(
-                entry.get("key_details") or [],
-                by_label,
-                min_term_overlap=overlap,
-                max_details=max_details,
-            )
-            rejected.extend(dropped)
-            # A promoted detail carries its evidence with it: a subsection that
-            # commits to a figure must hold the passage the figure came from,
-            # whatever the organizer listed under `evidence_ids`.
-            for detail in details:
-                for identifier in detail.evidence_ids:
-                    if identifier not in ids:
-                        ids.append(identifier)
-            subsections.append(
-                Subsection(
-                    title=title,
-                    focus=" ".join(str(entry.get("focus", "")).split()),
-                    evidence_ids=ids,
-                    key_details=details,
+        subsections, rejected = self._parse_subsections(
+            result, by_label, valid_ids, limit=limit, overlap=overlap,
+            max_details=max_details,
+        )
+
+        # A deterministic backstop for an instruction the prompt already carries.
+        # `already_covered` names every subsection written so far and tells the
+        # model not to reuse or near-duplicate one; by the ninth section that
+        # block is forty lines long and competing with everything else in the
+        # prompt. Measured over the 32 reports on disk: 51 exactly repeated
+        # titles across 20 of them, halotestin repeating one heading six times.
+        #
+        # Every one of those 51 is cross-section and none is within a section,
+        # which is what makes this cheap to check: the collision is entirely
+        # against `already_covered`, which this method is already handed.
+        #
+        # Same shape as the transcription repair in `section_writer`: measure,
+        # retry once with the failure named, keep it only if strictly better.
+        title_repairs = 0
+        collisions = _colliding_titles(subsections, already_covered, threshold=title_threshold)
+        if collisions and self._title_repair_enabled():
+            retried = self._reorganize(prompt, collisions)
+            candidate, candidate_rejected = (
+                self._parse_subsections(
+                    retried, by_label, valid_ids, limit=limit, overlap=overlap,
+                    max_details=max_details,
                 )
+                if retried is not None
+                else ([], [])
             )
+            after = _colliding_titles(candidate, already_covered, threshold=title_threshold)
+            # Strictly fewer, and it still produced structure. A retry that
+            # collides just as often has said the evidence wants that heading,
+            # and the first answer at least had an unprefixed prompt.
+            if candidate and len(after) < len(collisions):
+                subsections, rejected = candidate, candidate_rejected
+                collisions, title_repairs = after, 1
 
         fallback = None
         if not subsections:
@@ -407,6 +569,8 @@ class ContentOrganizer:
             rejected_details=rejected,
             model=self.model,
             fallback_reason=fallback,
+            title_repairs=title_repairs,
+            colliding_titles=collisions,
         )
 
 

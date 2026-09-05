@@ -286,6 +286,29 @@ generation:
   # section never spends the extra call. Clip markers are judged on their own:
   # nothing but a cut excerpt puts one in the prose, so one is enough.
   # Set repair: false to measure the ratio without paying to fix it.
+  # Two headings count as near-duplicates when this much of their combined word
+  # set is shared. 0.6 is where the measurement was taken: over the 32 reports on
+  # disk it finds 85 pairs beside the 51 exact repeats the other counter sees, so
+  # the exact number alone understates the defect by more than half. Raising this
+  # hides pairs; lowering it starts pairing headings that share only "and the".
+  subsection_titles:
+    near_duplicate_jaccard: 0.6
+    # A deterministic backstop for the "do not reuse a title" instruction the
+    # organizer prompt already carries. Measured over the 32 reports on disk: 51
+    # exact repeats across 20 of them, every one cross-section rather than
+    # within a section -- so the collision is entirely against the
+    # `already_covered` block, and checking it needs nothing the organizer is
+    # not already handed.
+    #
+    # It costs one extra organizer call only on a section that actually
+    # collides, under its own `organizer_title_repair` role so the cost is
+    # visible in `llm_seconds_by_role`, and the retry is discarded unless it
+    # strictly reduces the collisions.
+    repair: true
+    # Above the organizer's 0.2 for the same reason the transcription repair
+    # sits above the writer's 0.0: a retry at the original temperature on a
+    # near-identical prompt returns the titles that caused the retry.
+    temperature: 0.4
   transcription:
     repair: true
     repair_clipped: true
@@ -545,8 +568,20 @@ bulk:
   categories_excluded: ["Injection Supplies"]
   # Route variants retrieve their parent's evidence and duplicate its report.
   skip_variants: true
-  # A full run writes ~10 debug artifacts per section per compound. Off here.
-  debug: false
+  # On, and the cost was measured rather than estimated. The comment here used to
+  # say a full run writes "tens of GB" and that was wrong by an order of
+  # magnitude: `debug/trenbolone` is 19 MB across 124 files, so 138 compounds is
+  # about 2.6 GB.
+  #
+  # What it buys is the ability to measure the run afterwards. Five of the six
+  # `work/` measurement scripts -- `evidence_breadth`, `rejection_tally`,
+  # `reground_doses`, `dose_gate_policy`, `animal_terms_audit` -- read
+  # `debug/<slug>/` and nothing else, so with this off an 83-hour regeneration
+  # produces a corpus of reports that cannot be examined for why it produced
+  # them. Only `audit_report.py` works from the published files alone.
+  #
+  # 2.6 GB is a cheap price for that, and `debug/` is git-ignored.
+  debug: true
   # A dead Ollama should stop the run, not produce hundreds of fast failures.
   abort_after_consecutive_failures: 5
   probe_top_k: 80
