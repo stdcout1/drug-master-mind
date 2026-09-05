@@ -1472,14 +1472,20 @@ command to continue from the saved audio, transcript, or summary chunks.
   the 185.9s measured when the window was narrowed), leaving roughly **5m44s of
   pure retrieval and embedding** against a fact collection that went from 39,652
   to 168,069 points. Embedded Qdrant warns about exactly this above 20,000
-  points on every run. So the lever for the bulk-run budget is the store
-  deployment, not a narrower prompt — the prompt saving has already been taken
-  and is no longer where the time goes. Measured per channel
-  (`work/retrieval_profile.py`): **85.9% of retrieval time is dense vector
-  search and 78% is the fact collection alone**, at 454.5 ms per query against
-  the chunk collection's 45.4 ms — 10.0x the time for 11.4x the points, which is
-  a linear scan doing exactly what the warning describes. The lexical channels,
-  which a store change would not touch, are 0.7%.
+  points on every run. Measured per channel (`work/retrieval_profile.py`),
+  **85.9% of retrieval time is dense vector search and 78% is the fact
+  collection alone** — 454.5 ms per query against the chunk collection's 45.4 ms,
+  10.0x the time for 11.4x the points. The lexical channels are 0.7%.
+
+  **The lever is not the store deployment, though, and that was the wrong
+  conclusion for a while.** A single-query numpy scan over the same 516 MB
+  matrix is 33.6 ms, so **93% of each call is qdrant-client Python overhead
+  rather than distance math**, and batching one report's 1,335 queries into a
+  single matmul takes 1.54s against the 646s measured — 421x, and exact. So the
+  cost is the per-query round trip, not the engine, and no ranking question
+  arises. `TODO.md` item 6a carries the decision and the sequencing; the
+  exclusive directory lock is a separate problem that a read-only copy of
+  `storage/` solves without a second process.
   `metadata.risk_domains.enabled: false` still removes 16 retrievals and 16
   calls per compound and renders `risk_domains: []`; `TODO.md` item 7 carries
   the trade.

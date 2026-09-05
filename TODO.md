@@ -21,10 +21,17 @@ always going to have to be): `lab_interferences` is retired and `mL`/`tbsp` are
 dose units. That was item 7's stated precondition, so the regeneration is no
 longer blocked by a schema decision.
 
+**Item 6a is decided: do not migrate.** The store engine was never the
+bottleneck. 93% of each `store.search()` call is qdrant-client Python overhead
+rather than distance math, and batching a report's 1,335 queries into one matmul
+is 421x faster *and exact* — so the exact-versus-approximate question the item
+was stuck on does not arise. The lock remains a real cost, and a read-only copy
+of `storage/` addresses it for 2.8 GB and no second process.
+
 What is left is item 7 itself, item 9's title guard now having a deterministic
-backstop that wants measuring over a real run, item 6a — **re-scoped, because
-its premise did not survive contact with the code** — and one recorded non-fix
-(5a).
+backstop that wants measuring over a real run, the batched dense backend
+recorded under 6a as work to do *beside* the regeneration rather than before it,
+and one recorded non-fix (5a).
 
 **Three defects in the bulk run itself were found while preparing for item 7 and
 are fixed**, because each would have wasted or blinded the 83 hours:
@@ -951,10 +958,79 @@ describes the 22-source state; its figures need refreshing when this is done.
 
 ---
 
-## 6a. Get Qdrant out of embedded local mode, or decide not to
+## 6a. Get Qdrant out of embedded local mode, or decide not to — decided: not to
 
-**Status: measured 2026-09-05. The premise holds and the prize is larger than
-this item claimed — but not for the reason it gave.**
+**Status: DECIDED 2026-09-05 — do not migrate. The bottleneck is not the
+storage engine, and the exact-versus-approximate question does not need
+answering because it does not arise.**
+
+Two measurements settle it, both taken after the per-channel profile below:
+
+    single-query numpy scan over the real matrix shape   33.6 ms
+    measured qdrant local `store.search()` call         454.5 ms
+    -> overhead that is not distance math                  93%
+
+    all 1,335 of a report's queries in one matmul        1.54 s   (CPU, exact)
+    the same work as measured today                        646 s
+    -> speedup                                             421x
+
+So the linear scaling recorded below is real but it is not the cost. The cost is
+issuing 1,335 sequential single-vector queries through qdrant-client's Python
+local mode, each one re-reading the same 516 MB matrix — 689 GB of memory
+traffic per report to do 0.34 TFLOP of arithmetic. HNSW would fix the 7% that is
+arithmetic. Batching removes the 93% that is not, **stays exact**, installs
+nothing, and leaves every measurement in this file valid.
+
+**The trap this item agonised over is therefore dissolved rather than
+resolved.** Brute force is exact; batched brute force is exact and fast. There
+is no ranking question to answer because there is no ranking change.
+
+**Three corrections to what was believed before the measurement**, recorded
+because each was argued confidently and each was wrong:
+
+- *"Pure-Python BM25 is a large share of the same bucket and sinks the case."*
+  It is 0.7%. Posting lists for a query's few terms are trivial beside a scan of
+  168,069 dense vectors.
+- *"Qdrant publishes no Windows binary, so this needs WSL2 or a Rust build."*
+  False. `qdrant-x86_64-pc-windows-msvc.zip` ships on the releases page; it is
+  one `.exe`. The install was never the obstacle.
+- *"Batching also removes the exclusive lock."* False. Payloads are fetched from
+  the store (`hybrid_retriever._hydrate` -> `VectorStore.fetch`), so Qdrant stays
+  open and stays locked. Speed and concurrency are separate problems and only
+  one of them is solved here.
+
+**What the lock is worth, and the cheaper fix.** Server mode remains the only
+way to end the serialisation, and that is now this item's *only* remaining
+argument. But a read-only copy of `storage/` costs 2.8 GB and no infrastructure:
+point `status`, `search` and any measurement harness at the copy and they stop
+blocking a bulk run. Do that before installing a second process.
+
+**Sequencing, and it is the point.** Batched retrieval touches the retrieval hot
+path in a system whose whole value is provenance, and `replay` **cannot validate
+it** — replay re-organises and re-writes over *saved* evidence and performs no
+retrieval at all. Validation needs `work/risk_domain_window.py --json` and a diff
+of the ordered `keys` arrays, which is a real measurement rather than a smoke
+test. Meanwhile ~71 of the regeneration's ~115 hours are Ollama generation and
+only ~34.5 are vector search, so this optimises the smaller term against a
+machine that is idle overnight.
+
+**So: run the regeneration on the current path, and do this work beside it
+against the copy.** If the window diff comes back identical, it lands and every
+future run is cheap. If it does not, nothing was lost.
+
+**One trap for whoever implements it.** A `dense_backend` switch must NOT go
+under the `retrieval:` block — that block is inside `corpus_fingerprint`
+(`bulk.py:139-160`) and touching it stales every report on disk. And if a store
+change ever *is* made, mode and exactness belong in the fingerprint first:
+"`storage.qdrant` is not in `corpus_fingerprint`" is a hole, not a benefit,
+because a ranking shift would leave pre- and post-migration reports
+indistinguishable.
+
+---
+
+**The measurement that opened this, kept because the reasoning above depends on
+it.** The premise held and the prize was larger than this item claimed — but not
+for the reason it gave.
 
 The original 13-hour figure came from a subtraction nothing had checked, and the
 first pass at re-scoping this item guessed that pure-Python BM25 was eating a
@@ -1318,15 +1394,18 @@ a collection that went from 39,652 to 168,069 points. Embedded Qdrant prints a
 warning above 20,000 points on every single run and this is what it is warning
 about.
 
-That reorders the levers. The prompt-side saving has already been taken (item 8)
-and is now worth nothing in wall time; **the cheapest remaining hour is a Qdrant
-deployment change, not a narrower window or a shorter prompt.** That is item 6a,
-and it is no longer unmeasured: `work/retrieval_profile.py` puts **85.9% of
-retrieval in dense vector search** and **78% in the fact collection alone**,
-scaling linearly with collection size. Across the corrected N of 192 that is
-about **34.5 hours of this run**, not the 13 the item first claimed. Run its
-exact-versus-approximate decision before committing this budget — and do not run
-a migration during the regeneration.
+That reorders the levers, though not in the direction this paragraph first
+claimed. The prompt-side saving has already been taken (item 8) and is worth
+nothing in wall time. Dense vector search is 85.9% of retrieval and ~34.5 hours
+of this run — but item 6a has since established that the cost is Python
+per-query overhead rather than the store engine, so **the cheapest hour is a
+batched dense read path, not a deployment change**, and it is exact.
+
+**None of that blocks this run.** ~71 of these ~115 hours are Ollama generation;
+vector search is 34.5, on a machine that is idle overnight. The batching work
+happens beside the regeneration against a read-only copy of `storage/`, not
+before it. Do not run a store migration during the regeneration, and do not
+delay the regeneration for an optimisation worth a third of it.
 
 Two levers below, both already in the configuration and both a real trade rather
 than a free saving:
