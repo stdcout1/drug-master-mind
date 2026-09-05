@@ -44,6 +44,56 @@ def windows(record: dict) -> dict[str, list[str]]:
     return {}
 
 
+def scored(record: dict) -> dict:
+    """domain -> {key: fused score}, when the harness recorded them.
+
+    Scores are what separate a tie from a behaviour change; keys alone cannot.
+    Older records have no `scores` field and fall back to saying so rather than
+    guessing.
+    """
+    for section in ("narrowed", "narrowed_without_graph", "baseline"):
+        block = record.get(section)
+        if isinstance(block, dict) and block:
+            out = {}
+            for domain, entry in block.items():
+                if not isinstance(entry, dict):
+                    continue
+                keys = entry.get("keys") or []
+                raw = entry.get("scores") or []
+                if raw and len(raw) == len(keys):
+                    out[domain] = {k: float(v) for k, v in zip(keys, raw)}
+            return out
+    return {}
+
+
+def classify(a, b, sa, sb):
+    """Do the two windows differ anywhere their fused scores differ?
+
+    A difference confined to positions carrying equal scores is one arbitrary
+    order resolved two ways. A difference where the scores differ is the backend
+    ranking things differently, which is a behaviour change.
+    """
+    if not sa or not sb:
+        return "unscored", []
+    offenders = []
+    only_a, only_b = set(a) - set(b), set(b) - set(a)
+    for key in sorted(only_a):
+        here = sa.get(key)
+        if here is None or not any(sb.get(t) == here for t in only_b):
+            offenders.append(("membership", key, here))
+    for key in sorted(only_b):
+        here = sb.get(key)
+        if here is None or not any(sa.get(t) == here for t in only_a):
+            offenders.append(("membership", key, here))
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x == y:
+            continue
+        xs, ys = sa.get(x), sb.get(y)
+        if xs is None or ys is None or xs != ys:
+            offenders.append(("order", f"pos {i}: {x} vs {y}", (xs, ys)))
+    return ("tie" if not offenders else "behaviour"), offenders
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         print(__doc__)
@@ -57,40 +107,56 @@ def main() -> int:
         print("[error] no windows found in either record", file=sys.stderr)
         return 1
 
-    identical = reordered = changed = 0
-    print(f"{'domain':<22} {'items':>6}  result")
+    left_scores = scored(json.loads(left_path.read_text(encoding="utf-8")))
+    right_scores = scored(json.loads(right_path.read_text(encoding="utf-8")))
+
+    identical = ties = behaviour = 0
+    all_offenders = []
+    print(f"{'domain':<22} {'items':>6}  {'shape':<26} scores say")
     for domain in domains:
         a, b = left.get(domain, []), right.get(domain, [])
         if a == b:
             identical += 1
-            verdict = "identical"
-        elif set(a) == set(b):
-            reordered += 1
+            print(f"{domain:<22} {len(a):>6}  {'identical':<26} -")
+            continue
+        if set(a) == set(b):
             moved = sum(1 for x, y in zip(a, b) if x != y)
-            verdict = f"REORDERED ({moved} of {len(a)} positions)"
+            shape = f"reordered ({moved} of {len(a)})"
         else:
-            changed += 1
-            gained, lost = set(b) - set(a), set(a) - set(b)
-            verdict = f"MEMBERSHIP CHANGED (+{len(gained)} / -{len(lost)})"
-        print(f"{domain:<22} {len(a):>6}  {verdict}")
+            shape = f"membership (+{len(set(b) - set(a))} / -{len(set(a) - set(b))})"
+        kind, offenders = classify(a, b, left_scores.get(domain), right_scores.get(domain))
+        if kind == "tie":
+            ties += 1
+            note = "TIE (equal scores)"
+        elif kind == "unscored":
+            behaviour += 1
+            note = "no scores recorded -- rerun the harness"
+        else:
+            behaviour += 1
+            note = f"DIFFERENT SCORES ({len(offenders)})"
+            all_offenders.append((domain, offenders))
+        print(f"{domain:<22} {len(a):>6}  {shape:<26} {note}")
+
+    for domain, offenders in all_offenders:
+        print(f"\n  {domain}:")
+        for what, where, sc in offenders[:4]:
+            print(f"    {what:<11} {where}  scores={sc}")
 
     total = len(domains)
     print(
-        f"\n{identical}/{total} windows identical, {reordered} reordered, "
-        f"{changed} with different membership"
+        f"\n{identical}/{total} identical, {ties} differing only where scores are "
+        f"equal, {behaviour} differing where scores differ"
     )
-    if changed:
+    if behaviour:
         print(
-            "\nMembership moved. That is not a tie, and the backends are not "
-            "interchangeable until it is explained."
-        )
-    elif reordered:
-        print(
-            "\nMembership is intact and only order moved. Benign if those are "
-            "ties -- confirm against the score gaps before adopting."
+            "\nThe backends rank differently somewhere the scores are not equal. "
+            "That is a behaviour change, not an arbitrary order resolved two ways."
         )
     else:
-        print("\nThe batched backend reproduces the shipped windows exactly.")
+        print(
+            "\nEvery difference sits where both windows carry the same fused "
+            "score: the same window with an arbitrary order resolved differently."
+        )
     return 0
 
 
