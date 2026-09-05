@@ -1152,10 +1152,11 @@ excuse is spent, and on trenbolone it injected 27 candidates across 11 of 16
 domains to rescue one cited passage and displace another — net retention 33
 either way. `metadata.risk_domains.graph.enabled` stays `false`.
 
-That is one compound, against the three the original finding used, so it is
-recorded as what it is rather than as a closure. **The full table and the
-measurement that would settle it are in item 8a**, together with the other
-channel, which was never tested at all.
+That was one compound, against the three the original finding used. It has since
+been run on the other three: 48 candidates across four compounds bought one
+rescue and two displacements, and clenbuterol went backwards. **The full
+four-compound table is in item 8a**, which closes the graph half; HyPE is
+measured there too, on three compounds, and also stays off.
 
 **Read the retention numbers with the harness's own control in front of them.**
 `retained_in_baseline` asks whether today's *45-item baseline* still holds the
@@ -1203,13 +1204,14 @@ local-mode collection (item 7). The honest claim for 36/6000 is **31% fewer
 prompt characters** — 671,898 → 465,207, re-measured on the full corpus — and no
 longer a wall-clock saving. Keep the setting; stop describing it as speed.
 
-## 8a. Neither retrieval channel is honestly measured
+## 8a. Both retrieval channels, now measured
 
-Both optional channels are off, and neither is off for a reason that has been
-measured to the standard this file applies elsewhere. They are collected here so
-item 8 describes what shipped and this item describes what is still owed.
+Both optional channels are off, and neither was off for a reason that had been
+measured to the standard this file applies elsewhere. Both now are: the graph on
+four compounds, HyPE on three. They stay off, and the two sections below record
+what that rests on.
 
-### The graph, measured on one compound
+### The graph, measured on four compounds
 
 The *index* covers everything: 37,743 of 168,069 facts linked through 41,677
 domain links, rebuilt after item 6 and confirmed by `status`. The *measurement*
@@ -1270,7 +1272,56 @@ deliberate decision, not a config edit buried in a measurement commit. Nothing
 currently argues for turning it on; what is in doubt is only how firmly it can
 be said to be worthless.
 
-### HyPE has not been tested, and here is the test
+**The three runs are done, and the rule closes the item.** Procedure as written
+above, re-run serially in one session on the current index (`work/run-graph40.sh`,
+tallied by `work/graph40_summary.py`), each compound's own aliases, each against
+its own pre-ingest `debug/<slug>/metadata` baseline:
+
+| `--graph-candidates 40` | tren | clen | lio | hgh |
+|---|---|---|---|---|
+| candidates injected | 27 | 5 | 5 | 11 |
+| domains touched, of 16 | 11 | 5 | 4 | 7 |
+| cited passages | 108 | 14 | 7 | 27 |
+| *control:* still in the 45-item baseline | 41 | 6 | 6 | 21 |
+| retained without the graph | 33 | **6** | 5 | 21 |
+| retained with the graph | 33 | **5** | 5 | 21 |
+| rescued / displaced | 1 / 1 | 0 / 1 | 0 / 0 | 0 / 0 |
+
+**Read the control first, once.** Today's 45-item baseline holds only 6 of 14 of
+clenbuterol's cited set and 41 of 108 of trenbolone's, so neither absolute
+retention means much — the corpus moved under both. Liothyronine (6 of 7) and
+growth hormone (21 of 27) are intact. None of that touches the with-against-without
+difference, which is measured today on one index in one process, and is the
+question.
+
+**48 candidates across four compounds bought one rescue and two displacements.**
+No compound satisfied `retained > retained_without_graph`. Clenbuterol went
+backwards: `musculoskeletal` 3 → 2, one cited passage displaced for one injected
+candidate that rescued nothing.
+
+**The literal rule and this result, stated rather than smoothed.** The closing
+branch reads *net zero across all three*; clenbuterol is **−1**, not zero. A
+negative sits on the closure side of zero rather than between zero and positive,
+so it confirms the closure instead of leaving the item mixed — but the next
+reader will redo this arithmetic, so it is written down rather than rounded.
+
+**Why it is null, which the retention counts alone do not say.** The graph fired
+on every compound — it co-tagged 67, 18, 1 and 24 of the window slots — but
+across all four compounds **not one window item arrived on the graph channel
+alone** (`only_graph` is empty everywhere; `channels` is a plain `list[str]`, so
+the comparison is real and not a type artifact). Every fact the graph named was
+already being found by the dense, lexical or entity channels. The graph is
+therefore not adding reach to a 36-item window; it is adding fusion weight to
+passages that were already in it, and that reweighting is exactly what displaced
+a cited passage on clenbuterol and on trenbolone.
+
+**Item 8a's graph half is closed.** `metadata.risk_domains.graph.enabled` stays
+`false`, unchanged by this measurement per the paragraph above. The honest claim
+is now stronger than "unmeasured": on the spread the original finding used, plus
+growth hormone, the graph channel costs more cited passages than it saves. HyPE
+below is still owed.
+
+### HyPE: the test that was owed, and how to run it
 
 **State, counted rather than estimated.** The default scope is the domain-linked
 facts, which the graph rebuild took from 8,475 to **37,743**. `storage/hype/`
@@ -1355,6 +1406,108 @@ python work/risk_domain_window.py trenbolone --hype-top-k 10
 HyPE must not be enabled until generation covers the whole eligible population.
 The gate is `hype.enabled`, deliberately not "the collection exists", because a
 resumable generator leaves a partial index most of the time.
+
+### HyPE is now tested on three compounds, and it clears the bar on none
+
+**Procedure correction, before the numbers.** The command written above is not
+sufficient, and the next person will hit this. `HybridRetriever` gates the graph
+channel on `retrieval.graph_top_k > 0` alone (`hybrid_retriever.py:406`) — it
+never reads `metadata.risk_domains.graph.enabled`, which only the production
+extractor consults (`metadata_extractor.py:925`). The harness hardcodes
+`use_graph=True` for its narrowed window, and config ships `graph_top_k: 40`, so
+`risk_domain_window.py --hype-top-k 10` measures HyPE **on top of a graph-on
+window** — neither the shipped configuration nor, per the item above, a neutral
+one. Both sides here were run with `--graph-candidates 0`, which pins the graph
+off and makes `retained == retained_without_graph` a free self-check. Scripts:
+`work/run-hype-{tren,lio,hgh}.sh`, diffed by `work/hype_summary.py`.
+
+**Coverage was complete over each compound's naming population**, which is what
+this test was for: 859 trenbolone, 725 liothyronine, 927 growth hormone
+domain-linked facts, generated per compound and measured before the next was
+generated. One gap to note: the growth-hormone `--naming` list omitted the bare
+alias `GH` that the harness passed as `--alias`, so its coverage is complete over
+the naming population and slightly short of the alias population. More coverage
+means more of the effect below, so this does not flatter the channel.
+
+| `--hype-top-k` 0 → 10 | tren | lio | hgh |
+|---|---|---|---|
+| cited passages | 127 | 7 | 27 |
+| *control:* still in the 45-item baseline | 126 | 6 | 21 |
+| retained, channel off | 126 | 5 | 21 |
+| retained, channel on | 92 | 5 | 23 |
+| rescued / displaced | 0 / 34 | 1 / 1 | 3 / 1 |
+| window items changed | 206 | 141 | 168 |
+| reached the window on HyPE alone | 47 | 40 | 56 |
+
+**Read trenbolone's −34 as churn, not as harm.** Its 2026-09-04 artifacts were
+produced by *this* configuration — graph off, HyPE off, 36-item window — on the
+current corpus, so the cited set is a subset of the off-side window by
+construction and the 126/127 control is self-referential rather than reassuring.
+Against a baseline that is itself the off side, any channel that changes 206 of
+576 slots (36%) displaces a comparable share of cited passages (34 of 127, 27%).
+That number says HyPE makes a very different window; it does not by itself say a
+worse one. **Liothyronine and growth hormone are the independent readings** —
+their baselines are 2026-09-01, predating the fact ingest — and they are net 0
+and net +2. The channel is not measurably destructive on an independent baseline.
+
+**It still clears the bar on none of them.** The rule this item set was retention
+*rises* and no cited passage is displaced. Trenbolone fails on both counts,
+liothyronine is unchanged while displacing one, and growth hormone rises by two
+while displacing one. Three compounds, no clean result.
+
+**The transferable finding is representational, and it holds on all three.**
+The channel resolves every question hit back to its parent *fact* and records it
+as `kind="fact"` (`hybrid_retriever.py:385-388`). HyPE indexes facts and only
+facts; chunks have no question representation at all. So it can only ever add
+fact candidates, and in a fused window with a fixed item budget that means
+evicting chunks:
+
+| | tren | lio | hgh |
+|---|---|---|---|
+| chunk share of the window, off → on | 66.5% → 38.4% | 60.4% → 43.4% | 79.9% → 58.7% |
+| what it rescued | — | 1 fact | 3 facts |
+| what it displaced | 31 chunks, 3 facts | 1 chunk | 1 chunk |
+
+Every passage HyPE rescued across all three compounds was a fact (4 of 4) and
+almost every one it displaced was a chunk (33 of 36). The chunk share falls on
+every compound. That is one effect, measured three times, and it does not depend
+on whose baseline is trustworthy.
+
+**Which is also why this harness cannot finish the argument.** Retention scores a
+window by how much it resembles the window a previous run cited from, and the
+compounds cite chunks about 70% of the time. A channel that systematically swaps
+chunks for facts is therefore penalised by the metric for the exact thing it
+does, whether or not the facts it substitutes are better evidence. Settling that
+needs the domain passes re-run and their output compared — `work/risk_domain_bench.py`,
+several runs a side, the GPU day item 8 already priced. **What is measured here
+is the swap; what is not measured is whether the swap costs the reader anything.**
+
+**The coverage excuse is spent, though — that much is settled.** The 36 → 28
+result was written down as a partial-index defect curable by generation, and it
+is not: at complete coverage the fact flood is stronger, not weaker. Whatever
+HyPE is worth, more generation will not change its sign.
+
+**Item 8a closes on the terms it set.** `hype.enabled` stays `false` and did not
+move for this measurement — `--hype-top-k` only, per the trap above. The ~15.5 h
+corpus-wide run is not worth paying for, because coverage is no longer the
+variable in doubt. Reopening this is a design change rather than a generation
+job, and there are two cheaper knobs to try before the big one:
+
+- **Weighting.** HyPE records at the default `is_real_query=True`, so its hits
+  enter fusion as real query matches and compete for the per-query slots the
+  `span` allocation hands out. The graph and entity channels both pass
+  `is_real_query=False` deliberately (`hybrid_retriever.py:397-412`). HyPE is
+  the only optional channel entering at full weight, which is a decision nobody
+  made on purpose, and `hype_top_k: 10` against `dense_top_k: 12` is a large
+  share of the candidate pool for a second representation of one corpus half.
+- **What gets indexed.** Questions over chunks as well as facts would remove the
+  structural tilt rather than counterweight it.
+
+**The generated questions are kept.** `storage/hype/` went from 1,959 questions
+over 491 facts to **11,290 over about 2,827** — the 759, 698 and 879 uncached
+facts these three runs generated for, on top of what was there. The cache is
+keyed by model and prompt version, so none of it is re-paid if the channel is
+ever revisited.
 
 ## 9. Two report-quality defects found by reading five fresh reports, and what is left of them
 

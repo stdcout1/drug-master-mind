@@ -77,12 +77,34 @@ hype:
   # `enabled` gates the retrieval channel, deliberately not "the collection
   # exists". Generation is resumable and therefore usually partial, and a partial
   # question index is not a neutral channel -- it can only lift the facts that
-  # happen to have questions. Measured on trenbolone with questions for 99 of
-  # the 39,652 facts indexed at the time, switching it on took retained cited
-  # passages from 36 to 28. The corpus has since quadrupled and the coverage
-  # gap with it -- see `scope` below -- so that finding applies more strongly,
-  # not less. Turn it on when the eligible population is covered, and re-measure
-  # with work/risk_domain_window.py.
+  # happen to have questions.
+  #
+  # Off, and now measured off at COMPLETE per-compound coverage rather than
+  # inferred from the partial-index result. Generating for one compound at a time
+  # makes the index complete over the population that compound's retrieval draws
+  # from, which is the only population a measurement on it reads:
+  #
+  #   compound  facts covered  cited  retained off -> on  rescued/displaced
+  #   tren      859            127    126 -> 92           0 / 34
+  #   lio       725              7      5 ->  5           1 /  1
+  #   hgh       927             27     21 -> 23           3 /  1
+  #
+  # The bar was "retention rises and nothing is displaced" and no compound
+  # clears it. Trenbolone's -34 is churn rather than harm -- its baseline was
+  # produced by this configuration on the current corpus, so its cited set is a
+  # subset of the channel-off window by construction. Liothyronine and growth
+  # hormone are the independent readings and are net 0 and net +2, each still
+  # displacing one.
+  #
+  # The finding that transfers is representational, not coverage. The channel
+  # resolves a question hit back to its parent *fact*, so it indexes facts and
+  # only facts -- chunks have no question representation -- and can therefore
+  # only add fact candidates, which in a fixed-size fused window means evicting
+  # chunks. Chunk share fell on every compound (66.5->38.4, 60.4->43.4,
+  # 79.9->58.7 per cent); 4 of 4 passages it rescued were facts and 33 of 36 it
+  # displaced were chunks. More generation makes that stronger rather than
+  # weaker, so the corpus-wide run is not the missing piece and this flag is not
+  # waiting on it. Reopening it is a design change -- see TODO.md item 8a.
   enabled: false
   model: qwen3.5:4b
   questions_per_fact: 4
@@ -90,11 +112,10 @@ hype:
   # `domain_relevant` is every fact the evidence graph links to a risk domain --
   # 37,743 of 168,069 now that extraction is complete, against 8,475 of 39,652
   # when this was written, and the stage this exists to make cheaper. `all` is a
-  # much larger job for a broader benefit. The cache currently holds 1,959
-  # questions covering 491 facts, so `enabled` below is 1.3% of the way to the
-  # coverage it requires -- and covering the rest is about 15.5h at one model
-  # call each. TODO.md item 8 has a per-compound test that measures the channel
-  # without paying that first.
+  # much larger job for a broader benefit. The cache holds 11,290 questions over
+  # about 2,827 facts after the three scoped runs above; the ~34,900 eligible
+  # facts still uncovered would be about 14.5h more at one model call each, and
+  # TODO.md item 8a records why that is not worth paying.
   scope: domain_relevant
   # Bump when the question prompt changes. Nothing else invalidates the cache.
   prompt_version: 1
@@ -439,18 +460,28 @@ metadata:
       # 39,652 indexed facts carried risk-domain wording, from just 39 of 330
       # transcripts.
       #
-      # Extraction is now complete and the retest says the same thing with the
+      # Extraction is now complete and the retests say the same thing with the
       # excuse removed. The graph links 37,743 of 168,069 facts through 41,677
-      # domain links, and on trenbolone it injected 27 candidates across 11 of
-      # 16 domains to rescue one cited passage (hepatic) and displace another
-      # (renal): net retention 33 with it, 33 without. Twenty-seven candidates
-      # is real space inside a 36-item window -- psychiatric took 6.
+      # domain links, and across four compounds it spent 48 candidates to buy
+      # one rescue and two displacements:
       #
-      # That retest is one compound, where the finding it replaced covered
-      # three, so this stays off on evidence that is real but narrower than it
-      # was written up as being. TODO.md item 8a has the clenbuterol,
-      # liothyronine and growth hormone runs that would settle it and the rule
-      # they would be read against; they need no GPU.
+      #   compound  injected  rescued  displaced  retention with vs without
+      #   tren      27        1        1          33 = 33
+      #   clen       5        0        1           5 <  6
+      #   lio        5        0        0           5 =  5
+      #   hgh       11        0        0          21 = 21
+      #
+      # No compound met the rule (`retained > retained_without_graph` with no
+      # displacement), and clenbuterol went backwards, so this stays off on the
+      # spread the original finding used plus growth hormone.
+      #
+      # The mechanism, which those counts alone do not give: across all four
+      # compounds not one window item arrived on the graph channel *alone* --
+      # every fact the graph named was already being found by the dense, lexical
+      # or entity channels. It is not adding reach to a 36-item window, it is
+      # adding fusion weight to passages already in it, and that reweighting is
+      # what displaced a cited passage on clenbuterol and on trenbolone.
+      # TODO.md item 8a has the per-domain tables; the runs need no GPU.
       # How many candidates it may offer is `retrieval.graph_top_k`, beside the
       # other channel limits.
       enabled: false

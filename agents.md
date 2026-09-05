@@ -273,9 +273,20 @@
   on `hype.enabled` and not on the collection existing. The channel can only lift
   facts that happen to have questions, so a half-generated index systematically
   favours whichever slice was generated first -- the same class of defect as the
-  lexical fact index that once held 1,502 of 53,566 facts. Measured on trenbolone
-  with questions for 99 facts, switching it on took retained cited passages from
-  36 to 28. Generate the whole eligible population before enabling it.
+  lexical fact index that once held 1,502 of 53,566 facts.
+- **But partial coverage was never the real defect, and the flag is not waiting
+  on generation.** Measured at complete per-compound coverage (859 / 725 / 927
+  domain-linked facts for trenbolone, liothyronine and growth hormone), no
+  compound cleared the bar this was held to -- retention rises and nothing is
+  displaced. Retained cited passages went 126 -> 92, 5 -> 5 and 21 -> 23, each
+  side displacing 34, 1 and 1. The reason is representational. The channel resolves a question hit
+  back to its parent *fact*, so it indexes facts and only facts; chunks have no
+  question representation at all, so it can only add fact candidates and in a
+  fixed-size fused window that evicts chunks. Chunk share of the window fell on
+  every compound, 4 of 4 passages it rescued were facts and 33 of 36 it
+  displaced were chunks. Generating more makes that stronger, not weaker. If
+  this is revisited, change what HyPE indexes or how it is weighted -- do not
+  just generate more.
 - HyPE generation is opt-in and cached exactly as fact extraction is: one model
   call per fact, `hype.enabled` false by default, invalidated only by
   `hype.prompt_version`. `--limit` caps the facts a run works on and `--naming`
@@ -295,14 +306,17 @@
   A derived index that silently searches a smaller corpus is a failure this
   project has already paid for once.
 - `metadata.risk_domains.graph.enabled` is false, and it is false because it was
-  measured rather than because it was untried. On the current corpus trenbolone
-  retained 36 of 37 cited passages without the channel and 35 with it, and two
-  other compounds were unchanged. The channel claims a slot in the span
-  allocation like any other query, so an unhelpful candidate displaces a useful
-  one. The likely cause is coverage, not design: 8,475 of 39,652 facts carry any
-  risk-domain wording and no trenbolone fact is linked to `cardiovascular`,
-  because the fact corpus covers 39 of 330 transcripts. Re-measure after a larger
-  extraction.
+  measured rather than because it was untried -- twice, and the second time with
+  the coverage excuse spent. The graph now links 37,743 of 168,069 facts, and
+  across four compounds it spent 48 candidates to buy one rescue and two
+  displacements (tren 33 = 33, clen 6 -> 5, lio 5 = 5, hgh 21 = 21). The channel
+  claims a slot in the span allocation like any other query, so an unhelpful
+  candidate displaces a useful one -- which is exactly what happened on
+  clenbuterol and trenbolone. The mechanism: across all four compounds not one
+  window item arrived on the graph channel *alone*. Every fact it named was
+  already found by the dense, lexical or entity channels, so it adds fusion
+  weight rather than reach. Coverage is no longer a plausible cause, so the
+  next move is a design change or nothing -- not another extraction.
 - Both new channels are named separately in `channel_weights`, `Evidence.channels`
   and `RetrievalRun.channel_counts`. Do not fold either into another channel's
   score: a contribution that cannot be counted cannot be justified, and both of

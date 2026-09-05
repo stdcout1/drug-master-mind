@@ -1036,29 +1036,33 @@ compound has this risk*; the graph is an index, and the facts it names are the
 evidence, arriving with ordinary provenance.
 
 It changed nothing on the partial corpus, and **it changes nothing on the
-complete one either — on the one compound it has been retested against.** The
-first measurement was discounted as a corpus problem: only 8,475 of 39,652
-indexed facts carried any risk-domain wording, and not one trenbolone fact was
-linked to `cardiovascular`, because the fact corpus then covered just 39 of 330
-transcripts. That excuse is gone — the graph now links **37,743 of 168,069**
-facts through 41,677 domain links — and the retest on trenbolone says:
+complete one either — now measured on four compounds.** The first measurement was
+discounted as a corpus problem: only 8,475 of 39,652 indexed facts carried any
+risk-domain wording, and not one trenbolone fact was linked to `cardiovascular`,
+because the fact corpus then covered just 39 of 330 transcripts. That excuse is
+gone — the graph now links **37,743 of 168,069** facts through 41,677 domain
+links — and the retests say:
 
-| | |
-|---|---|
-| items the graph injected | 27, across 11 of 16 domains |
-| cited passages it rescued | 1 (hepatic, 8 → 9) |
-| cited passages it displaced | 1 (renal, 2 → 1) |
-| net retention, with vs without | 33 = 33 |
+| `--graph-candidates 40` | tren | clen | lio | hgh |
+|---|---|---|---|---|
+| candidates injected | 27 | 5 | 5 | 11 |
+| domains touched, of 16 | 11 | 5 | 4 | 7 |
+| cited passages rescued | 1 | 0 | 0 | 0 |
+| cited passages displaced | 1 | 1 | 0 | 0 |
+| net retention, with vs without | 33 = 33 | 6 → **5** | 5 = 5 | 21 = 21 |
 
-Injecting 27 candidates into windows capped at 36 is real space spent —
-psychiatric took 6, reproductive 5, metabolic 4 — for no net gain. So
+Forty-eight candidates across four compounds bought one rescue and two
+displacements, and clenbuterol went backwards. So
 `metadata.risk_domains.graph.enabled` stays `false`.
 
-Note the scope honestly: the earlier finding covered three compounds and this
-retest covers one, so it is evidence rather than a settled answer. `TODO.md`
-item 8a carries the clenbuterol, liothyronine and growth hormone runs that would
-settle it — retrieval only, no GPU — and the decision rule they would be read
-against.
+**The mechanism, which the retention counts alone do not give.** The graph fired
+on every compound — it co-tagged 67, 18, 1 and 24 window slots — but across all
+four compounds *not one window item arrived on the graph channel alone*. Every
+fact the graph named was already being found by the dense, lexical or entity
+channels. The graph is not adding reach to a 36-item window; it is adding fusion
+weight to passages already in it, and that reweighting is what displaced a cited
+passage on clenbuterol and on trenbolone. `TODO.md` item 8a carries the per-domain
+tables and the decision rule these were read against.
 
 **HyPE, hypothetical questions over facts.** `dmm/ingestion/hype.py` writes the
 questions each fact answers, embeds them into their own Qdrant collection, and
@@ -1079,21 +1083,49 @@ assigned to an `Evidence`, and a test asserts it appears in no artifact any
 stage reads. Generation is opt-in and cached exactly as fact extraction is,
 invalidated only by `hype.prompt_version`, and scoped by default to the facts
 the graph links to a risk domain — **37,743 of 168,069** now that extraction is
-complete, against the 8,475 of 39,652 that scope meant before. The cache holds
-1,959 questions covering **491 facts**, so the eligible population is **1.3%**
-covered and the gate below applies more strongly than when it was written, not
-less. The channel has not been re-measured on the finished corpus; `TODO.md`
-item 8 carries the scoped test that would do it without the ~15.5-hour
-corpus-wide generation, and what its result would have to clear.
+complete, against the 8,475 of 39,652 that scope meant before.
 
-Measured on trenbolone with questions generated for 99 facts, **turning the
-channel on made retrieval worse**: retained cited passages fell from 36 to 28.
-That is the finding worth keeping. A partial question index is not a neutral
-channel — it can only lift the facts that happen to have questions, so it
-systematically favours whichever slice was generated first, which is the same
-class of defect as a lexical index holding 3% of the corpus. So the channel is
-gated on `hype.enabled` rather than on the collection existing, and it must not
-be switched on until generation covers the whole eligible population.
+**It has now been measured properly, and it stays off.** The earlier result —
+retained cited passages falling from 36 to 28 with questions for 99 facts — was
+written down as a *partial-index* defect, curable by generating more. It is not.
+Generating questions for one compound at a time makes the index complete over the
+population that compound's retrieval draws from, so the objection does not apply
+to a scoped measurement. Run that way on three compounds, at complete coverage
+each (859 trenbolone, 725 liothyronine, 927 growth hormone domain-linked facts):
+
+| `--hype-top-k` 0 → 10 | tren | lio | hgh |
+|---|---|---|---|
+| cited passages | 127 | 7 | 27 |
+| retained, channel off | 126 | 5 | 21 |
+| retained, channel on | 92 | 5 | 23 |
+| rescued / displaced | 0 / 34 | 1 / 1 | 3 / 1 |
+
+The bar was *retention rises and nothing is displaced*, and no compound clears
+it. Read trenbolone's −34 as churn rather than harm: its baseline artifacts were
+produced by this same configuration on the current corpus, so its cited set is a
+subset of the channel-off window by construction, and any channel changing 36% of
+the window slots displaces a similar share. Liothyronine and growth hormone are
+the independent readings — 2026-09-01 baselines, predating the fact ingest — and
+they are net 0 and net +2, each still displacing one cited passage.
+
+**The transferable finding is representational.** The channel resolves every
+question hit back to its parent *fact*, so it indexes facts and only facts —
+chunks have no question representation at all. It can therefore only add fact
+candidates, and in a fused window with a fixed item budget that means evicting
+chunks. The chunk share of the window fell on every compound (66.5% → 38.4%,
+60.4% → 43.4%, 79.9% → 58.7%); every passage HyPE rescued across all three was a
+fact (4 of 4) and almost every one it displaced was a chunk (33 of 36). **More
+generation cannot change the sign of that** — at complete coverage the effect is
+stronger, not weaker — so the ~15.5-hour corpus-wide run is not the missing
+piece, and the channel stays gated on `hype.enabled` rather than on the
+collection existing.
+
+What the retention harness cannot say is whether the swap costs the reader
+anything: it scores a window by resemblance to what a previous run cited, and the
+domains cite chunks about 70% of the time, so it penalises a chunk-for-fact swap
+for precisely what the swap is. Settling that needs the domain passes re-run and
+their output compared. `TODO.md` item 8a carries the per-domain tables, the
+procedure, and two cheaper things to try than a corpus-wide generation.
 
 Both channels are named separately in `channel_weights`, in `Evidence.channels`
 and in `RetrievalRun.channel_counts`, so `retrieval_results.json` already tells a
