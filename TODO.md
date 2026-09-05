@@ -1131,6 +1131,41 @@ than any of the runs already done.
 **What is not in doubt** is the speed: 68.7x on the dense channel, ~34.5 hours
 of a 115-hour regeneration. The prize is real and unclaimed.
 
+**One thing batching does *not* buy, stated because it was claimed in passing
+and is false.** An exhaustive cosine comparison is O(N) in the collection either
+way; batching improves the constant, not the complexity class. The matrix is
+read once per batch instead of once per query, which is where the 68.7x comes
+from — but a corpus twice the size still costs twice as much to scan. "Removes a
+cost that scales linearly with the corpus" was wrong. Only an approximate index
+changes that exponent, and the reason this repository does not want one is
+recorded above.
+
+### The root cause is fixed in the shipped path, not in the new backend
+
+The council's decisive point, and it reframes everything above: **the
+tie → rank → fused-score cascade was never a property of the batched backend.**
+It is a latent defect in what fusion is fed, which swapping backends merely
+exposed.
+
+`order_hits` now sorts every channel's results by `(-score, doc_id)` and
+renumbers `rank` before fusion sees them — dense and lexical alike, since BM25
+scores tie too. So the arbitrary choice becomes a specified one, identical for
+every backend.
+
+**This makes the shipped path reproducible, which it was not.** The pipeline
+never guaranteed that the same corpus and the same queries produce the same
+windows twice; it only looked that way because one scan order happens to be
+deterministic. Every retrieval measurement recorded in this file was stable
+rather than reproducible, and the difference had not been noticed.
+
+**`storage.dense_backend` is now part of `corpus_fingerprint`.** Where the
+vectors live does not change a report; how a tied document is ranked does.
+Without it a corpus generated half on each backend would be indistinguishable —
+neither the ledger nor the frontmatter records the backend — and "the next
+regeneration" would never trigger on its own. That was the one option the
+council rejected outright: adopting later, quietly, on a corpus that could not
+report which half was which.
+
 ### Why there are so many ties: the corpus has duplicate facts
 
 Measured over the whole fact collection: **8,593 redundant copies in 7,940

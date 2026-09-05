@@ -555,3 +555,28 @@ def test_a_compound_whose_metadata_failed_is_counted_separately(
     assert stats.metadata_failed == stats.written
     entry = next(iter(load_ledger(bulk_config.resolve("bulk.ledger")).values()))
     assert entry["metadata_error"].startswith("ModelError")
+
+
+def test_the_fingerprint_changes_with_the_dense_backend(bulk_config, embedder, workspace):
+    """Which backend scored a document is part of what produced the report.
+
+    The two dense backends resolve tied documents differently, and RRF turns a
+    tie into a real difference: measured across three compounds, 6 of 48
+    retrieval windows changed membership. So a corpus generated half on each is
+    not one corpus, and without this it would be indistinguishable -- the ledger
+    and the frontmatter both record the fingerprint, and neither records the
+    backend.
+
+    `storage.dense_backend` sits under `storage` rather than `retrieval`
+    precisely so it can be fingerprinted deliberately here rather than dragging
+    the whole retrieval block's other knobs along with it.
+    """
+    seed_corpus(bulk_config, embedder, workspace)
+    manifest = load_manifest(bulk_config.manifest_path)
+
+    bulk_config.data.setdefault("storage", {})["dense_backend"] = "qdrant"
+    before = corpus_fingerprint(bulk_config, manifest)
+
+    bulk_config.data["storage"]["dense_backend"] = "matrix"
+
+    assert corpus_fingerprint(bulk_config, manifest) != before

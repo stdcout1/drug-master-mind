@@ -157,6 +157,14 @@ def corpus_fingerprint(config, manifest: dict[str, Any]) -> str:
 
     Adding the wiki, editing a transcript, or changing the writer model all
     change this, which is what makes "up to date" mean something.
+
+    `storage.dense_backend` is here and the rest of `storage` is not, which is a
+    deliberate line. Where the vectors live does not change a report; *how a
+    tied document is ranked* does. The two backends resolve ties differently and
+    RRF turns a tie into a real difference -- measured across three compounds, 6
+    of 48 retrieval windows changed membership -- so a corpus generated half on
+    each is not one corpus. Neither the ledger nor the frontmatter records the
+    backend, so without this the two halves would be indistinguishable.
     """
     payload = {
         "settings": manifest.get("settings"),
@@ -170,6 +178,7 @@ def corpus_fingerprint(config, manifest: dict[str, Any]) -> str:
             for role in ("planner", "coverage", "organizer", "writer")
         ],
         "retrieval": config.get("retrieval"),
+        "dense_backend": config.get("storage.dense_backend", "qdrant"),
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
