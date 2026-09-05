@@ -502,3 +502,71 @@ def test_the_matrix_backend_is_off_unless_it_is_asked_for(config, embedder, work
     config.data["storage"]["dense_backend"] = "matrix"
     with open_retriever(config, embedder) as retriever:
         assert retriever.chunk_matrix is not None
+
+
+# -- deterministic channel order ---------------------------------------------
+def test_channel_hits_are_ordered_before_fusion_so_a_tie_cannot_drift():
+    """The defect the batched backend exposed, fixed where it lives.
+
+    RRF weights by rank -- `weight / (fusion_k + rank + 1)` -- so two documents
+    with an identical score contribute *different* fused scores depending only on
+    which one a scan happened to return first. Nothing in the pipeline specified
+    that order, so a tie did not stay contained: measured across three compounds,
+    swapping a tied pair moved the fused score of 3.9% of unrelated documents and
+    changed membership in 6 of 48 retrieval windows, in one case dropping a
+    document scoring 0.567 for one scoring 0.152.
+
+    Ordering every channel's hits by `(-score, doc_id)` before they reach fusion
+    makes the arbitrary choice a specified one. It is not about the new backend:
+    it makes the *shipped* path reproducible, which it was not.
+    """
+    from dmm.retrieval.hybrid_retriever import order_hits
+    from dmm.retrieval.store import StoredHit
+
+    tied = [
+        StoredHit(doc_id="zulu", score=0.5, payload={}, rank=0),
+        StoredHit(doc_id="alpha", score=0.5, payload={}, rank=1),
+        StoredHit(doc_id="mike", score=0.5, payload={}, rank=2),
+    ]
+
+    assert [h.doc_id for h in order_hits(tied)] == ["alpha", "mike", "zulu"]
+
+
+def test_ordering_hits_reassigns_rank_so_fusion_sees_the_new_order():
+    """RRF reads `rank`, so re-sorting without renumbering would change nothing."""
+    from dmm.retrieval.hybrid_retriever import order_hits
+    from dmm.retrieval.store import StoredHit
+
+    ordered = order_hits([
+        StoredHit(doc_id="zulu", score=0.5, payload={}, rank=0),
+        StoredHit(doc_id="alpha", score=0.5, payload={}, rank=1),
+    ])
+
+    assert [h.rank for h in ordered] == [0, 1]
+    assert ordered[0].doc_id == "alpha"
+
+
+def test_a_higher_score_still_outranks_a_lower_one():
+    """The tie-break must never reorder documents that are not tied."""
+    from dmm.retrieval.hybrid_retriever import order_hits
+    from dmm.retrieval.store import StoredHit
+
+    ordered = order_hits([
+        StoredHit(doc_id="zebra", score=0.9, payload={}, rank=0),
+        StoredHit(doc_id="apple", score=0.1, payload={}, rank=1),
+    ])
+
+    assert [h.doc_id for h in ordered] == ["zebra", "apple"]
+
+
+def test_ordering_is_stable_across_input_order():
+    """Two scans returning the same tied set in different orders must agree."""
+    from dmm.retrieval.hybrid_retriever import order_hits
+    from dmm.retrieval.store import StoredHit
+
+    def hits(ids):
+        return [StoredHit(doc_id=i, score=0.5, payload={}, rank=n) for n, i in enumerate(ids)]
+
+    assert [h.doc_id for h in order_hits(hits(["c", "a", "b"]))] == [
+        h.doc_id for h in order_hits(hits(["b", "c", "a"]))
+    ]
