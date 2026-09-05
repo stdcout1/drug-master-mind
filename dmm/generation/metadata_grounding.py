@@ -61,13 +61,12 @@ from dmm.generation.metadata import (
     DOSE_UNITS,
     DURATION_UNITS,
     FREQUENCY_PERIODS,
-    LAB_DIRECTIONS,
     RISK_DOMAINS,
+    VOLUME_DOSE_UNITS,
     WEIGHT_BASED_DOSE_UNITS,
     Ester,
     Frequency,
     Grounded,
-    LabInterference,
     MetadataPolicy,
     MonitoringMarker,
     PK_PARAMETERS,
@@ -731,18 +730,16 @@ def _policy_terms(policy: MetadataPolicy) -> set[str]:
     known.update(normalize(term) for term in policy.animal_terms)
     known.update(normalize(term) for term in policy.non_substance_entities)
     known.update(normalize(domain.replace("_", " ")) for domain in RISK_DOMAINS)
-    # Risk concerns and interference wording are the largest source of entity
-    # labels that are outcomes rather than names -- `gynecomastia`, `insomnia`,
-    # `cross-reactivity`. They are already written down for their own fields, so
-    # this list does not have to repeat them in the stoplist.
+    # Risk concerns are the largest source of entity labels that are outcomes
+    # rather than names -- `gynecomastia`, `insomnia`, `cross-reactivity`. They
+    # are already written down for their own fields, so this list does not have
+    # to repeat them in the stoplist. `assay_interference` is one of those
+    # concerns, which is how the interference wording still reaches here after
+    # `lab_interference_terms` was retired with schema 6.
     for spec in policy.risk_domains.values():
         for concern, spellings in spec.concerns.items():
             known.add(normalize(concern.replace("_", " ")))
             known.update(normalize(spelling) for spelling in spellings)
-    known.update(normalize(term) for term in policy.interference_terms)
-    for direction, spellings in policy.lab_directions.items():
-        known.add(normalize(direction.replace("_", " ")))
-        known.update(normalize(spelling) for spelling in spellings)
     return {term for term in known if term}
 
 
@@ -1823,6 +1820,46 @@ def without_lab_units(text: str) -> str:
     return _LAB_UNITS.sub(" ", str(text or ""))
 
 
+# The same trade as `_LAB_UNITS`, for the volume units schema 6 admitted. `mL`
+# has two senses in this corpus that are far more common than a volumetric dose,
+# and both put a figure directly against the unit where `amounts_in` will read
+# it:
+#
+#   a 10 ml vial          -- a container, not a dose
+#   250 mg/ml             -- a concentration, not a dose
+#
+# Measured over `transcripts/` and `reddit_wiki_dump/`: 618 spans write a figure
+# against `ml`, of which 62 name a container and 127 more are `mg/ml`
+# concentrations. Left alone, "a 10 ml vial" would ground a dose of 10 mL that
+# nobody stated -- a false grounding with a real quotation behind it, which is
+# the failure this whole layer exists to prevent.
+#
+# Both phrases are removed before the amount is looked for, so only the dosing
+# sense survives. A container word is never added to the `mL` spelling table for
+# the same reason.
+_CONTAINER_VOLUMES = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:ml|mls|cc|ccs|millilit(?:er|re)s?)\s*"
+    r"(?:vial|amp|ampoule|ampule|bottle|jar|tub|container|syringe)s?\b",
+    re.IGNORECASE,
+)
+
+# A mass or IU figure written per unit volume. `250 mg/ml`, `200 mg per ml`.
+_CONCENTRATIONS = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:mcg|mg|g|iu|units?)\s*(?:/|per\s+)\s*"
+    r"(?:ml|cc|millilit(?:er|re)s?)\b",
+    re.IGNORECASE,
+)
+
+
+def without_container_volumes(text: str) -> str:
+    """``text`` with container volumes and concentrations removed.
+
+    Applied only when the unit being looked for is volumetric, so it cannot
+    change how a dose in mg or IU has ever been read.
+    """
+    return _CONCENTRATIONS.sub(" ", _CONTAINER_VOLUMES.sub(" ", str(text or "")))
+
+
 # Characters of source text kept either side of a quoted span when judging
 # whether a human or animal word sits close enough to be about the same dose.
 # Measured against three cases, all real fixtures in `tests/test_metadata.py`:
@@ -1864,6 +1901,8 @@ def amounts_in(span: str, unit: str, spellings: Sequence[str]) -> set[str]:
     pound" is read the same as "1 mg/lb". Transcripts use both forms freely.
     """
     text = with_number_words(without_lab_units(span))
+    if unit in VOLUME_DOSE_UNITS:
+        text = without_container_volumes(text)
     found: set[str] = set()
     for spelling in {unit, *spellings}:
         cleaned = with_number_words(spelling)
@@ -2184,93 +2223,6 @@ def validate_pk(
             ester=attributed_ester(raw, known_esters, policy),
             grounding=grounding,
         ),
-        None,
-    )
-
-
-# -- lab interferences --------------------------------------------------------
-def validate_lab_interference(
-    raw: Mapping[str, Any],
-    by_label: Mapping[str, Evidence],
-    *,
-    policy: MetadataPolicy,
-) -> tuple[LabInterference | None, dict[str, Any] | None]:
-    """Accept one case of a compound altering how a lab result reads.
-
-    The narrow field, and the gate that keeps it narrow is the interference
-    vocabulary. Three neighbouring things would otherwise be absorbed into this
-    list, and all three are commoner in the corpus than interference itself:
-
-    * an actual physiologic change in the marker -- the compound doing something,
-      not the assay misreading it;
-    * an ordinary recommendation to watch a marker, which is ``monitoring``;
-    * general organ-system risk, which is ``risk_domains``.
-
-    So the cited evidence has to contain the marker *and* wording about the
-    measurement. "Trenbolone raises hematocrit" is a physiologic effect and is
-    refused here however true it is; "trenbolone cross-reacts with the
-    immunoassay" is what this field records.
-
-    The direction is required wherever the source supports one and falls back to
-    ``unknown_direction`` when it does not -- a passage saying a result cannot be
-    trusted without saying which way it moves is still worth recording, and
-    inferring the direction from the mechanism would be inventing the half the
-    source withheld.
-    """
-    marker = str(raw.get("marker") or "").strip().casefold().replace(" ", "_").replace("-", "_")
-    if marker not in policy.markers:
-        return None, _rejection(
-            "lab_interferences", raw.get("marker"), _cited(raw, by_label), "not a known marker"
-        )
-
-    grounding, grounding_text, rejection = base(
-        raw, by_label, field="lab_interferences", value=marker
-    )
-    if rejection is not None:
-        return None, rejection
-    assert grounding is not None
-    if not any_term_in([marker.replace("_", " "), *policy.markers[marker]], grounding_text):
-        return None, _rejection(
-            "lab_interferences",
-            marker,
-            grounding.evidence_ids,
-            "the marker is not in the cited evidence",
-        )
-    if not any_term_in(policy.interference_terms, grounding_text):
-        return None, _rejection(
-            "lab_interferences",
-            marker,
-            grounding.evidence_ids,
-            "the cited evidence describes no interference with a measurement, only an "
-            "effect on the marker itself",
-        )
-
-    direction = (
-        str(raw.get("direction") or "").strip().casefold().replace(" ", "_").replace("-", "_")
-    )
-    if direction not in LAB_DIRECTIONS:
-        direction = ""
-    if direction and direction != "unknown_direction":
-        spellings = [direction.replace("_", " "), *policy.lab_directions.get(direction, ())]
-        if not any_term_in(spellings, grounding_text):
-            # Dropped to the honest value rather than failing the entry: the
-            # interference is grounded, and only the claim about which way it
-            # moves is not.
-            direction = ""
-    direction = direction or "unknown_direction"
-
-    # A named assay is the most useful thing in the entry and the easiest to
-    # invent, so it is held to the standard a supporting span is held to.
-    assay = " ".join(str(raw.get("assay") or "").split())
-    if assay:
-        cited = [by_label[identifier] for identifier in grounding.evidence_ids]
-        if not any(
-            span_in(assay, item.text) or span_in(assay, merged_context(item)) for item in cited
-        ):
-            assay = ""
-
-    return (
-        LabInterference(marker=marker, direction=direction, assay=assay, grounding=grounding),
         None,
     )
 

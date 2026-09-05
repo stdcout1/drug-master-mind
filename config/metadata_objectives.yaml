@@ -128,24 +128,6 @@ objectives:
       - "{drug} prolactin"
       - "{drug} igf-1"
 
-  - id: lab_interference
-    description: >-
-      Cases where the compound alters or interferes with the interpretation of a
-      laboratory result, as distinct from changing the marker itself.
-    queries:
-      - "{drug} lab interference"
-      - "{drug} assay interference"
-      - "{drug} interferes with test"
-      - "{drug} immunoassay"
-      - "{drug} cross reactivity"
-      - "{drug} false positive"
-      - "{drug} false negative"
-      - "{drug} falsely elevated"
-      - "{drug} falsely low"
-      - "{drug} blood test accuracy"
-      - "{drug} lab results"
-      - "{drug} test result unreliable"
-
 # What each risk domain is searched for, and what a concern under it may be
 # called.
 #
@@ -327,18 +309,21 @@ risk_domains:
       thyroid_function: [thyroid, tsh, hypothyroid, hyperthyroid, thyroid function]
       adrenal_function: [cortisol, adrenal, adrenal suppression, adrenal insufficiency]
       # The assay misreading the marker, as opposed to the compound moving it.
-      # This is where the `lab_interferences` array's content goes: it fired on
-      # two of nine schema-5 reports, both times `estradiol` with
-      # `unknown_direction`, and cost a retrieval objective and a model call per
-      # report to do it. The evidence is real -- trenbolone "will count as
+      # This is where the retired `lab_interferences` array's content went. That
+      # array fired on two of the ten schema-5 reports, both times `estradiol`
+      # with `unknown_direction`, and cost a retrieval objective and a model call
+      # per report to do it. The evidence is real -- trenbolone "will count as
       # estrogen… a false estrogen reading", equipoise cross-reacting in direct
       # estradiol immunoassays -- and both are endocrine, so the endocrine pass
-      # that already runs can carry it for free.
+      # that already runs carries it for free.
       #
-      # The spellings are `lab_interference_terms` below, which is the reviewed
-      # list that separates a misread test from a real hormonal change, plus the
-      # two phrasings this corpus actually uses for it. Keep the two lists in
-      # step until the `lab_interferences` array is retired in schema 6.
+      # This list is now the only home for the distinction, and it is
+      # self-contained: `lab_interference_terms` was deleted with the array in
+      # schema 6, so there is no second list to keep in step. What that list
+      # encoded is preserved here -- and so is what it deliberately excluded.
+      # "artificially elevated" and "artificially high" are absent on purpose:
+      # this corpus uses both for a level an exogenous hormone genuinely raised,
+      # which is the compound working, not the test failing.
       #
       # The narrowing this accepts: an interference with a hepatic or
       # hematologic assay now has no home, because the concern lives under one
@@ -352,9 +337,9 @@ risk_domains:
       # is ever extended past the cap the terms that get dropped are the ones
       # that were carrying the least. Count before adding.
       #
-      # The first three are the corpus's own words; the rest are the reviewed
-      # `lab_interference_terms` below, trimmed to fit. All eight spans that
-      # grounded on the trenbolone and equipoise runs still match.
+      # The first three are the corpus's own words; the rest are what the
+      # reviewed interference-term list carried, trimmed to fit. All eight spans
+      # that grounded on the trenbolone and equipoise runs still match.
       assay_interference: [false estrogen reading, count as estrogen, false reading,
                            cross-react, cross-reacts, cross-reactive, cross-reactivity,
                            cross reactivity, assay, assays, immunoassay, immunoassays,
@@ -548,60 +533,6 @@ risk_domains:
       drug_interactions: [interaction, interactions, interacts with, contraindicated,
                           contraindication]
       dependence: [dependence, addiction, withdrawal, addictive]
-
-# The words that separate an assay misreading a marker from the compound actually
-# changing it. `lab_interferences` records the first and never the second, and
-# without one of these in the cited evidence an entry is a physiologic effect
-# wearing the wrong field's name.
-#
-# Deliberately absent: "artificially elevated" and "artificially high". The
-# corpus uses both for a level that is genuinely raised by an exogenous hormone,
-# which is the compound doing something rather than the test misreading it.
-lab_interference_terms:
-  - interfere
-  - interferes
-  - interfered
-  - interfering
-  - interference
-  - cross-react
-  - cross-reacts
-  - cross-reactive
-  - cross-reactivity
-  - cross reactivity
-  - assay
-  - assays
-  - immunoassay
-  - immunoassays
-  - false positive
-  - false negative
-  - falsely elevated
-  - falsely high
-  - falsely low
-  - falsely suppressed
-  - spurious
-  - unreliable
-  - uninterpretable
-  - cannot be interpreted
-  - invalidate
-  - invalidates
-  - skew the test
-  - skews the test
-  - throws off the test
-  - test is not accurate
-  - lab error
-  - measurement error
-
-# How a source might write each direction. `unknown_direction` has no spellings
-# of its own: it is what a grounded interference falls back to when the passage
-# says the result cannot be trusted without saying which way it moves.
-lab_directions:
-  falsely_high: [falsely high, falsely elevated, falsely increased, falsely raised, reads high,
-                 reads higher, overestimate, overestimates, overestimated, false positive]
-  falsely_low: [falsely low, falsely decreased, falsely suppressed, falsely reduced, reads low,
-                reads lower, underestimate, underestimates, underestimated, false negative]
-  unreliable: [unreliable, uninterpretable, cannot be interpreted, not interpretable, invalid,
-               meaningless, useless, no longer accurate]
-  unknown_direction: []
 
 esters:
   # canonical id -> the name a reader sees. An id is only ever derived from a
@@ -797,6 +728,19 @@ dose_units:
           milligram per one pound, milligrams per pound of body weight]
   g/lb: [g/lb, grams per pound, gram per pound]
   IU/lb: [iu/lb, international units per pound]
+  # By volume. Liquid is the ordinary form for fish oil, MCT oil, liquid
+  # carnitine and the research presentations of clenbuterol and T3, and before
+  # schema 6 none of them could record a dose at all.
+  #
+  # A volume is never reconciled against a mass: the concentration that would
+  # license the conversion is a separate fact usually not in the same passage.
+  # `mL` also has to survive two neighbours the corpus writes far more often
+  # than it writes a volumetric dose -- 127 `N mg/ml` concentrations and 62
+  # containers ("a 10 ml vial") against 618 `N ml` spans in all -- which is what
+  # `without_container_volumes` strips before an amount is read. Spelling a
+  # container word here would defeat that, so none is listed.
+  mL: [ml, mls, millilitre, millilitres, milliliter, milliliters, cc, ccs]
+  tbsp: [tbsp, tbsps, tbs, tablespoon, tablespoons]
 
 duration_units:
   day: [day, days]

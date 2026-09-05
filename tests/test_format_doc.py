@@ -22,7 +22,6 @@ from dmm.generation.metadata import (
     DOSE_UNITS,
     DURATION_UNITS,
     FREQUENCY_PERIODS,
-    LAB_DIRECTIONS,
     METADATA_FIELDS,
     PK_PARAMETERS,
     PK_UNITS,
@@ -79,9 +78,9 @@ def test_the_eight_dose_contexts_are_documented_exactly():
 
 
 def test_the_dose_units_are_documented_exactly():
-    documented = cells("| absolute | per body weight |", column=None)
+    documented = cells("| absolute | per body weight | by volume |", column=None)
     assert documented == set(DOSE_UNITS)
-    assert len(DOSE_UNITS) == 12
+    assert len(DOSE_UNITS) == 14
 
 
 def test_the_frequency_and_duration_vocabularies_are_documented_exactly():
@@ -96,10 +95,9 @@ def test_the_pharmacokinetic_vocabularies_are_documented_exactly():
     assert words_in_block("`unit` is from `PK_UNITS`") == set(PK_UNITS)
 
 
-def test_the_risk_and_lab_vocabularies_are_documented_exactly():
+def test_the_risk_vocabulary_is_documented_exactly():
     assert words_in_block("`RISK_DOMAINS` (16)") == set(RISK_DOMAINS)
     assert len(RISK_DOMAINS) == 16
-    assert words_in_block("`LAB_DIRECTIONS` (4)") == set(LAB_DIRECTIONS)
 
     # The line the whole feature turns on: a marker is not a domain. These are
     # marker categories, they are documented as such in 6.7, and a reader must
@@ -139,21 +137,26 @@ def test_no_risk_concern_is_a_marker_or_a_domain():
 
 
 def test_every_metadata_field_is_described():
-    """All nine keys are named, and nothing is declared without an extractor."""
+    """All eight keys are named, and nothing is declared without an extractor."""
     described = cells("| key | type | always present | populated |")
     assert described == set(METADATA_FIELDS)
-    assert len(METADATA_FIELDS) == 9
-    assert UNPOPULATED_FIELDS == (), "schema 5 declares nothing it does not fill"
+    assert len(METADATA_FIELDS) == 8
+    assert UNPOPULATED_FIELDS == (), "schema 6 declares nothing it does not fill"
 
 
-def test_the_two_removed_keys_are_documented_as_removed():
+def test_the_removed_keys_are_documented_as_removed():
     """A key that disappears is the change a consumer has to be told about.
 
-    Both were empty in every v4 document ever written, so nothing that read them
-    lost data — but a parser modelling the v4 block needs to know they are gone
-    rather than merely absent from one report.
+    The first two were empty in every v4 document ever written, so nothing that
+    read them lost data — but a parser modelling the v4 block needs to know they
+    are gone rather than merely absent from one report.
+
+    `lab_interferences` is the harder case and the reason this test takes a list:
+    it was genuinely populated on two v5 reports, so a consumer that read it was
+    reading something real and has to be told the field is gone rather than
+    silently empty. Where the fact went is documented with it.
     """
-    for name in ("reported_concentrations", "source_disagreements"):
+    for name in ("reported_concentrations", "source_disagreements", "lab_interferences"):
         assert name not in METADATA_FIELDS
         assert f"`{name}`" in FORMAT, f"{name} is removed without being documented"
     assert "**removed**" in FORMAT

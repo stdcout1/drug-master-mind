@@ -52,7 +52,6 @@ from dmm.generation.metadata_grounding import (
     validate_dose,
     names_compound,
     validate_ester,
-    validate_lab_interference,
     validate_marker,
     validate_pk,
     validate_term,
@@ -2470,6 +2469,128 @@ def test_a_unit_carrying_its_own_schedule_is_still_a_dose():
     assert report.normalized.as_dict() == {"min": 50, "max": 75, "unit": "mg/week"}
 
 
+def test_a_dose_stated_by_volume_is_recorded_as_written():
+    """Schema 6's other half. The omega-3 run refused four of these.
+
+    `{"unit": "tbsp", "value": 1}` and three `mL` entries were all refused with
+    "no amount with a supported unit", which was a correct refusal against a
+    twelve-member enum and four real doses the report did not carry. Liquid is
+    the ordinary form for most of the OTC shelf.
+
+    "one tablespoon" and not "a tablespoon": the span has to state the figure,
+    the same as for every other unit. `a` is not a number and is not taught to be
+    one, which is the existing guard doing its job rather than a gap in this one.
+    """
+    evidence = by_label(
+        chunk("E1", "Most people take one tablespoon of fish oil with their first meal.")
+    )
+    report, rejected = validate_dose(
+        dose(
+            "community_report",
+            ["E1"],
+            ["take one tablespoon of fish oil"],
+            dose={"value": 1, "unit": "tbsp"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"value": 1, "unit": "tbsp"}
+
+
+def test_a_volume_never_gets_a_derived_weekly_figure():
+    """The guard that had to ship with the unit, not after it.
+
+    `weekly_amount` is called unconditionally, so `5 mL twice a day` would
+    otherwise publish `70 mL/week` into `normalized` -- the block FORMAT.md tells
+    a consumer is safe to sum. The arithmetic is right and the figure is
+    meaningless: a volume is comparable only with another volume of the same
+    preparation, and nothing in the record says what that is.
+    """
+    evidence = by_label(chunk("E1", "I run 5 ml twice a day of the liquid."))
+    report, rejected = validate_dose(
+        dose(
+            "community_report",
+            ["E1"],
+            ["5 ml twice a day"],
+            dose={"value": 5, "unit": "mL"},
+            frequency={"count": 2, "period": "day"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"value": 5, "unit": "mL"}
+    assert report.frequency.as_dict() == {"count": 2, "period": "day"}
+    assert report.normalized is None, "a weekly volume is arithmetic we decline to publish"
+
+
+def test_a_container_volume_is_not_a_dose():
+    """The `mL` hazard, and the reason the unit needed a guard at all.
+
+    The corpus writes 618 spans with a figure against `ml`, and 62 of them name a
+    vial, amp or bottle. "A 10 ml vial" states what is in the bottle, not what
+    anybody took, and every other gate would pass it: real quotation, real
+    number, real unit, right compound.
+    """
+    evidence = by_label(chunk("E1", "It comes in a 10 ml vial and you pin twice a week."))
+    report, rejected = validate_dose(
+        dose(
+            "community_report",
+            ["E1"],
+            ["comes in a 10 ml vial"],
+            dose={"value": 10, "unit": "mL"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert report is None
+    assert rejected is not None
+
+
+def test_a_concentration_is_not_a_dose():
+    """The other `mL` sense, 127 occurrences. `250 mg/ml` says how strong
+    the preparation is; it is not an amount and it is not 250 of anything taken.
+    """
+    evidence = by_label(chunk("E1", "The gear is dosed at 250 mg/ml so the pin is small."))
+    report, rejected = validate_dose(
+        dose(
+            "community_report",
+            ["E1"],
+            ["dosed at 250 mg/ml"],
+            dose={"value": 250, "unit": "mL"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert report is None
+    assert rejected is not None
+
+
+def test_a_volume_and_a_mass_in_one_span_are_never_reconciled():
+    """A span carrying both figures determines neither for the other.
+
+    "5 ml of a 250 mg/ml solution" is 1250 mg, and this pipeline does not do that
+    multiplication -- the same rule that stops `5 mg/kg` becoming `400 mg`. The
+    volume is recorded as the volume and the concentration is not recorded.
+    """
+    evidence = by_label(chunk("E1", "I draw 5 ml of a 250 mg/ml solution every week."))
+    report, rejected = validate_dose(
+        dose(
+            "community_report",
+            ["E1"],
+            ["draw 5 ml of a 250 mg/ml solution"],
+            dose={"value": 5, "unit": "mL"},
+            frequency={"count": 1, "period": "week"},
+        ),
+        evidence,
+        policy=POLICY,
+    )
+    assert rejected is None
+    assert report.dose.as_dict() == {"value": 5, "unit": "mL"}
+    assert report.normalized is None
+
+
 def test_a_schedule_split_out_of_a_unit_is_grounded_like_any_other():
     """The suffix proposes a frequency; the evidence still has to support it.
 
@@ -3332,17 +3453,17 @@ def test_every_objective_retrieves_with_its_own_queries():
     extractor = MetadataExtractor(ScriptedLLM([]), config, retriever=retriever)
     extractor.extract(drug="Trenbolone", aliases=["Trenbolone Acetate"])
 
-    # Four configured objectives, then one per risk domain -- and the domains are
+    # Three configured objectives, then one per risk domain -- and the domains are
     # the point: every one of them is searched for every compound, or the
-    # coverage claim the field makes is not true.
-    assert len(retriever.calls) == 4 + len(RISK_DOMAINS), "one retrieval per objective"
-    identity, dosing, pharmacology, lab = (
-        set(queries) for queries, _ in retriever.calls[:4]
+    # coverage claim the field makes is not true. It was four until schema 6
+    # retired `lab_interference`, which is the objective that went.
+    assert len(retriever.calls) == 3 + len(RISK_DOMAINS), "one retrieval per objective"
+    identity, dosing, pharmacology = (
+        set(queries) for queries, _ in retriever.calls[:3]
     )
     assert "Trenbolone hexahydrobenzylcarbonate" in identity
     assert "Trenbolone mg per week" in dosing
     assert "Trenbolone active life" in pharmacology
-    assert "Trenbolone assay interference" in lab
     # The catalog's ester-bearing alias is issued as a query in its own right.
     assert any("Trenbolone Acetate" in query for query in identity)
     for _, limit in retriever.calls:
@@ -3351,10 +3472,16 @@ def test_every_objective_retrieves_with_its_own_queries():
     # Named after the domain, not after the compound alone. A generic search
     # returns whatever the passages happened to mention, which is the thing this
     # field exists not to be.
-    domains = [set(queries) for queries, _ in retriever.calls[4:]]
+    domains = [set(queries) for queries, _ in retriever.calls[3:]]
     assert any("Trenbolone blood pressure" in queries for queries in domains)
     assert any("Trenbolone hepatotoxicity" in queries for queries in domains)
     assert any("Trenbolone sleep" in queries for queries in domains)
+    # The assay-interference queries moved here from the retired
+    # `lab_interference` objective. They are what makes the fact reachable at
+    # all -- equipoise reached no assay passage without them -- so a domain pass
+    # has to still be issuing them.
+    assert any("Trenbolone immunoassay" in queries for queries in domains)
+    assert any("Trenbolone cross reactivity" in queries for queries in domains)
 
 
 def test_metadata_retrieval_does_not_touch_the_section_retrieval_settings():
@@ -3420,7 +3547,7 @@ def test_every_metadata_pass_carries_the_configured_seed():
     extractor.extract(drug="trenbolone", aliases=["Tren"])
 
     assert llm.options, "the stage should have made its calls"
-    assert len(llm.options) == 4 + len(RISK_DOMAINS), "identity, dosing, pharmacology, lab, domains"
+    assert len(llm.options) == 3 + len(RISK_DOMAINS), "identity, dosing, pharmacology, domains"
     assert {option["seed"] for option in llm.options} == {20260831}, "every pass, not just the first"
 
     config.data["generation"]["metadata_seed"] = None
@@ -3584,15 +3711,17 @@ def test_a_domain_pass_is_asked_only_about_its_own_concerns():
 
 
 def test_the_endocrine_domain_can_carry_an_assay_interference():
-    """The home `lab_interferences` is being retired into, with its real evidence.
+    """The home `lab_interferences` was retired into, with its real evidence.
 
-    That array fired on two of the nine schema-5 reports, both times `estradiol`
+    That array fired on two of the ten schema-5 reports, both times `estradiol`
     with `unknown_direction`, and cost its own retrieval objective and a model
-    call per report. The evidence behind it is real, so it moves to a concern
+    call per report. The evidence behind it is real, so it moved to a concern
     under the domain whose pass already runs. These are the spans grounding
-    actually accepted on the trenbolone and equipoise runs; if the spellings are
-    trimmed, or `lab_interference_terms` is deleted along with the array in
-    schema 6, the fact stops being recordable and nothing else says so.
+    actually accepted on the trenbolone and equipoise runs.
+
+    This list is now the only home for the distinction -- `lab_interference_terms`
+    went with the array in schema 6 -- so if the spellings are trimmed the fact
+    stops being recordable and nothing else says so.
     """
     from dmm.generation.metadata_grounding import term_in
 
@@ -3724,154 +3853,6 @@ def test_each_term_keeps_only_the_spans_that_write_it():
     assert set(by_id) == {"oral", "intramuscular"}
     assert [s.text for s in by_id["oral"].grounding.spans] == ["taken orally as a tablet"]
     assert [s.text for s in by_id["intramuscular"].grounding.spans] == ["inject it intramuscularly"]
-
-
-# -- lab interferences --------------------------------------------------------
-# The narrowest field in the block and the most valuable per entry. Everything
-# here is about the measurement; the compound changing the marker itself is a
-# different claim and belongs to a different field.
-def interference(marker: str, spans: list[str], **extra) -> dict:
-    return {"marker": marker, "evidence_ids": ["E1"], "supporting_spans": spans, **extra}
-
-
-def test_an_assay_that_reads_falsely_high_is_recorded_with_its_direction():
-    evidence = by_label(
-        chunk(
-            "E1",
-            "The compound cross-reacts with the testosterone immunoassay, so the result "
-            "comes back falsely high and the lab has no idea.",
-        )
-    )
-    item, rejected = validate_lab_interference(
-        interference(
-            "testosterone",
-            ["cross-reacts with the testosterone immunoassay"],
-            direction="falsely_high",
-            assay="immunoassay",
-        ),
-        evidence,
-        policy=POLICY,
-    )
-    assert rejected is None
-    assert item.as_frontmatter() == {
-        "marker": "testosterone",
-        "direction": "falsely_high",
-        "assay": "immunoassay",
-        "evidence_refs": ["E1"],
-    }
-
-
-def test_a_physiologic_change_in_the_marker_is_not_an_interference():
-    """The gate that keeps this field from absorbing the three fields beside it.
-
-    "It raises hematocrit" is the compound doing something to the blood. It is
-    true, it is worth recording, and it is `risk_domains` and `monitoring` — not
-    a lab result being misread.
-    """
-    evidence = by_label(
-        chunk("E1", "Trenbolone raises hematocrit substantially within eight weeks.")
-    )
-    item, rejected = validate_lab_interference(
-        interference("hematocrit", ["raises hematocrit"], direction="falsely_high"),
-        evidence,
-        policy=POLICY,
-    )
-    assert item is None
-    assert "no interference with a measurement" in rejected["reason"]
-
-
-def test_an_interference_with_no_stated_direction_is_still_recorded():
-    """`unknown_direction` is a real answer and the common one.
-
-    A passage saying an assay is thrown off without saying which way is worth
-    recording; inferring the direction from the mechanism would be the pipeline
-    supplying the half the source withheld.
-    """
-    evidence = by_label(
-        chunk("E1", "It interferes with the estradiol assay, so those numbers mean little.")
-    )
-    item, rejected = validate_lab_interference(
-        interference("estradiol", ["interferes with the estradiol assay"]),
-        evidence,
-        policy=POLICY,
-    )
-    assert rejected is None
-    assert item.direction == "unknown_direction"
-    assert "direction" in item.as_frontmatter()
-
-
-def test_a_direction_the_evidence_does_not_support_falls_back_rather_than_failing():
-    """The interference is grounded; only the claim about which way it moves is not."""
-    evidence = by_label(
-        chunk("E1", "It interferes with the estradiol assay, so those numbers mean little.")
-    )
-    item, rejected = validate_lab_interference(
-        interference(
-            "estradiol", ["interferes with the estradiol assay"], direction="falsely_low"
-        ),
-        evidence,
-        policy=POLICY,
-    )
-    assert rejected is None
-    assert item.direction == "unknown_direction"
-
-
-def test_an_assay_name_the_evidence_does_not_carry_is_dropped():
-    evidence = by_label(
-        chunk("E1", "It interferes with the estradiol assay, so those numbers mean little.")
-    )
-    item, _ = validate_lab_interference(
-        interference(
-            "estradiol", ["interferes with the estradiol assay"], assay="LC-MS/MS"
-        ),
-        evidence,
-        policy=POLICY,
-    )
-    assert item.assay == "", "an invented assay name is the easiest thing to get wrong"
-
-
-def test_a_marker_outside_the_vocabulary_is_refused():
-    evidence = by_label(chunk("E1", "It interferes with the vibe assay entirely."))
-    item, rejected = validate_lab_interference(
-        interference("vibe", ["interferes with the vibe assay"]),
-        evidence,
-        policy=POLICY,
-    )
-    assert item is None
-    assert rejected["reason"] == "not a known marker"
-
-
-def test_the_lab_pass_reaches_the_frontmatter():
-    passage = (
-        "Nandrolone cross-reacts with the testosterone immunoassay and the reading comes "
-        "back falsely high, which catches people out at the doctor."
-    )
-
-    def answer(prompt: str) -> dict:
-        return {
-            "lab_interferences": [
-                {
-                    "marker": "testosterone",
-                    "direction": "falsely_high",
-                    "evidence_ids": [label_for(prompt, "cross-reacts")],
-                    "supporting_spans": ["cross-reacts with the testosterone immunoassay"],
-                }
-            ]
-        }
-
-    metadata, _ = run_extractor(
-        shipped_config(),
-        [chunk("x", passage)],
-        [("laboratory result", answer)],
-        drug="nandrolone",
-    )
-    assert metadata.frontmatter()["lab_interferences"] == [
-        {
-            "marker": "testosterone",
-            "direction": "falsely_high",
-            "evidence_refs": metadata.lab_interferences[0].grounding.evidence_ids,
-        }
-    ]
 
 
 # -- through a whole report --------------------------------------------------
@@ -4075,7 +4056,7 @@ def test_the_frontmatter_parses_and_carries_every_key(config, embedder, workspac
     report, paths = build_report(config, embedder, workspace)
 
     front, body = report_frontmatter.read(report.markdown)
-    assert front["schema_version"] == 5
+    assert front["schema_version"] == 6
     assert front["name"] == "Boldenone"
     assert body.startswith("# Boldenone")
     for key in METADATA_FIELDS:
@@ -4086,7 +4067,7 @@ def test_the_frontmatter_parses_and_carries_every_key(config, embedder, workspac
         assert key not in front, "a key nothing fills is removed, not emitted empty"
     # This corpus says nothing about either, and an empty list is the answer.
     assert front["risk_domains"] == []
-    assert front["lab_interferences"] == []
+    assert "lab_interferences" not in front
     assert front["esters"][0]["evidence_refs"]
 
     on_disk, _ = report_frontmatter.read_file(paths["report"])
@@ -4133,7 +4114,7 @@ def test_metadata_can_be_switched_off(config, embedder, workspace):
     assert report.metadata.esters == []
     front, _ = report_frontmatter.read(report.markdown)
     assert front["esters"] == []
-    assert front["schema_version"] == 5, "the contract does not change with the toggle"
+    assert front["schema_version"] == 6, "the contract does not change with the toggle"
 
 
 def test_a_metadata_failure_does_not_cost_the_report(config, embedder, workspace):
@@ -4537,7 +4518,7 @@ def test_a_domain_pass_names_its_domain_for_the_graph_and_others_do_not():
     MetadataExtractor(ScriptedLLM([]), config, retriever=retriever).extract(
         drug="Trenbolone", aliases=[]
     )
-    assert retriever.graph_domains[:4] == ["", "", "", ""], "the four objectives name no domain"
+    assert retriever.graph_domains[:3] == ["", "", ""], "the three objectives name no domain"
     named = [domain for domain in retriever.graph_domains if domain]
     assert set(named) <= set(RISK_DOMAINS)
     assert len(named) == len(RISK_DOMAINS)

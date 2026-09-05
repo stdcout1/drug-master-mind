@@ -5,7 +5,7 @@ the reports, and that consumer does not live here. This module is the reference
 implementation of the reading half: what the keys are, what a missing one means,
 and what a backend can rely on being present.
 
-Three schema versions are in circulation and all three must work.
+Four schema versions are in circulation and all four must work.
 
 *Schema 3* is every report generated before structured metadata existed. It has
 ``schema_version``, ``name``, ``generic_name``, ``aliases`` and three empty
@@ -17,18 +17,28 @@ ahead of their extractors and are always ``[]``.
 *Schema 5* fills two of those four and removes the other two. Every key it
 carries has an extractor behind it.
 
-``read`` normalises all three into the same dictionary, so a consumer never
+*Schema 6* removes ``lab_interferences`` and adds two volume units to the dose
+vocabulary. The removed key is the different case: v4's two were empty in every
+document ever written, and this one was genuinely populated on two reports.
+
+``read`` normalises all four into the same dictionary, so a consumer never
 branches on the version and never has to regenerate an old report before it can
 be read. A schema-3 document reads back with ``esters == []``, which is the same
 value a schema-5 metformin report has — and that is correct in both cases,
 because neither one carries ester metadata. What it never means is "this compound
 has no esters"; it means this document does not record any.
 
-The two removed keys are why ``normalize`` carrying unrecognised keys through
-matters rather than being a nicety. Every report on disk is v3 or v4, and a v4
-document keeps ``reported_concentrations`` and ``source_disagreements`` until it
-is regenerated. Dropping them would make this reader lossy against the documents
-it exists to read.
+The removed keys are why ``normalize`` carrying unrecognised keys through matters
+rather than being a nicety. Of the reports on disk 22 are v4 and 10 are v5: a v4
+document keeps ``reported_concentrations`` and ``source_disagreements``, and a v5
+document keeps ``lab_interferences``, until each is regenerated. Dropping them
+would make this reader lossy against the documents it exists to read.
+
+``lab_interferences`` is the one that would actually lose information, which is
+worth stating plainly because it is the case a future tidy-up will be tempted by:
+two v5 reports carry a real grounded entry under that key. On a v6 report the
+same fact is an ``assay_interference`` concern under the ``endocrine`` risk
+domain, so a consumer wanting it across both has to read both places.
 """
 
 from __future__ import annotations

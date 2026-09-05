@@ -72,15 +72,16 @@ should know:
 
 ## 3. Schema versions
 
-`schema_version` is an integer. Three versions are in circulation.
+`schema_version` is an integer. Four versions are in circulation.
 
 | version | contains |
 |---|---|
 | 3 | `schema_version`, `name`, `generic_name`, `aliases`, `drug_classes`, `cas_number`, `atc_code` — and nothing else |
 | 4 | all of the above plus a structured metadata block of eleven keys, four of which were always `[]` |
-| 5 | all of the above plus the structured metadata block in §5 |
+| 5 | all of the above plus the structured metadata block in §5, then of nine keys |
+| 6 | all of the above, with `lab_interferences` removed and two volume units added to `unit` |
 
-A schema-3 report carries no `esters` key at all. **Normalise all three into one
+A schema-3 report carries no `esters` key at all. **Normalise all four into one
 shape**: fill every missing key with its empty value (`[]` for arrays, `""` for
 strings, `{}` for `primary_formulation`) so downstream code never branches on the
 version. That is what `normalize()` does, and it is the recommended behaviour for
@@ -98,11 +99,30 @@ so 4 is now documented as a version that carried two keys nothing filled, and 5
 is the version that stopped. **No key was renamed or repurposed**, in this
 version or any other; that guarantee still holds and is the one worth relying on.
 
+**What changed in 6.** Two changes, batched into one version because a schema
+change costs a full regeneration and two of them cost two.
+
+`lab_interferences` is **removed**. Unlike v5's removals it was a working field
+with an extractor, a grounding rule and a closed direction vocabulary — it was
+removed because it did not earn its own retrieval objective and model call, not
+because nothing filled it. Across the ten v5 reports it was populated on two,
+both `{marker: estradiol, direction: unknown_direction}`, and `unknown_direction`
+is the member of that vocabulary carrying no information. **A v5 document still
+carries the key and a reader that keeps unrecognised keys keeps its content** —
+which matters more here than it did in v5, because this content is real rather
+than an empty placeholder. The underlying fact was not dropped: it is now
+recorded as an `assay_interference` concern under the `endocrine` risk domain,
+so a consumer looking for it should look there.
+
+`unit` gains `mL` and `tbsp` (§6.5), so a compound the corpus doses by volume can
+record a dose at all. A volume is never converted to a mass and never carries a
+`normalized` block; see §6.5 for why.
+
 Two rules for forward compatibility:
 
 - Carry through any key you do not recognise rather than dropping it. A future
   schema will add keys before it changes existing ones.
-- Treat an unknown `schema_version` greater than 5 as 5 plus unknown extras. The
+- Treat an unknown `schema_version` greater than 6 as 6 plus unknown extras. The
   keys documented here are not renamed or repurposed across versions.
 
 ---
@@ -113,7 +133,7 @@ Present in every version.
 
 | key | type | notes |
 |---|---|---|
-| `schema_version` | int | `3`, `4` or `5`. Non-integer or missing reads as `0`. |
+| `schema_version` | int | `3`, `4`, `5` or `6`. Non-integer or missing reads as `0`. |
 | `name` | string | Display name, title-cased from the report's compound name. Never empty in practice. |
 | `generic_name` | string | The compound name lower-cased. **Not** a curated INN — it is `name.lower()`. |
 | `aliases` | list[string] | Alternative names from the compound catalog. May be empty. Free text, no vocabulary. |
@@ -163,9 +183,9 @@ only recorded when the quoted span names this compound and its class together.
 
 ---
 
-## 5. Frontmatter: the structured metadata block (v5)
+## 5. Frontmatter: the structured metadata block (v6)
 
-Nine keys, listed here in the order they are written. **Eight are always
+Eight keys, listed here in the order they are written. **Seven are always
 present**, possibly empty. `primary_formulation` is the single exception: it is
 omitted entirely when unsupported, so a parser must default it rather than
 index it.
@@ -180,12 +200,17 @@ index it.
 | `pharmacokinetics` | list[object] | yes | yes |
 | `monitoring` | list[object] | yes | yes |
 | `risk_domains` | list[object] | yes | yes |
-| `lab_interferences` | list[object] | yes | yes |
 
 Every key here has an extractor behind it and every one is grounded in the corpus
-the same way. There are no declared-but-empty arrays left; a v4 document may
-carry two (`reported_concentrations`, `source_disagreements`) and a reader should
-pass them through untouched and render nothing for them.
+the same way. There are no declared-but-empty arrays left.
+
+Older documents carry keys this table does not list, and a reader should pass
+them through untouched. A v4 document may carry `reported_concentrations` and
+`source_disagreements`, both always empty, and rendering nothing for them is
+right. A v5 document may carry `lab_interferences`, and that one is **not**
+always empty — two of the ten v5 reports populated it. Render it if you have a
+place for it; the same information on a v6 report is an `assay_interference`
+concern under the `endocrine` risk domain.
 
 ### 5.1 What an empty array means
 
@@ -381,11 +406,11 @@ Exactly one of these two shapes: either `value`, or `min` **and** `max`. Never
 all three, never a lone `min`. A range whose ends are equal is emitted as a
 `value`.
 
-`unit` is one of twelve, from `DOSE_UNITS`. **Closed vocabulary.**
+`unit` is one of fourteen, from `DOSE_UNITS`. **Closed vocabulary.**
 
-| absolute | per body weight |
-|---|---|
-| `mcg` `mg` `g` `IU` | `mcg/kg` `mg/kg` `g/kg` `IU/kg` `mcg/lb` `mg/lb` `g/lb` `IU/lb` |
+| absolute | per body weight | by volume |
+|---|---|---|
+| `mcg` `mg` `g` `IU` | `mcg/kg` `mg/kg` `g/kg` `IU/kg` `mcg/lb` `mg/lb` `g/lb` `IU/lb` | `mL` `tbsp` |
 
 `basis` is present **only** on a per-body-weight quantity, where its value is
 always the string `body_weight`. It is carried explicitly so a consumer can tell
@@ -395,6 +420,13 @@ Rules a parser and a display layer must respect:
 
 - **Never add an absolute figure to a per-weight one.** `5 mg/kg` is not a dose
   until a body mass is chosen, and this pipeline never chooses one.
+- **Never convert a volume to a mass, or compare one with a mass.** `5 mL` is not
+  a dose until a concentration is known, and the concentration is a separate fact
+  that is usually not in the same passage — so it is not recorded and must not be
+  guessed. Two products dosed at `5 mL` are not necessarily the same dose. A
+  volumetric entry therefore never carries `normalized` (§6.5), even though the
+  weekly arithmetic would be trivial: the figure would be summable only against
+  another volume of the same preparation, and nothing here says what that is.
 - **Pounds are not converted to kilograms**, and `mcg` is not converted to `mg`.
   The figure and the unit are the ones the source wrote. If you want a common
   unit, do the conversion in the consumer and label it as yours.
@@ -627,46 +659,6 @@ which is where a reviewer confirms a domain was explored rather than skipped —
 see §8.2. It is not in the frontmatter, because a reader is shown findings and a
 reviewer is shown the search.
 
-### 6.9 `lab_interferences` — list[object]
-
-```yaml
-lab_interferences:
-- marker: testosterone
-  direction: falsely_high
-  assay: immunoassay      # omitted when no passage named one
-  evidence_refs: [E44]
-```
-
-| field | type | present |
-|---|---|---|
-| `marker` | string | always |
-| `direction` | closed vocabulary | always |
-| `assay` | string | only when a passage named a test |
-| `evidence_refs` | list[string] | always in practice |
-
-This records a compound altering the **interpretation** of a laboratory result —
-the assay reading a value that is not the true one. It is not, and must never be
-displayed as, any of three neighbouring things: an actual physiologic change in
-the marker, a recommendation to watch a marker (that is `monitoring`), or general
-organ-system risk (that is `risk_domains`). A compound that genuinely raises
-hematocrit does not appear here; one that makes an immunoassay read high does.
-
-`marker` ids come from the same `monitoring_markers:` vocabulary as §6.7 and are
-open. `direction` is from `LAB_DIRECTIONS` (4), which is **closed**:
-
-```
-falsely_high  falsely_low  unreliable  unknown_direction
-```
-
-`unknown_direction` is a real and common answer: the sources said a measurement
-is affected without saying which way it moves. `unreliable` is the stronger
-statement that the result cannot be interpreted at all. Neither is a placeholder
-and neither should be rendered as "no interference".
-
-The most useful thing in an entry is often `assay`. It is free text copied from
-the passage — "immunoassay", "LC-MS/MS", "direct RIA" — and it is verified as a
-quotation, but there is no vocabulary behind it. Display it; do not switch on it.
-
 ---
 
 ## 7. The body
@@ -798,7 +790,7 @@ telemetry, not contract: they say how much to trust the prose, and a value of
   "fields":   {"routes": [...], "forms": [...], "primary_formulation": {},
                "esters": [...], "reported_dosing": [...],
                "pharmacokinetics": [...], "monitoring": [...],
-               "risk_domains": [...], "lab_interferences": [...]},
+               "risk_domains": [...]},
   "risk_domain_coverage": [{"domain": "renal", "searched": true, "queries": 8,
                             "retrieved": 41, "evidence_found": 0, "emitted": false}],
   "rejected": [{"field": "reported_dosing", "value": "mg",
@@ -838,7 +830,7 @@ and the corpus supported nothing. A domain missing from this list was not
 explored, which is a different and much weaker statement — verify coverage here,
 never from the frontmatter.
 
-`objectives` are `identity`, `dosing`, `pharmacology` and `lab_interference`,
+`objectives` are `identity`, `dosing` and `pharmacology`,
 followed by one `risk:<domain>` objective per configured risk domain, each with
 the deterministic query list it expanded to.
 
@@ -917,10 +909,9 @@ A parser is correct when all of these hold.
 
 **Vocabularies**
 
-- [ ] `context` (8), dose `unit` (12), `period`/`unit` on frequency (2),
-      duration `unit` (3), PK `parameter` (8), PK `unit` (7), risk `domain` (16)
-      and lab `direction` (4) are modelled as closed enums and may be switched on
-      exhaustively.
+- [ ] `context` (8), dose `unit` (14), `period`/`unit` on frequency (2),
+      duration `unit` (3), PK `parameter` (8), PK `unit` (7) and risk `domain`
+      (16) are modelled as closed enums and may be switched on exhaustively.
 - [ ] Route ids, form ids, drug class ids, ester ids, marker ids, marker
       categories and risk `concerns` are modelled as **open** strings; an unknown
       value passes through.
@@ -939,8 +930,8 @@ A parser is correct when all of these hold.
 - [ ] `monitoring` is not presented as a recommended panel.
 - [ ] A risk domain that is absent is never rendered as "no risk in this domain";
       it is rendered as nothing, or as "not recorded".
-- [ ] `lab_interferences` is displayed as being about the measurement, never as a
-      change in the marker itself.
+- [ ] A volumetric dose (`mL`, `tbsp`) is never converted to a mass, compared
+      against one, or shown with a derived weekly figure.
 - [ ] Prose is never parsed for structured values.
 
 **Provenance**
@@ -957,7 +948,7 @@ Regenerate this document's lists from these, in this order of authority.
 
 | vocabulary | closed? | source |
 |---|---|---|
-| `DOSE_CONTEXTS`, `DOSE_UNITS`, `ABSOLUTE_DOSE_UNITS`, `WEIGHT_BASED_DOSE_UNITS`, `BASIS_BODY_WEIGHT`, `FREQUENCY_PERIODS`, `DURATION_UNITS`, `PK_PARAMETERS`, `PK_UNITS`, `RISK_DOMAINS`, `LAB_DIRECTIONS`, `METADATA_FIELDS`, `UNPOPULATED_FIELDS` | **yes** | `dmm/generation/metadata.py` |
+| `DOSE_CONTEXTS`, `DOSE_UNITS`, `ABSOLUTE_DOSE_UNITS`, `WEIGHT_BASED_DOSE_UNITS`, `BASIS_BODY_WEIGHT`, `FREQUENCY_PERIODS`, `DURATION_UNITS`, `PK_PARAMETERS`, `PK_UNITS`, `RISK_DOMAINS`, `VOLUME_DOSE_UNITS`, `METADATA_FIELDS`, `UNPOPULATED_FIELDS` | **yes** | `dmm/generation/metadata.py` |
 | routes, forms, drug classes, ester vocabulary and variants, monitoring markers, marker categories | no — may grow | `config/metadata_objectives.yaml` |
 | section ids and headings | no — configuration | `config/report_sections.yaml` |
 | frontmatter reader/writer | — | `dmm/report_frontmatter.py` |

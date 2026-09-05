@@ -48,7 +48,6 @@ from dmm.debug import DebugWriter
 from dmm.generation.metadata import (
     DOSE_CONTEXTS,
     FREQUENCY_PERIODS,
-    LAB_DIRECTIONS,
     MetadataPolicy,
     Objective,
     PK_PARAMETERS,
@@ -68,7 +67,6 @@ from dmm.generation.metadata_grounding import (
     term_in,
     validate_dose,
     validate_ester,
-    validate_lab_interference,
     validate_marker,
     validate_pk,
     validate_term,
@@ -254,31 +252,6 @@ def pharmacology_schema(markers: Sequence[str]) -> dict[str, Any]:
     }
 
 
-def lab_interference_schema(markers: Sequence[str]) -> dict[str, Any]:
-    """The lab-interference grammar, `marker` closed the same way as
-    :func:`pharmacology_schema` and for the same measured reason.
-    """
-    return {
-        "type": "object",
-        "properties": {
-            "lab_interferences": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "marker": {"type": "string", "enum": list(markers)},
-                        "direction": {"type": "string", "enum": list(LAB_DIRECTIONS)},
-                        "assay": {"type": "string"},
-                        **_PROVENANCE,
-                    },
-                    "required": ["marker", "evidence_ids", "supporting_spans"],
-                },
-            }
-        },
-        "required": ["lab_interferences"],
-    }
-
-
 def risk_domain_schema(concerns: Sequence[str]) -> dict[str, Any]:
     """One domain's response grammar, with its own concern list as the enum.
 
@@ -446,11 +419,16 @@ about people. Extract those.
 
 `dose`: the amount as written. A range stays a range (`min` and `max`); a single figure is `value`.
 
-`unit` is one of: mcg, mg, g, IU for an absolute amount, or mcg/kg, mg/kg, g/kg, IU/kg, mcg/lb, \
-mg/lb, g/lb, IU/lb when the source states the dose per unit of body weight. Use the per-weight unit \
-whenever the source does — "half a milligram per pound of body weight" is `0.5` with unit `mg/lb`. \
-Do not multiply it out, and do not convert pounds to kilograms; report the figure and the unit the \
-source used.
+`unit` is one of: mcg, mg, g, IU for an absolute amount; mcg/kg, mg/kg, g/kg, IU/kg, mcg/lb, \
+mg/lb, g/lb, IU/lb when the source states the dose per unit of body weight; or mL, tbsp when the \
+source states it as a volume. Use the per-weight unit whenever the source does — "half a milligram \
+per pound of body weight" is `0.5` with unit `mg/lb`. Do not multiply it out, and do not convert \
+pounds to kilograms; report the figure and the unit the source used.
+
+Record a volume only when the source doses by volume — "a tablespoon of fish oil", "5 mL twice a \
+day". Do not convert a volume to a mass, and do not read a concentration or a container as a dose: \
+"250 mg/ml" states how strong the preparation is and "a 10 mL vial" states how much is in the \
+bottle, and neither is an amount anybody took.
 
 When a passage states a per-body-weight rule and then works it out for an example weight — \
 "no more than one milligram per pound, so at 225 pounds that is 225 milligrams a week" — the RULE is \
@@ -514,43 +492,6 @@ spelling of your own. `relevance` is optional and may be high, moderate, or low.
 
 Return JSON with keys: pharmacokinetics, monitoring."""
 
-LAB_INTERFERENCE_PROMPT = """From the passages below, extract the cases where {drug} changes what a \
-laboratory result MEANS.
-
-{common}
-
-This is a narrow field. It records only cases where the compound alters or interferes with the \
-*interpretation* of a measurement — the assay reads a value that is not the true one, or cannot be \
-trusted at all.
-
-Three things are NOT this, and all three are commoner than interference in these passages:
-
-- An actual change in the marker. "It raises hematocrit" is the compound doing something to the \
-blood, not the test misreading it. That is not an interference, however large the change is.
-- A recommendation to watch a marker. That is monitoring, and it belongs elsewhere.
-- General risk to an organ or a system. That belongs elsewhere too.
-
-Extract an entry ONLY when a passage says something about the measurement itself: that it \
-interferes with an assay, cross-reacts, reads falsely high or falsely low, gives a false positive \
-or a false negative, or cannot be interpreted while the compound is being used.
-
-`marker` is the laboratory value affected, one id from the same fixed list `pharmacology` uses — \
-hematocrit, psa, estradiol, testosterone, tsh, creatinine, and others. Pick the listed id the \
-passage means; never write a spelling of your own.
-
-`direction` is which way the reading moves, and ONLY if the passage says: `falsely_high`, \
-`falsely_low`, `unreliable` when it says the result cannot be trusted without saying which way, or \
-`unknown_direction` when it says an interference exists and nothing more. Do not work the \
-direction out from what you know about the assay.
-
-`assay` is the name of the test the passage names, copied from it — "immunoassay", "LC-MS/MS", \
-"direct RIA". Omit it when the passage names none.
-
-If these passages describe no interference with a measurement, return an empty list. That is the \
-common answer and it is a correct one.
-
-Return JSON with key: lab_interferences."""
-
 RISK_DOMAIN_PROMPT = """From the passages below, extract what they report about the \
 {domain_label} effects of {drug}.
 
@@ -570,7 +511,7 @@ inhibitor because that will wreck your lipids" is a sentence about the other dru
 not state. If the passages say nothing about {drug} in this area, return an empty list.
 
 An empty list is the expected answer for most compounds in most domains, and it is recorded as \
-"these passages did not say" — never as "this compound is safe here". Extracting a concern the \
+"these passages did not say" â€” never as "this compound is safe here". Extracting a concern the \
 passages do not support is the one answer that cannot be corrected later.
 
 Return JSON with key: concerns."""
@@ -613,24 +554,23 @@ PROMPTS: dict[str, str] = {
     "identity": IDENTITY_PROMPT,
     "dosing": DOSING_PROMPT,
     "pharmacology": PHARMACOLOGY_PROMPT,
-    "lab_interference": LAB_INTERFERENCE_PROMPT,
 }
 SCHEMAS: dict[str, dict[str, Any]] = {
     "identity": IDENTITY_SCHEMA,
     "dosing": DOSING_SCHEMA,
 }
 
-# `pharmacology` and `lab_interference` are not here: their `marker` enum is
-# closed over the configured vocabulary at call time (see `_schema_for`), not
-# fixed at import time like the schemas above.
-_MARKER_OBJECTIVES = frozenset({"pharmacology", "lab_interference"})
+# `pharmacology` is not here: its `marker` enum is closed over the configured
+# vocabulary at call time (see `_schema_for`), not fixed at import time like the
+# schemas above. It was one of two such objectives until `lab_interference` was
+# retired in schema 6.
+_MARKER_OBJECTIVES = frozenset({"pharmacology"})
 
-# Property names only, so `SCHEMA_KEYS` below can see `pharmacology` and
-# `lab_interference`'s top-level keys without needing a real marker list.
+# Property names only, so `SCHEMA_KEYS` below can see `pharmacology`'s top-level
+# keys without needing a real marker list.
 _SCHEMA_TEMPLATES: dict[str, dict[str, Any]] = {
     **SCHEMAS,
     "pharmacology": pharmacology_schema(()),
-    "lab_interference": lab_interference_schema(()),
 }
 
 # Objective ids for the per-domain risk passes. Prefixed rather than bare so a
@@ -943,13 +883,10 @@ class MetadataExtractor:
 
     def _schema_for(self, objective_id: str) -> dict[str, Any]:
         """The grammar for one objective, with `marker` closed over the live
-        policy for the two objectives that carry it.
+        policy for the one objective that carries it.
         """
         if objective_id in _MARKER_OBJECTIVES:
-            markers = list(self.policy.markers)
-            if objective_id == "pharmacology":
-                return pharmacology_schema(markers)
-            return lab_interference_schema(markers)
+            return pharmacology_schema(list(self.policy.markers))
         return SCHEMAS[objective_id]
 
     # -- per-pass budgets --------------------------------------------------
@@ -1187,9 +1124,6 @@ class MetadataExtractor:
                 result, by_label, metadata, compound_terms=alias_list, foreign_names=foreign
             ),
             "pharmacology": lambda result: self._read_pharmacology(result, by_label, metadata),
-            "lab_interference": lambda result: self._read_lab_interferences(
-                result, by_label, metadata
-            ),
         }
 
         for objective, queries, run in passes:
@@ -1470,22 +1404,6 @@ class MetadataExtractor:
             coverage.update(updated_coverage)
         else:
             metadata.domain_coverage.append(updated_coverage)
-
-    def _read_lab_interferences(
-        self,
-        result: Mapping[str, Any],
-        by_label: Mapping[str, Evidence],
-        metadata: StructuredMetadata,
-    ) -> None:
-        # Seeded from the current value -- see the comment in `_read_dosing`.
-        entries_found = list(metadata.lab_interferences)
-        for raw in entries(result, "lab_interferences"):
-            item, rejection = validate_lab_interference(raw, by_label, policy=self.policy)
-            if rejection is not None:
-                metadata.rejected.append(rejection)
-            if item is not None:
-                entries_found.append(item)
-        metadata.lab_interferences = merge_entries(entries_found)
 
     # -- artifacts ---------------------------------------------------------
     def _write_debug(

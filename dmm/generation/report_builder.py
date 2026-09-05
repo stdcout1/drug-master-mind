@@ -63,10 +63,34 @@ from dmm.retrieval.reranker import Reranker, summarize_reranking
 # contract would have been defensible and would have cost nothing; this costs one
 # constant and a table row and is the honest description of what happened.
 #
-# `dmm.report_frontmatter` reads 3, 4 and 5, and carries unrecognised keys
-# through, so a v4 report keeps its two dead keys and stays readable until it is
-# regenerated. Nothing has to be regenerated before a consumer works.
-REPORT_SCHEMA_VERSION = 5
+# 6 removes `lab_interferences` and adds two volume units to `DOSE_UNITS`.
+#
+# The removal is the mirror of v5's, and the reason is the opposite one. The two
+# keys v5 dropped had no extractor at all; `lab_interferences` had a full one, a
+# grounding rule and two vocabularies, and still did not earn its own retrieval
+# objective and model call. It fired on two of the ten schema-5 reports on disk
+# -- trenbolone and equipoise, both `{marker: estradiol, direction:
+# unknown_direction}` -- and `unknown_direction` is the one member of its
+# direction vocabulary that carries no information. Nor was it a grounding
+# failure tuning could recover: the pass returned `[]` on masteron, omega-3,
+# clomiphene and metformin, so the model proposed nothing and grounding never got
+# to refuse anything. The corpus does not discuss assay interference. The fact
+# was not lost -- it moved to the `endocrine.assay_interference` concern, where a
+# risk-domain pass already runs and carries it for one call it was making anyway.
+#
+# The addition is the other half of the same bump, batched deliberately: a schema
+# change costs one full regeneration, and two of them cost two. `mL` and `tbsp`
+# let a compound the corpus doses by volume record a dose at all -- the omega-3
+# run refused four -- and liquid is the ordinary form for most of the OTC shelf.
+# A volume is never converted to a mass and never reaches `normalized`, because
+# the concentration that would license the arithmetic is a separate fact usually
+# absent from the passage.
+#
+# `dmm.report_frontmatter` reads 3, 4, 5 and 6, and carries unrecognised keys
+# through, so a v4 report keeps its two dead keys and a v5 report keeps
+# `lab_interferences`, and both stay readable until they are regenerated.
+# Nothing has to be regenerated before a consumer works.
+REPORT_SCHEMA_VERSION = 6
 
 
 @dataclass
@@ -472,7 +496,7 @@ class ReportBuilder:
                 # times, and a later section cannot avoid a title it never
                 # really read.
                 already_covered.extend(
-                    f"{section.heading} — {title}"
+                    f"{section.heading} â€” {title}"
                     for title in result.written.subsection_titles
                 )
             elif result.written and result.written.markdown:

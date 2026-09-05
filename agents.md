@@ -339,8 +339,8 @@
   encode what a performance-focused reader wants to know; an extractor that
   never receives the document cannot answer from it. Keep that a missing wire
   rather than a sentence in a prompt.
-- The eight `DOSE_CONTEXTS`, the PK parameter names, the sixteen `RISK_DOMAINS`
-  and the four `LAB_DIRECTIONS` are constants in `dmm/generation/metadata.py`,
+- The eight `DOSE_CONTEXTS`, the PK parameter names, the fourteen `DOSE_UNITS`
+  and the sixteen `RISK_DOMAINS` are constants in `dmm/generation/metadata.py`,
   not configuration. A consumer switches on them. There is no veterinary or
   animal context and there must not be one: animal literature stays legitimate
   evidence for mechanism and toxicology, and animal dosing has no representation
@@ -354,7 +354,17 @@
 - Removing a frontmatter key bumps `REPORT_SCHEMA_VERSION`; renaming or
   repurposing one is not allowed at any version. `dmm/report_frontmatter.py`
   reads every version in circulation and carries unrecognised keys through, which
-  is what lets a v4 report on disk keep two keys v5 does not have.
+  is what lets a v4 report on disk keep two keys v5 does not have, and a v5
+  report keep the one v6 does not.
+
+  Schema 6 removed `lab_interferences`, and it is the removal to reason from
+  rather than v5's. Those two keys were empty in every document ever written, so
+  nothing that read them lost anything; this one was populated on two reports, so
+  a v5 document carries real content under a key the contract no longer names.
+  That is legitimate — the field did not earn its own retrieval objective and
+  model call, and the fact moved to `endocrine.assay_interference` where a pass
+  already runs — but it is why the pass-through is load-bearing rather than tidy,
+  and why "clean up the reader" is the wrong instinct.
 - A reported dose is checked against the span the model quoted, not the whole
   passage, and four guards live there. Each was added after a real run
   published something nobody said: numbers must be in the span (`50 milligrams
@@ -374,6 +384,22 @@
   Duration is deliberately held to the looser passage-wide standard and dropped
   rather than failing the entry, because "for twelve weeks" is usually the next
   clause.
+- **A volumetric dose is a fifth guard, and it is two guards.** `mL` was admitted
+  in schema 6 and it has two senses in this corpus far more common than a dose:
+  127 `N mg/ml` concentrations and 62 containers ("a 10 ml vial") against 618
+  spans in all. Both put a real figure directly against the unit, so every other
+  gate passes them — correct quotation, correct number, correct compound — and
+  `without_container_volumes` strips both before the amount is read. It applies
+  only when the unit being looked for is volumetric, so it cannot change how a
+  dose in mg has ever been read. Never add a container word to the `mL` spelling
+  table; that would defeat the strip that makes the unit safe.
+  The second half is that a volume never reaches `normalized`: `weekly_amount`
+  returns nothing for a volumetric unit. The arithmetic is trivial and the result
+  is meaningless, because `normalized` is the block `FORMAT.md` tells a consumer
+  is safe to sum and a volume is comparable only with another volume of the same
+  preparation. A volume is never converted to a mass — the concentration that
+  would license it is a separate fact, usually not in the same passage, and that
+  is the same reasoning that removed `reported_concentrations` in v5.
 - Prompt text competes for attention; a required schema field does not. When a
   field matters, require it in the grammar. A run once returned twelve correct
   dose entries with no `unit` on any of them, and every one was refused.
@@ -789,21 +815,20 @@
   `monitoring`, which is why `lipids` and `glucose_metabolism` are marker
   categories and not domains. Keep the three vocabularies disjoint;
   `tests/test_format_doc.py` fails if an id appears in two of them.
-- `lab_interferences` is about the measurement, never about the marker. An entry
+- Assay interference is about the measurement, never about the marker. It is
+  recorded as the `endocrine.assay_interference` concern, and grounding it
   requires interference wording in the cited evidence — "cross-reacts", "false
   positive", "assay" — because "it raises hematocrit" is the compound doing
-  something to the blood and belongs to `risk_domains` and `monitoring`. The
-  direction falls back to `unknown_direction` rather than being inferred from the
-  mechanism, and an assay name is held to the same standard as a supporting span.
-- **The array is being retired in schema 6 and its content has already moved to
-  `endocrine.assay_interference`.** It fired on two of nine schema-5 reports,
-  both `estradiol` with `unknown_direction`, for the price of its own retrieval
-  objective and a model call per report. The concern under the risk domain costs
-  nothing, because a domain pass is one model call however many queries feed its
-  window. Keep the concern's spellings in step with `lab_interference_terms`
-  until the array goes, and keep the distinction both encode: "artificially
-  elevated" is deliberately absent from both, because a level an exogenous
-  hormone genuinely raised is the compound working, not the test failing.
+  something to the blood and belongs to `risk_domains` and `monitoring`.
+- **The array was retired in schema 6 and its content lives in that concern.**
+  It fired on two of ten schema-5 reports, both `estradiol` with
+  `unknown_direction`, for the price of its own retrieval objective and a model
+  call per report. The concern costs nothing, because a domain pass is one model
+  call however many queries feed its window. The concern list is now the only
+  home for the distinction — `lab_interference_terms` went with the array — so
+  keep what it encodes: "artificially elevated" is deliberately absent, because a
+  level an exogenous hormone genuinely raised is the compound working, not the
+  test failing.
 - The two assay queries on the `endocrine` domain are a measured number, not a
   starting point. Queries are retrieval rather than a model call, but they
   compete for the domain's 36 window slots: at four, trenbolone lost a

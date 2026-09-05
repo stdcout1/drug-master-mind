@@ -138,6 +138,50 @@ Equipoise is boldenone undecylenate.
 """
 
 
+# A v6 document. `lab_interferences` is gone and a dose is recorded by volume,
+# which is the pair of changes that version is. The volumetric entry carries no
+# `normalized` block on purpose: a weekly volume is arithmetic this pipeline can
+# do and declines to publish, because a volume is only comparable with another
+# volume of the same preparation and nothing in the record says what that is.
+SCHEMA_6 = """---
+schema_version: 6
+name: Omega-3 Fish Oil
+generic_name: omega-3
+aliases:
+- fish oil
+drug_classes: []
+routes: []
+forms: []
+esters: []
+reported_dosing:
+- context: general
+  dose:
+    unit: mL
+    value: 5
+  frequency:
+    count: 2
+    period: day
+  evidence_refs:
+  - E7
+- context: general
+  dose:
+    unit: tbsp
+    value: 1
+  evidence_refs:
+  - E5
+pharmacokinetics: []
+monitoring: []
+risk_domains: []
+---
+
+# Omega-3 Fish Oil
+
+## Overview
+
+Fish oil is dosed by volume.
+"""
+
+
 def test_a_schema_3_report_still_parses():
     """Hundreds of these exist. None of them may need regenerating first."""
     front, body = report_frontmatter.read(SCHEMA_3)
@@ -183,8 +227,8 @@ def test_the_reported_and_the_derived_figures_stay_distinguishable():
     assert entry["dose"]["unit"] == "mg"
 
 
-def test_the_current_schema_version_is_five():
-    assert REPORT_SCHEMA_VERSION == 5
+def test_the_current_schema_version_is_six():
+    assert REPORT_SCHEMA_VERSION == 6
 
 
 def test_nothing_is_declared_without_an_extractor_behind_it():
@@ -200,7 +244,15 @@ def test_nothing_is_declared_without_an_extractor_behind_it():
         assert field in front
 
 
-def test_a_schema_5_report_carries_the_two_fields_that_were_placeholders():
+def test_a_schema_5_report_still_reads_back_complete_under_a_v6_reader():
+    """`lab_interferences` left the contract in 6 and stays readable in 5.
+
+    This is the removal's whole safety argument, and it matters more here than it
+    did in v5: those two keys were empty everywhere, so a reader that lost them
+    lost nothing. This field was genuinely populated on two reports, so a v5
+    document on disk carries real content under a key `METADATA_FIELDS` no longer
+    names, and `normalize()`'s pass-through is what keeps it readable.
+    """
     front, _ = report_frontmatter.read(SCHEMA_5)
     assert front["risk_domains"] == [
         {"domain": "hematologic", "concerns": ["erythrocytosis"], "evidence_refs": ["E31"]}
@@ -209,8 +261,8 @@ def test_a_schema_5_report_carries_the_two_fields_that_were_placeholders():
     assert front["lab_interferences"][0]["assay"] == "immunoassay"
 
 
-def test_the_two_removed_keys_survive_in_a_v4_document():
-    """23 of the 25 reports on disk are v4 and keep their dead keys until item 7.
+def test_the_removed_keys_survive_in_an_older_document():
+    """22 of the 32 reports on disk are v4 and keep their dead keys until item 7.
 
     `normalize()` carries an unrecognised key through rather than dropping it, so
     a v4 document reads back complete under a v5 reader -- which is what makes
@@ -224,6 +276,11 @@ def test_the_two_removed_keys_survive_in_a_v4_document():
     front, _ = report_frontmatter.read(SCHEMA_5)
     assert "reported_concentrations" not in front
     assert "source_disagreements" not in front
+    # The same again one version on: a v6 document does not gain back the key
+    # v5 carried, and the reader does not invent an empty array in its place.
+    front, _ = report_frontmatter.read(SCHEMA_6)
+    assert front["schema_version"] == 6
+    assert "lab_interferences" not in front
 
 
 def test_rendering_survives_a_name_that_needs_quoting():
@@ -250,7 +307,7 @@ def test_a_document_with_no_frontmatter_is_not_an_error():
 
 
 def test_unknown_keys_from_a_future_schema_are_carried_through():
-    document = "---\nschema_version: 6\nname: X\nnew_field: [1, 2]\n---\n\n# X\n"
+    document = "---\nschema_version: 7\nname: X\nnew_field: [1, 2]\n---\n\n# X\n"
     front, _ = report_frontmatter.read(document)
     assert front["new_field"] == [1, 2]
     assert front["esters"] == [], "the reader still fills in what it knows about"

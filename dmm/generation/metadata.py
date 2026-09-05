@@ -90,7 +90,28 @@ WEIGHT_BASED_DOSE_UNITS: tuple[str, ...] = (
     "mcg/kg", "mg/kg", "g/kg", "IU/kg", "mcg/lb", "mg/lb", "g/lb", "IU/lb",
 )
 
-DOSE_UNITS: tuple[str, ...] = ABSOLUTE_DOSE_UNITS + WEIGHT_BASED_DOSE_UNITS
+# Volume units. A compound the corpus doses by volume could not be recorded at
+# all before schema 6: the omega-3 run refused `1 tbsp`, `5 mL` (twice) and
+# `10 mL` with "no amount with a supported unit", and liquid is the ordinary
+# form for fish oil, MCT oil, liquid carnitine and the research presentations of
+# clenbuterol and T3.
+#
+# A volume is not a mass and there is no conversion between them, because the
+# concentration that would license one is a separate fact that is usually not in
+# the same passage -- the reasoning that removed `reported_concentrations` in
+# v4->v5. So these are kept out of `ABSOLUTE_DOSE_UNITS` and never reconciled
+# against a figure in mg, and `weekly_amount` declines to derive a weekly volume
+# (see `metadata_grounding.weekly_amount`): `normalized` is the block FORMAT.md
+# tells a consumer is safe to sum, and a volume in it would not be.
+#
+# `mL` carries a hazard `tbsp` does not, and it is handled in grounding rather
+# than here: the corpus writes 618 `N ml` spans of which 62 name a vial, amp or
+# bottle -- a container, not a dose -- and 127 more are `N mg/ml`
+# concentrations. `without_container_volumes` strips those before an amount is
+# looked for, the same shape as `without_lab_units` for `units`.
+VOLUME_DOSE_UNITS: tuple[str, ...] = ("mL", "tbsp")
+
+DOSE_UNITS: tuple[str, ...] = ABSOLUTE_DOSE_UNITS + WEIGHT_BASED_DOSE_UNITS + VOLUME_DOSE_UNITS
 
 # What an amount is measured against. Absent on an absolute dose; a consumer that
 # sees `body_weight` knows it needs a body mass before the number means a dose,
@@ -158,22 +179,6 @@ RISK_DOMAINS: tuple[str, ...] = (
     "other",
 )
 
-# Which way an interference moves a laboratory result, when a source says. This
-# is about the *measurement*, never about the compound: a testosterone level that
-# is genuinely high because somebody injected testosterone is not `falsely_high`,
-# it is a physiologic change and belongs nowhere near this field.
-#
-# `unknown_direction` is a real answer and the common one. A passage saying an
-# assay is thrown off without saying which way is still worth recording, and
-# guessing the direction from the mechanism would be the pipeline making up the
-# half the source withheld.
-LAB_DIRECTIONS: tuple[str, ...] = (
-    "falsely_high",
-    "falsely_low",
-    "unreliable",
-    "unknown_direction",
-)
-
 # Top-level frontmatter keys this feature owns, in render order. Every one is
 # always present and every one has an extractor behind it.
 #
@@ -186,6 +191,22 @@ LAB_DIRECTIONS: tuple[str, ...] = (
 # of the eight `DOSE_CONTEXTS` and it would have needed a second small vocabulary
 # of its own before a line of it could be written. They were removed rather than
 # implemented.
+#
+# One key left in schema 6, and for the opposite reason: `lab_interferences` had
+# a full extractor, a grounding rule and two vocabularies, and still did not earn
+# its own retrieval objective and model call. It fired on two of the ten schema-5
+# reports on disk -- trenbolone and equipoise, both `{marker: estradiol,
+# direction: unknown_direction}` -- and `unknown_direction` is the one member of
+# its direction vocabulary that carries no information. It was not a grounding
+# failure that tuning could recover: the pass returned `[]` on masteron,
+# omega-3, clomiphene and metformin, so the model proposed nothing and grounding
+# never got the chance to refuse anything. The corpus does not discuss assay
+# interference, which is a reasonable thing for lifter transcripts and a wiki not
+# to discuss.
+#
+# The fact itself was not dropped. It moved to `endocrine.assay_interference` in
+# `config/metadata_objectives.yaml`, where it costs nothing: a risk-domain pass
+# is one model call however many queries feed its window.
 METADATA_FIELDS: tuple[str, ...] = (
     "routes",
     "forms",
@@ -195,7 +216,6 @@ METADATA_FIELDS: tuple[str, ...] = (
     "pharmacokinetics",
     "monitoring",
     "risk_domains",
-    "lab_interferences",
 )
 
 # Fields declared in the contract with no extractor behind them. Empty, and kept
@@ -471,8 +491,18 @@ def weekly_amount(dose: Quantity | None, frequency: Frequency | None) -> Quantit
     That much is arithmetic the frequency supports. What is never done is
     resolving the weight — turning ``5 mg/kg`` into ``400 mg`` needs a body mass,
     and the only place one could come from is an assumption about the reader.
+
+    A volumetric dose gets no weekly figure at all, which is the one place this
+    function declines arithmetic it could perform. ``5 mL twice a day`` really is
+    70 mL a week, but ``normalized`` is the block ``FORMAT.md`` tells a consumer
+    is safe to sum and compare, and a volume is only comparable with another
+    volume of the same preparation. Two fish-oil products at 5 mL are not the
+    same dose, and nothing in the record says so. The reported amount stands on
+    its own and the reader converts, or does not.
     """
     if dose is None or not dose.unit:
+        return None
+    if dose.unit in VOLUME_DOSE_UNITS:
         return None
     factor = weekly_multiplier(frequency)
     if factor is None:
@@ -751,44 +781,6 @@ class RiskDomain:
         return (self.domain, tuple(sorted(concern.id for concern in self.concerns)))
 
 
-@dataclass
-class LabInterference:
-    """A compound altering the *interpretation* of a laboratory result.
-
-    The narrowest field in this block and the most valuable per entry: a compound
-    that makes an immunoassay read falsely high is something a reader needs
-    before they interpret a result, not after.
-
-    Three neighbouring things it would otherwise absorb, and does not. An actual
-    physiologic change in the marker is the compound doing something, not the
-    assay misreading it. An ordinary recommendation to watch a marker is
-    ``monitoring``. General organ-system risk is ``risk_domains``.
-    """
-
-    marker: str
-    direction: str = ""
-    # The test or assay a source names, when it names one. Free text, verified as
-    # a quotation like any other span rather than mapped onto a vocabulary --
-    # there is no closed list of assay names worth pretending to have.
-    assay: str = ""
-    grounding: Grounded = field(default_factory=Grounded)
-
-    def as_frontmatter(self) -> dict[str, Any]:
-        record: dict[str, Any] = {"marker": self.marker}
-        if self.direction:
-            record["direction"] = self.direction
-        if self.assay:
-            record["assay"] = self.assay
-        record.update(self.grounding.refs())
-        return record
-
-    def as_dossier(self) -> dict[str, Any]:
-        return {**self.as_frontmatter(), **self.grounding.provenance()}
-
-    def identity(self) -> tuple:
-        return (self.marker, self.direction, self.assay.casefold())
-
-
 def merge_esters(esters: Sequence[Ester]) -> list[Ester]:
     """Collapse esters onto their canonical id, keeping every spelling seen.
 
@@ -870,7 +862,6 @@ class StructuredMetadata:
     pharmacokinetics: list[PharmacokineticValue] = field(default_factory=list)
     monitoring: list[MonitoringMarker] = field(default_factory=list)
     risk_domains: list[RiskDomain] = field(default_factory=list)
-    lab_interferences: list[LabInterference] = field(default_factory=list)
     # One record per defined risk domain, whether or not anything was emitted for
     # it. Without this the field's whole invariant -- that every domain was
     # explicitly searched -- is unverifiable from the outside, and a domain that
@@ -908,7 +899,6 @@ class StructuredMetadata:
             "pharmacokinetics": [item.as_frontmatter() for item in self.pharmacokinetics],
             "monitoring": [item.as_frontmatter() for item in self.monitoring],
             "risk_domains": [item.as_frontmatter() for item in self.risk_domains],
-            "lab_interferences": [item.as_frontmatter() for item in self.lab_interferences],
         }
         if self.primary_formulation:
             # Optional in a way the others are not: most compounds have no
@@ -936,7 +926,6 @@ class StructuredMetadata:
             "pharmacokinetics": [item.as_dossier() for item in self.pharmacokinetics],
             "monitoring": [item.as_dossier() for item in self.monitoring],
             "risk_domains": [item.as_dossier() for item in self.risk_domains],
-            "lab_interferences": [item.as_dossier() for item in self.lab_interferences],
         }
 
     def dossier(self, *, schema_version: int) -> dict[str, Any]:
@@ -966,7 +955,6 @@ class StructuredMetadata:
             "pharmacokinetics": len(self.pharmacokinetics),
             "monitoring": len(self.monitoring),
             "risk_domains": len(self.risk_domains),
-            "lab_interferences": len(self.lab_interferences),
         }
 
     @property
@@ -1046,12 +1034,6 @@ class MetadataPolicy:
     # canonical domain id -> its queries and concern vocabulary, in the order
     # `RISK_DOMAINS` declares them so a run explores them the same way twice.
     risk_domains: dict[str, RiskDomainPolicy] = field(default_factory=dict)
-    # The words that separate an assay misreading a marker from the compound
-    # actually changing it. Without one of these in the evidence, a lab
-    # interference is a physiologic effect wearing the wrong field's name.
-    interference_terms: tuple[str, ...] = ()
-    # canonical direction id -> how a source might write it
-    lab_directions: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # A dose is a human dose only when the evidence says a human took it.
     human_terms: tuple[str, ...] = ()
     animal_terms: tuple[str, ...] = ()
@@ -1167,8 +1149,6 @@ def load_policy(path: Any) -> MetadataPolicy:
         markers=markers,
         marker_categories=categories,
         risk_domains=domains,
-        interference_terms=tuple(strings(raw.get("lab_interference_terms"), limit=64)),
-        lab_directions=_term_map(raw.get("lab_directions"), keys=LAB_DIRECTIONS),
         human_terms=tuple(strings(raw.get("human_terms"), limit=64)),
         animal_terms=tuple(strings(raw.get("animal_terms"), limit=64)),
         non_substance_entities=tuple(
