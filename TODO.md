@@ -1050,8 +1050,62 @@ by whatever order the scan happens to produce, which is not specified anywhere.
 A batched implementation should sort by `(-score, doc_id)` and be **more**
 reproducible than what it replaces, rather than merely as reproducible.
 
-**What is still owed before this ships.** This measured the fact collection's
-dense channel in isolation. A real implementation has to keep `_hydrate`'s
+### The end-to-end window diff, and what it actually found
+
+`work/risk_domain_window.py` run twice on a read-only copy of `storage/` — once
+per backend, graph pinned off, while the regeneration held the live lock — and
+diffed on the ordered `keys` arrays with `work/window_backend_diff.py`, because
+the printed table is counts only and shows a pure reordering as identical.
+
+| | trenbolone, 16 domains |
+|---|---|
+| windows identical | 11 |
+| reordered, same membership | 2 |
+| **membership changed** | **3** (+1 / −1 each) |
+
+**On the stated bar that is a fail, and the first reading was that the backends
+are not interchangeable.** Three documents were displaced, mid-list at positions
+5, 8 and 19 rather than at the window edge, which rules out a simple truncation
+effect.
+
+**Then the swapped pairs were checked, and all three are bit-identical
+vectors** — `vectors identical = True`, elementwise difference `0.000e+00`. No
+document was displaced by a better or worse one; two facts indistinguishable to
+any dense retriever traded places. Together with the two pure reorderings, every
+difference across 16 windows is a tie, so the honest count is **16 of 16
+semantically identical, with 5 windows exposing ties the shipped path resolves
+arbitrarily.**
+
+**The mechanism matters more than the verdict.** RRF weights by rank, so two
+facts tied on cosine receive *different* fused scores purely from which one the
+scan returned first. A tie therefore does not stay contained: it changes fused
+scores and pushes a third document across the window boundary, which is why the
+swaps land mid-list. **Window membership in the shipped pipeline is already
+partly non-deterministic, and nothing in the code specifies it.** The
+`(-score, doc_id)` sort is a fix for that pre-existing defect rather than a
+compatibility risk to be justified, and the batched path is the first thing that
+would make these windows reproducible run to run.
+
+### Why there are so many ties: the corpus has duplicate facts
+
+Measured over the whole fact collection: **8,593 redundant copies in 7,940
+duplicate groups, with 16,533 facts (9.8%) sitting in a group** — 159,476
+distinct vectors behind 168,069 facts, so about **5.1% of the corpus is an exact
+repeat**. Mostly pairs (7,471 groups of two), with a long tail up to one group
+of ten. The 400-character chunk overlap is the obvious cause: the same statement
+falls in two adjacent chunks and is extracted twice.
+
+**Nothing downstream is broken by this, which was worth checking rather than
+assuming.** `_deduplicate` keys on normalised *text* rather than on `doc_id`, so
+identical facts collapse even though their ids differ, and it runs *before* the
+pool is truncated (`hybrid_retriever.py:550`) — so duplicates neither reach a
+writer nor consume window slots. The duplication is real in the store and
+handled everywhere it would matter.
+
+**What is still owed before this ships.** The window diff is one compound. It
+should be repeated on a second — liothyronine or growth hormone, whose baselines
+predate the fact ingest — to confirm the pattern is not trenbolone-specific.
+Beyond that, this measured the fact collection's dense channel in isolation. A real implementation has to keep `_hydrate`'s
 payload fetch working, leave the chunk collection and the lexical channels
 untouched, and be validated end to end on `work/risk_domain_window.py --json` —
 ordered `keys` arrays, not the printed table. And the `dense_backend` switch does
