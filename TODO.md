@@ -1304,6 +1304,21 @@ Once every item above that affects report output or schema is complete:
 11. verify the updated `FORMAT.md` contract against the constants;
 12. run the final bulk regeneration.
 
+**A bulk run re-triages from scratch, and on an unchanged corpus that is pure
+waste.** `run()` calls `self.probe(target)` for all 411 candidates before it
+generates anything, and there is no way to hand it a probe it already has. On
+the 2026-09-05 corpus that is **6h22m of retrieval before the first report is
+written** — repeating, query for query, a `--probe-only` run finished an hour
+earlier whose answers are sitting in `drafts/rag/bulk-probe.json` under the same
+`corpus_fingerprint`.
+
+Worth a `bulk --use-probe <path>` that loads a probe report and skips triage when
+its fingerprint matches the current one, refusing when it does not. It is about
+5% of a full run and rather more of a re-run. Not done before the 2026-09-05
+regeneration deliberately: a new branch in the bulk runner immediately before a
+115-hour job trades machine time nobody is short of for risk in the one place
+that cannot be re-run cheaply.
+
 **The run plan, and it is deliberately not one command.** `bulk --force` is
 **not resumable**: `regenerate = fresh or force` (`bulk.py:442`) and `_action_for`
 only honours `skipped_current` when `not regenerate` (`:419`), so a report
@@ -1316,6 +1331,19 @@ outputs conflict with the ledger, plus the five that are "current" but were
 generated before the transcription repair and the organizer title work landed.
 All twelve have to be regenerated regardless, so this costs nothing extra and
 buys a twelve-compound pilot.
+
+**What was actually done on 2026-09-05, and it is simpler than the plan below.**
+Everything in `drafts/rag/` was archived to
+`drafts/archive/2026-09-05-pre-item7/` and then cleared, which makes
+`output_state` return `absent` for every compound (`bulk.py`: `if not any(exists)`).
+So a single plain `bulk` regenerates all 192 — including the seven conflicts and
+the five pre-mitigation "current" reports — while staying **resumable**, which
+`--force` is not. Backing up and clearing is strictly better than forcing: same
+coverage, same one command, and a crash at hour 40 costs one compound rather
+than forty hours.
+
+The pilot-then-main plan below is kept as the shape to use when there is
+something on disk worth preserving in place.
 
 ```powershell
 # 1. Pilot, ~7 h. The only place --force belongs.
