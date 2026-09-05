@@ -479,7 +479,13 @@ class BulkRunner:
             if elapsed > 0:
                 rate = position / elapsed
                 remaining = (len(targets) - position) / rate
-                pace = f", {rate:.1f}/s, {_format_duration(remaining)} left"
+                # Compounds per *minute*, not per second, and the reason is a
+                # real run: the 2026-09-05 probe held a steady 0.018/s and
+                # printed "0.0/s" on all seventeen of its progress lines for
+                # six and a half hours. The ETA beside it was correct the whole
+                # time, which made the zero read as a broken clock rather than
+                # as a unit that is simply too large for this scale.
+                pace = f", {rate * 60:.1f}/min, {_format_duration(remaining)} left"
             self.log(
                 f"[triage] {position}/{len(targets)} probed, "
                 f"{passing} clear the floor{pace}"

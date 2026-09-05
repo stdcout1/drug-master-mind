@@ -10,17 +10,42 @@ contains or how reproducibly it is produced. Item 6 is compute, not
 architecture. Item 7 pays the one expensive regeneration, once, after everything
 above it has stopped changing the output. Doing 7 earlier means doing it twice.
 
-**Items 1 to 6 are done.** Item 6 completed on 2026-09-04 — 168,069 facts across
-all 854 sources — and its validation, the **evidence graph**, and the cost
-figures item 7 plans against were all re-measured against the finished corpus.
-**HyPE, the other channel item 8 held back, has not been tested**; item 8 now
-carries the procedure and what it would cost. What is left is a store-deployment probe (item 6a), a
-schema decision (items 10 and 11, which ship together), the regeneration itself
-(item 7), and two recorded non-fixes (5a, 9). The one open question that blocks
-nothing else is item 11's choice of how to record a volumetric dose.
+**Items 1 to 6, 8, 8a, 10 and 11 are done.** Item 6 completed on 2026-09-04 —
+168,069 facts across all 854 sources — and its validation, the **evidence
+graph**, and the cost figures item 7 plans against were all re-measured against
+the finished corpus. Items 8 and 8a measured both optional retrieval channels
+and both stay off.
+
+**Schema 6 shipped on 2026-09-05** (items 10 and 11 together, as they were
+always going to have to be): `lab_interferences` is retired and `mL`/`tbsp` are
+dose units. That was item 7's stated precondition, so the regeneration is no
+longer blocked by a schema decision.
+
+What is left is item 7 itself, item 9's title guard now having a deterministic
+backstop that wants measuring over a real run, item 6a — **re-scoped, because
+its premise did not survive contact with the code** — and one recorded non-fix
+(5a).
+
+**Three defects in the bulk run itself were found while preparing for item 7 and
+are fixed**, because each would have wasted or blinded the 83 hours:
+
+- `bulk.debug` was `false`, justified by a comment claiming "tens of GB". The
+  real figure is 19 MB per compound, about 2.6 GB over 138 — and with it off,
+  five of the six `work/` measurement scripts cannot read the run's own output.
+  Now `true`.
+- The ledger recorded no prose-quality numbers, so item 9's "the next bulk run
+  says whether that was enough" was not true of any artifact the run produced.
+  `repeated_subsection_titles`, `near_duplicate_subsection_titles`,
+  `title_repairs`, `transcribed_sections` and `max_verbatim_ratio` are now
+  `LedgerEntry` fields.
+- **`bulk --force` is not resumable, and item 7's own command was `bulk
+  --force`.** `regenerate = fresh or force` (`bulk.py:442`) means a report
+  written earlier in the same run no longer counts as current on restart, so a
+  crash at hour 40 redoes those 40 hours. The run plan below uses `--force` only
+  on the twelve compounds that need it.
 
 **Items 1 to 5 are done and measured against the live index.** The schema is
-final at version 5 and nothing above item 6 is still changing what a report
+final at version 6 and nothing above item 6 is still changing what a report
 contains. They are kept in place rather than deleted because item 7 validates
 each of them by name, and because the figures they measured are the ones item 7
 plans against.
@@ -664,14 +689,19 @@ consistent corpus of reports.
 way as the organizer: two seeded runs of the metadata stage over the same corpus
 produced byte-identical frontmatter and byte-identical domain coverage.
 
-All three generative stages now have a seed and all three default to `null`:
+All three generative stages now have a seed, and all three are pinned at 7 in
+`config/pipeline.yaml`:
 
 ```yaml
 generation:
-  writer_seed: null
-  organizer_seed: null
-  metadata_seed: null
+  writer_seed: 7
+  organizer_seed: 7
+  metadata_seed: 7
 ```
+
+An earlier draft of this item showed all three as `null`, which was the shipped
+default when the seeds were added and has not been true since. `README.md` had
+it right.
 
 ---
 
@@ -732,7 +762,14 @@ left to drift: accept a contradiction rate measured under 0.4% of chunks and
 above zero, or spend a full re-extraction on it. Accepting is the recommendation
 — the rate is small, half the detected pairs are false positives, and the same
 prompt edit can ride along with the next `prompt_version` bump made for another
-reason. What must not happen is this item sitting open as though the cheap
+reason.
+
+**The price is higher than this item states, which strengthens the
+recommendation.** `corpus_fingerprint` covers `manifest["fact_settings"]`
+(`bulk.py:147`), and `facts.prompt_version` is part of that — so bumping it does
+not only re-extract 168,069 facts, it **stales every report on disk at the same
+time**. The bill is a full re-extraction *and* a full regeneration, not one of
+them. Accepted and closed on those terms. What must not happen is this item sitting open as though the cheap
 option were still available.
 
 ---
@@ -916,9 +953,167 @@ describes the 22-source state; its figures need refreshing when this is done.
 
 ## 6a. Get Qdrant out of embedded local mode, or decide not to
 
-**Status:** open, unmeasured, and it is now the cheapest hour available. This
-item exists because item 6 moved the bottleneck, and item 7's budget is the
-thing that pays for it either way.
+**Status: measured 2026-09-05. The premise holds and the prize is larger than
+this item claimed — but not for the reason it gave.**
+
+The original 13-hour figure came from a subtraction nothing had checked, and the
+first pass at re-scoping this item guessed that pure-Python BM25 was eating a
+large share of the same bucket. Both are now settled by measurement:
+**85.9% of retrieval time is dense vector search, BM25 is 0.7%, and the prize is
+~34.5 hours of a ~115-hour regeneration.** What remains genuinely open is the
+speedup a server would deliver and whether it can be had without changing
+ranking.
+
+**The 5m44s is a subtraction, not a measurement.** The only timer in this
+codebase records *model* time (`LocalLLM._record`, `wall_seconds`). There is no
+retrieval timer and no embedding timer. The 5m44s comes from a stopwatched
+14m25s minus a measured 8m41s of model time — and the 14m25s appears in no
+artifact on disk.
+
+A better figure is already available and needs no stopwatch:
+`drafts/rag/source-dossiers/trenbolone.json` gives `wall_seconds` 2159.7 against
+1335.9s summed over `llm_seconds_by_role`, so **823.8s per report is non-model
+time**, 38% of the wall clock. That is the real quantity worth attacking.
+
+**"Non-model" is not automatically "Qdrant", and that objection has now been
+tested and dismissed.** The same bucket also holds two BM25 searches per query
+— `dmm/retrieval/bm25.py` is a pure-Python posting-list loop (`bm25.py:100-102`)
+over a 168,069-document index — plus the entity channel's `documents_containing`
+lookups over that same index, and none of that would move under a store
+migration. It looked like a serious confound. **Measured, it is 0.7% of
+retrieval time.** See the profile below: posting lists for a query's handful of
+terms are tiny next to a brute-force scan of 168,069 dense vectors, so the
+pure-Python loop costs about 4 ms per query against the fact scan's 455 ms.
+The objection was reasonable and it was wrong.
+
+**"Step 1 is an eight-minute probe" is also not right**, on three counts. There
+is no Docker runtime, no Qdrant binary and no compose file on this machine.
+`work/metadata_probe.py` emits no timing at all, so it cannot answer the
+question unmodified. And step 1 strictly *contains* step 2 — you cannot time
+server-mode retrieval without a populated server collection, and building one is
+the migration. Realistically it is hours, dominated by installing a container
+runtime and re-indexing 183k points.
+
+**One trap that has to be decided before any probe, not after.** Local mode is
+exact brute-force search; a server above the 20,000-point `indexing_threshold`
+answers approximately via HNSW by default, and `store.py:146` passes no
+`search_params`. So step 1 (want it faster) and step 3 (require identical
+windows) may be mutually exclusive unless `exact=True` is forced — in which case
+much of the speedup is what you just gave up. Note also that
+`risk_domain_window.py`'s *printed table* is counts only and would show a pure
+reordering as identical; only the `--json` `keys` array detects it.
+
+**One thing the item got right, and it is worth keeping:** `storage.qdrant` is
+**not** part of `corpus_fingerprint` (`bulk.py:139-160`), so flipping the mode
+stales no report. That also means a migration that silently changed ranking
+would invalidate every measurement in this file without anything noticing —
+which is what makes the `--json` check mandatory rather than advisable.
+
+### Retrieval now has a directly measured rate, for free
+
+The 2026-09-05 `bulk --probe-only` run is a retrieval benchmark nobody set out
+to take: **zero model calls**, 411 compounds at 99 seed queries each — about
+**40,700 queries** — against the live index, in **6h22m**.
+
+    22,933 s / 40,689 queries = 0.564 s per query
+
+That is the first *measured* retrieval cost in this repository, and it makes the
+subtraction that opened this item checkable. One report issues 567 metadata
+queries plus 768 section queries:
+
+| | |
+|---|---|
+| 1,335 queries × 0.564 s | **752 s** |
+| dossier `wall_seconds` − Σ `llm_seconds_by_role` | **823.8 s** |
+
+Two independent routes to within 9% of each other, so **roughly 91% of a
+report's non-model time really is retrieval**, and the remaining ~70 s is
+fusion, selection, hydration and process overhead. The item's instinct was right
+even though its arithmetic was not: at 192 compounds this is about **40 hours of
+the 115-hour regeneration spent in retrieval**, which is a much larger prize
+than the 13 hours originally claimed.
+
+### The channel split, measured — and it says the store is the whole story
+
+`work/retrieval_profile.py` on trenbolone, 19 objectives, 534 queries, 311 s,
+no model calls (`work/retrieval-profile-tren.json`):
+
+| channel | seconds | share |
+|---|---|---|
+| **`fact_dense`** | **242.7** | **78.1%** |
+| `embedding` | 41.4 | 13.3% |
+| `chunk_dense` | 24.3 | 7.8% |
+| `fact_lexical` | 1.5 | 0.5% |
+| `chunk_lexical` | 0.7 | 0.2% |
+| entity, hydration | 0.13 | ~0% |
+
+**85.9% of retrieval is dense vector search, and 78% is the fact collection
+alone.** The BM25 objection above accounts for 0.7%.
+
+**The scaling is the proof, not the share.** `fact_dense` costs 454.5 ms per
+call over 168,069 points; `chunk_dense` costs 45.4 ms over 14,804. That is
+**10.01× the time for 11.35× the points** — linear in collection size, which is
+what an exhaustive scan looks like and what an HNSW index exists to replace.
+Local mode is doing exactly the work the 20,000-point warning describes.
+
+This run also re-derives the rate independently: 534 queries in 311 s is
+**0.582 s/query** against the probe's 0.564 s/query, measured on a different
+workload the same day.
+
+**So the prize is real and it is bigger than the item claimed.** 86% of ~752 s
+of per-report retrieval is ~646 s of vector search, and over 192 compounds that
+is **~34.5 hours of the ~115-hour regeneration** — against the 13 hours this
+item originally estimated. The 13 hours were wrong twice over: understated in
+size, and arrived at by a subtraction that happened to land near the right
+answer for the wrong reason.
+
+**None of which settles the migration**, because the speedup is still unmeasured
+and the exact-versus-approximate trap below is unresolved. What it settles is
+that the question is worth the container: the time is where the item said it
+was, in the store, and the alternative explanation has been eliminated.
+
+One incidental observation from the same run, worth recording because it is
+evidence about the store rather than about the pipeline: the probe was
+**CPU-saturated across multiple cores with essentially no disk reads** — 8 GB
+resident, the whole collection deserialised into memory at client open. That is
+embedded local mode doing exact brute-force search over 168,069 points, which is
+precisely the work an HNSW index exists to avoid.
+
+### The replacement first step, which is genuinely cheap
+
+`work/retrieval_profile.py` runs the real metadata retrieval plan through the
+real retriever, reads per-channel timers off it, and makes no model calls and no
+migration. `HybridRetriever` now accumulates `channel_seconds` and
+`channel_calls` per channel — chunk/fact dense, chunk/fact lexical, entity,
+graph, hype, embedding, hydration.
+
+```powershell
+python work/retrieval_profile.py Trenbolone --alias Tren --alias Parabolan `
+  --json work/retrieval-profile-tren.json
+```
+
+It needs the Qdrant directory lock and takes about five minutes. **Run on
+trenbolone 2026-09-05**; the result is below and in
+`work/retrieval-profile-tren.json`.
+
+**The decision rule was written before the numbers existed, and the numbers
+answered it.** The rule was: if the dense channels dominate, the premise holds
+and a server migration is worth pricing properly; if BM25 and entity are
+comparable or larger, the cheapest hour is an indexing change and this item
+should say so. **The dense channels are 85.9%.** The premise holds.
+
+What is still owed before anything is installed is the exact-versus-approximate
+decision above — a server over 20,000 points answers approximately by default,
+`store.py:146` passes no `search_params`, and requiring identical windows may
+give back much of the speedup. That is a design question, not a measurement, and
+it should be settled before a container is installed rather than after.
+
+**What has not changed:** the exclusive directory lock is real, it does serialise
+every command in this file, and that remains a genuine argument for server mode
+independent of any speedup. It is just not worth 13 hours of anybody's estimate
+until the profile says where the time goes.
+
+### The original framing, kept for the record
 
 **The measurement that opened it.** After extraction the metadata stage is
 14m25s per compound, of which model time is 8m41s (`metadata` 299.6s,
@@ -1033,11 +1228,66 @@ Once every item above that affects report output or schema is complete:
 11. verify the updated `FORMAT.md` contract against the constants;
 12. run the final bulk regeneration.
 
-The expensive final command is approximately:
+**The run plan, and it is deliberately not one command.** `bulk --force` is
+**not resumable**: `regenerate = fresh or force` (`bulk.py:442`) and `_action_for`
+only honours `skipped_current` when `not regenerate` (`:419`), so a report
+written at hour 3 of a `--force` run is regenerated again after a crash at hour
+40. Over an 83-hour desktop run that is a real hazard, and "the ledger is current
+and a rerun resumes" — true of plain `bulk` — is false of this flag.
+
+So `--force` is used only where it is actually needed: the seven compounds whose
+outputs conflict with the ledger, plus the five that are "current" but were
+generated before the transcription repair and the organizer title work landed.
+All twelve have to be regenerated regardless, so this costs nothing extra and
+buys a twelve-compound pilot.
 
 ```powershell
-python rag_pipeline.py bulk --force
+# 1. Pilot, ~7 h. The only place --force belongs.
+python rag_pipeline.py bulk --force `
+  --slug trenbolone --slug clenbuterol --slug equipoise --slug hgh `
+  --slug liothyronine-t3 --slug tudca --slug green-tea-extract `
+  --slug masteron --slug omega-3-fish-oil --slug clomiphene-citrate `
+  --slug metformin --slug bpc-157
+
+# 2. Read the pilot before committing the rest.
+#    title_repairs / repeated_subsection_titles / near_duplicate_subsection_titles
+#    are in the ledger now, so this is one file rather than twelve dossiers.
+
+# 3. Main pass. Crash-resumable; skips the twelve above.
+python rag_pipeline.py bulk
 ```
+
+**N has been re-measured, and it is 192, not 138.** `bulk --probe-only` was
+re-run on 2026-09-05 against the finished fact corpus. The August artifact is
+preserved at `work/premeasure-baseline/bulk-probe-2026-08-27.json`; the new one
+is `drafts/rag/bulk-probe.json` at fingerprint `c75e0f40`.
+
+| floor (`min_items`) | 2026-08-27 | 2026-09-05 |
+|---|---|---|
+| 8 | 158 | 195 |
+| **10 (shipped)** | **138** | **192** |
+| 12 | 129 | 187 |
+| 15 | 110 | 171 |
+| 20 | 86 | 143 |
+
+**54 compounds newly clear the floor**, and which ones is the tell: `selank`,
+`mots-c`, `pt-141-bremelanotide`, `gonadorelin`, `cardarine-gw501516`,
+`propranolol`, `telmisartan-40mg`, `ketoconazole-shampoo`. Peptides, SARMs and
+ordinary pharmaceuticals — the classes that were thin before item 6, and are
+thin no longer because the fact extraction that completed on 2026-09-04 gave
+them retrievable material that names them. This is item 6 paying out somewhere
+nobody was looking for it.
+
+**The floor curve has also gone flat at the bottom, which is new.** 8 → 10 now
+costs 3 compounds where it cost 20 in August, so lowering the floor buys almost
+nothing. Raising it is where the choice now is: 12 costs 5 compounds, and even
+**20 leaves 143 — more than the 138 this plan was written around**. If the
+budget below needs cutting, the floor is the honest lever, and the evidence for
+raising it is stronger than it has ever been.
+
+**Which makes the budget 115 hours, not 83.** 192 × 36m00s = **115.2 h**, before
+the title guard's addition above. That is a 39% increase and it is not a
+re-estimate — it is the same per-compound figure against a corrected N.
 
 **Re-measured after items 1 to 5 landed, on this machine, against the live
 index.** The old figure of roughly thirteen minutes a compound is stale and the
@@ -1050,6 +1300,16 @@ new one is not a guess:
 | `llm_calls` per compound | ~48 | 67 | **77** |
 | 138 compounds | ~30 h | ~61 h | **~83 h** |
 
+**The title guard adds to this, and the pilot is what prices it.** An organizer
+call averages ~42s (379.2s over 9 sections on the trenbolone dossier), and the
+guard spends one extra call per *colliding* section. On the reports as they
+stand that is roughly four collisions each if both the exact and near checks
+fire, so up to ~3 minutes a compound and **~6-7 hours over 138** — a real
+addition to the figure below, not a rounding error. It could also be far less:
+the guard only fires where the prompt mitigation already failed, and nobody has
+measured how often that is on current output. The pilot's summed `title_repairs`
+is the number that settles it, which is why it is in the ledger.
+
 **Eighty-three hours is the number to plan the bulk run against**, and the third
 column is not more model work — it is the fact collection. Of the 14m25s
 metadata stage, model time is 8m41s (`metadata` 299.6s, `metadata_risk_domain`
@@ -1061,9 +1321,12 @@ about.
 That reorders the levers. The prompt-side saving has already been taken (item 8)
 and is now worth nothing in wall time; **the cheapest remaining hour is a Qdrant
 deployment change, not a narrower window or a shorter prompt.** That is item 6a,
-which is unmeasured and worth about 13 of these 83 hours on the metadata stage
-alone. Its first step is an eight-minute probe, so run it before committing this
-budget — and do not run its migration during the regeneration.
+and it is no longer unmeasured: `work/retrieval_profile.py` puts **85.9% of
+retrieval in dense vector search** and **78% in the fact collection alone**,
+scaling linearly with collection size. Across the corrected N of 192 that is
+about **34.5 hours of this run**, not the 13 the item first claimed. Run its
+exact-versus-approximate decision before committing this budget — and do not run
+a migration during the regeneration.
 
 Two levers below, both already in the configuration and both a real trade rather
 than a free saving:
@@ -1525,16 +1788,39 @@ section and rewrites the ones over 0.30 or carrying a clip marker, as role
 `transcription_repair`. `tests/test_transcription.py` pins the threshold, the
 retry, the discard rule and the off switch.
 
-**Mitigated, not fixed: repeated subsection titles.** 17 of the 27 reports on
-disk reuse a `###` title; halotestin repeats one six times, and masteron repeated
-one three times with jaccard ≈ 0.40 between the bodies. The organizer's "already
-covered" block had been one semicolon-joined line per section, which is easy to
-skim past; it is now one line per title and the instruction names near-duplicates
-explicitly. `repeated_subsection_titles` is in the stats block so the next bulk
-run says whether that was enough. **It probably is not** — this is a prompt
-mitigation for a model behaviour, and the honest next step is to measure it over
-a full regeneration before deciding whether the organizer needs a deterministic
-guard.
+**Repeated subsection titles: prompt mitigation, then a deterministic guard.**
+Re-measured over all 32 reports on disk: **51 exactly repeated `###` titles
+across 20 reports**, halotestin repeating one six times, plus **85
+near-duplicate pairs across 28** that the exact count cannot see. The organizer's
+"already covered" block was made one line per title with an explicit
+near-duplicate instruction, and the honest reading of that was "it probably is
+not enough".
+
+**The diagnosis that settled it: all 51 exact repeats are cross-section, and
+none is within a section.** So the collision is entirely against
+`already_covered` — which `organize()` already receives — and checking it needs
+nothing the organizer is not already handed. By the ninth section that block is
+forty lines long and competing with everything else in the prompt, which is
+exactly the shape of failure a prompt cannot be trusted to fix on its own.
+
+**The guard ships**, in the same shape as the transcription repair in
+`section_writer`: measure after the organizer returns, retry once with the
+colliding titles named, and **keep the retry only if the collisions strictly
+decrease**. It costs one extra call only on a section that actually collides,
+under its own `organizer_title_repair` role so the cost is visible in
+`llm_seconds_by_role`. `generation.subsection_titles.repair` turns it off;
+`near_duplicate_jaccard` (0.6, the threshold the 85 was measured at) tunes it.
+
+It was built **before** the pilot rather than after, because a guard added later
+means regenerating the pilot's reports a second time for a consistent corpus.
+
+Three numbers now reach the ledger so the next bulk run answers this rather than
+inviting another round of counting by hand: `repeated_subsection_titles`,
+`near_duplicate_subsection_titles`, and `title_repairs` — the last being how
+often the guard fired *and* its retry was kept. Zero repairs beside a non-zero
+repeat count means the guard never ran; non-zero beside one means it ran and
+what is left is what it could not fix. `Outline.colliding_titles` records the
+latter per section.
 
 **Not fixed, needs a schema decision: liquid dose units.** An omega-3 dosing
 entry of `{"unit": "tbsp", "value": 1}` and another of `{"unit": "mL", "value":
@@ -1556,160 +1842,63 @@ this".
 prose. The omega-3 evidence includes a brand endorsement and "it's linked down
 below in case you want to give that a try"; no report body carries any of it.
 
-## 10. Retire `lab_interferences` in schema 6
+## 10 and 11. Schema 6 — done
 
-**The field does not earn its call.** Across the nine schema-5 reports on disk it
-is populated twice — trenbolone and equipoise — and both records are identical in
-shape:
+**Status: shipped 2026-09-05.** `lab_interferences` is retired and `mL`/`tbsp`
+are dose units. They went together because both are changes to the same
+frontmatter block and a schema bump costs one full regeneration; two bumps cost
+two. `REPORT_SCHEMA_VERSION` is 6, `METADATA_FIELDS` is eight keys, `DOSE_UNITS`
+is fourteen, and 499 tests pass.
 
-```json
-{"marker": "estradiol", "direction": "unknown_direction", "evidence_refs": [...]}
-```
+**What the field was, and why removing it was right.** Across the ten schema-5
+reports on disk `lab_interferences` fired twice — trenbolone and equipoise, both
+`{marker: estradiol, direction: unknown_direction}` — and `unknown_direction` is
+the one member of its four-value vocabulary carrying no information. It was not
+a grounding failure tuning could recover: `metadata_raw.json` shows the pass
+returning `[]` on masteron, omega-3, clomiphene and metformin, so the model
+proposed nothing and grounding never got to refuse anything. The corpus does not
+discuss assay interference, which is fair for lifter transcripts and a wiki. The
+fact moved to `endocrine.assay_interference`, where a domain pass already runs
+and carries it for a call it was making anyway.
 
-`LAB_DIRECTIONS` has four values and the only one ever produced is
-`unknown_direction`, which is the one that carries no information. So the field
-as actually populated says "estradiol, somehow" on two 19-nor compounds and
-nothing at all on the other seven. Its evidence is real — a transcript states
-outright that trenbolone "will count as estrogen… a false estrogen reading" — but
-one true marker on two compounds does not need a top-level array, a closed
-four-member direction vocabulary and a retrieval objective.
+**It is a different removal from v5's, and that distinction is now written into
+the reader.** The two keys v5 dropped were empty in every document ever written,
+so nothing that read them lost anything. This one was genuinely populated, so a
+v5 document on disk carries real content under a key the contract no longer
+names — which is why `normalize()`'s pass-through is load-bearing rather than
+tidy, and why "clean up the reader" is the wrong instinct.
+`dmm/report_frontmatter.py`, `agents.md` and `FORMAT.md` all say so now.
 
-**It is not a grounding failure, so tuning will not recover it.**
-`metadata_raw.json` shows the pass returning `{"lab_interferences": []}` on
-masteron, omega-3, clomiphene and metformin. The model proposes nothing;
-grounding never gets the chance to reject anything. The corpus simply does not
-discuss assay interference, which is a reasonable thing for a corpus of lifter
-transcripts and a wiki not to discuss.
+**Volume units needed two guards the original plan did not name**, and both were
+found by reading the code rather than by running it:
 
-**What it costs.** One model call per report inside the `metadata` role, which
-ran 52s per call on metformin. Over the 138 compounds of the item-7 regeneration
-that is roughly two hours of GPU for two estradiol records.
+- **A volume must never reach `normalized`.** `weekly_amount` was called
+  unconditionally, so `5 mL twice a day` would have published
+  `{amount_per_week: 70 mL/week}` into the block `FORMAT.md` tells a consumer is
+  safe to sum. Adding a `VOLUME_DOSE_UNITS` tuple does not prevent that on its
+  own — `ABSOLUTE_DOSE_UNITS` has no runtime references at all, so the "absolute
+  set keeps its meaning" argument the plan rested on was not doing any work.
+  `weekly_amount` now returns `None` for a volumetric unit.
+- **`mL` needed a container guard.** Measured over `transcripts/` and
+  `reddit_wiki_dump/`: 618 spans write a figure against `ml`, of which 62 name a
+  vial, amp or bottle and 127 more are `N mg/ml` concentrations. "A 10 ml vial"
+  states what is in the bottle, and every other gate passes it — real quotation,
+  real number, real unit, right compound. `without_container_volumes` strips
+  containers and concentrations before the amount is read, mirroring
+  `without_lab_units` for `units`, and applies only when the unit being looked
+  for is volumetric so it cannot change how a mass dose has ever been read.
+  `tbsp` is clean at 39 occurrences.
 
-### What removing it involves
+`DOSING_PROMPT` enumerated the twelve units in prose and now names all fourteen,
+with an explicit instruction not to read a concentration or a container as a
+dose — shipping the units while the prompt told the model not to use them would
+have been its own defect.
 
-Removing a key is a schema bump — FORMAT.md 3 promises a consumer that keys are
-not renamed or repurposed across versions — and the v4→v5 removal of
-`reported_concentrations` and `source_disagreements` is the precedent to copy.
+**What is not proven yet.** The `endocrine.assay_interference` concern has never
+been through a live extraction pass; everything measured so far is retrieval and
+grounding, not the model choosing to emit it. Confirming that trenbolone and
+equipoise still record the fact — as a concern rather than an array entry — is
+part of the item-7 regeneration and is the one remaining proof.
 
-- `REPORT_SCHEMA_VERSION` → 6, with the reasoning comment extended in
-  `dmm/generation/report_builder.py`.
-- Drop `lab_interferences` from `METADATA_FIELDS` and delete `LAB_DIRECTIONS`
-  from `dmm/generation/metadata.py`; drop the `lab_interference` objective from
-  `config/metadata_objectives.yaml` and its grounding branch from
-  `dmm/generation/metadata_grounding.py`.
-- FORMAT.md: delete 6.9, drop `lab direction (4)` from the closed-vocabulary
-  checklist in 9, add the v6 row to the schema table in 3, and drop
-  `lab_interferences` from the v6 key list in 5.
-- **`dmm/report_frontmatter.py` keeps reading it.** A v5 document on disk carries
-  the key and must keep round-tripping, exactly as a v4 document still carries
-  its two dead keys. `normalize` passes unrecognised keys through, so this is
-  already true; the point is not to "tidy" it away. Removing it from the reader
-  would make the reader lossy against the documents it exists to read, which is
-  the mistake that module's docstring was written to prevent.
-- `tests/test_format_doc.py` asserts the version table row; `tests/test_frontmatter.py`
-  pins `REPORT_SCHEMA_VERSION == 5` and needs both a v5 round-trip case and the
-  new constant.
-
-**Do it before the item-7 regeneration, not after** — a bulk run is what rewrites
-every report to the new schema, and doing it in the other order means paying for
-the pass 138 times and then regenerating again.
-
-### The fact has been moved already; the removal is what is left
-
-`endocrine.assay_interference` now exists in `config/metadata_objectives.yaml`,
-with the four assay-targeted queries the endocrine domain needed to reach the
-evidence. **Queries are retrieval, not a model call** — the domain pass is one
-call however many feed its window — so the concern costs nothing per report and
-the `lab_interference` objective's call is now pure saving.
-
-Six of the eight spans that grounded on the trenbolone and equipoise runs match
-the new concern; the two that do not are supporting detail, and one span is
-enough to ground. `tests/test_metadata.py::test_the_endocrine_domain_can_carry_an_assay_interference`
-pins all five load-bearing phrasings plus the negative control that keeps a
-genuinely raised level from reading as a misread test.
-
-### Verified: the evidence reaches the endocrine window, at no cost
-
-Measured on both compounds at the shipped 36-item window. The condition was that
-the estradiol-assay passages land **and** no previously-cited endocrine passage
-be pushed out; the first attempt used four queries and failed the second half, so
-it ships with two:
-
-| queries added | tren endocrine | tren assay | eq endocrine | eq assay |
-|---|---|---|---|---|
-| none | 4/6 | 1/4 | 1/2 | 0/3 |
-| **immunoassay, cross reactivity** | **4/6** | **2/4** | **1/2** | **1/3** |
-| plus assay interference, false estrogen reading | 3/6 | 3/4 | 1/2 | 2/3 |
-
-Grounding needs one supporting span, not all of them, so the third row's extra
-passage is worth less than the endocrine passage it costs trenbolone. Two
-queries, zero displacement, and both compounds keep evidence the concern can
-ground on. Re-measure before adding a third.
-
-Note the `none` row: equipoise reaches **no** assay passage without them, so the
-queries are what make the fact survive the move at all.
-
-### What is left
-
-Run the removal checklist above, regenerate, and confirm trenbolone and equipoise
-still record the fact — as an `endocrine` concern rather than a
-`lab_interferences` entry. That regeneration is the only remaining proof, because
-the concern has never been through a live extraction pass; everything measured so
-far is retrieval and grounding, not the model choosing to emit it.
-
-## 11. Volumetric dose units, for the same schema change as item 10
-
-`DOSE_UNITS` is a closed twelve-member enum — `mcg`, `mg`, `g`, `IU` and eight
-per-kilogram forms — and FORMAT.md 9 tells a consumer it may be switched on
-exhaustively. So a compound the corpus doses by volume cannot be recorded at all.
-On the omega-3 run two entries were refused with `no amount with a supported
-unit`:
-
-```json
-{"unit": "tbsp", "value": 1}
-{"unit": "mL",   "value": 5}
-```
-
-Both are correct refusals against the current contract, and both are real dosing
-the report now does not carry. This is not rare: liquid is the ordinary form for
-fish oil, MCT oil, liquid carnitine, and the research-liquid presentations of
-clenbuterol and T3, which is a large part of the OTC and fat-loss categories.
-
-**Ship it with item 10.** Both are schema changes to the same frontmatter block,
-and one bump costing one regeneration is much cheaper than two.
-
-### The decision, which is not just "add mL"
-
-A volume is not a dose. `5 mL` means nothing without a concentration, and the
-concentration is a separate fact that often is not in the same passage — this is
-exactly the reasoning that removed `reported_concentrations` in v4→v5. Three
-options, in the order they should be considered:
-
-1. **Add `mL` and `tbsp` to `DOSE_UNITS` and stop.** A consumer displays "5 mL"
-   as reported and never converts. Cheapest, honest, and consistent with
-   `injection` being deliberately weaker than `intramuscular` — the record says
-   what the source said. `tbsp` needs a spelling table (`tablespoon`,
-   `tablespoons`, `tbsp`, `tbs`) the way the mass units have one.
-2. **Add them alongside a `basis: volume` marker**, mirroring
-   `basis: body_weight`, so the existing rule "never sum or compare a
-   body-weight figure with an absolute one" extends to volume for free, and a
-   consumer already handling `basis` needs no new branch.
-3. **Do not add them, and record the refusal instead.** Requires nothing new in
-   the contract, but leaves the field silently empty for a whole product class,
-   which is the failure `[]` never means "none" exists to paper over.
-
-Option 1 is the recommendation. Option 2 is better if anything downstream ever
-does arithmetic on doses.
-
-### If it ships
-
-- `ABSOLUTE_DOSE_UNITS` is the wrong home — those are mass and IU. Add a
-  `VOLUME_DOSE_UNITS` tuple and fold it into `DOSE_UNITS` the way
-  `WEIGHT_BASED_DOSE_UNITS` already is, so the "absolute" set keeps its meaning
-  and `normalized.amount_per_week` never derives a volume.
-- FORMAT.md 6.5 states twelve units and 9 lists `dose unit (12)`; both are
-  asserted by `tests/test_format_doc.py` and both need the new count.
-- Spelling tables in `config/metadata_objectives.yaml` for each new unit,
-  remembering the 24-entry cap noted in `agents.md`.
-- A grounding test named for the failure: `5 mL` grounds, and `5 mL` is never
-  reconciled against a `mg` figure in the same entry.
+**Corrected while here:** "nine schema-5 reports" appeared in four places and it
+is ten, two populated.

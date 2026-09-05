@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from contextlib import contextmanager
+from time import perf_counter
 from dataclasses import dataclass, field
 from typing import Any, Collection, Sequence
 
@@ -271,17 +273,58 @@ class HybridRetriever:
         self.span_reserve = float(config.get("retrieval.span_reserve", 0.6))
         self.max_per_source = int(config.get("retrieval.max_items_per_source", 8))
         self.pool_multiplier = int(config.get("retrieval.candidate_pool_multiplier", 4))
+        # Where retrieval time actually goes, accumulated across every call.
+        #
+        # This exists because the only timer in the pipeline measures model time
+        # (`LocalLLM._record`), so "retrieval and embedding" has only ever been
+        # known by subtraction: a trenbolone report is 2159.7s wall against
+        # 1335.9s of model time, leaving 823.8s that nothing attributes. That
+        # figure has been read as the embedded Qdrant collection, and it may not
+        # be -- `bm25.py` is a pure-Python posting-list loop over 168,069
+        # documents run twice per query, and a store migration would not move it
+        # by a millisecond. Guessing which half to optimise is what this
+        # replaces.
+        #
+        # Never reset automatically: a caller that wants per-stage figures calls
+        # `reset_channel_timing()` itself.
+        self.channel_seconds: dict[str, float] = defaultdict(float)
+        self.channel_calls: dict[str, int] = defaultdict(int)
 
     # -- channels ---------------------------------------------------------
-    def _dense(self, store: VectorStore | None, vector: Sequence[float], top_k: int):
+    def reset_channel_timing(self) -> None:
+        self.channel_seconds = defaultdict(float)
+        self.channel_calls = defaultdict(int)
+
+    def channel_timing(self) -> dict[str, dict[str, float]]:
+        """What each channel cost, in seconds and in calls."""
+        return {
+            name: {
+                "seconds": round(self.channel_seconds[name], 4),
+                "calls": self.channel_calls[name],
+            }
+            for name in sorted(self.channel_seconds)
+        }
+
+    @contextmanager
+    def _timed(self, name: str):
+        started = perf_counter()
+        try:
+            yield
+        finally:
+            self.channel_seconds[name] += perf_counter() - started
+            self.channel_calls[name] += 1
+
+    def _dense(self, store: VectorStore | None, vector: Sequence[float], top_k: int, name: str = "dense"):
         if store is None or top_k <= 0:
             return []
-        return store.search(vector, top_k)
+        with self._timed(name):
+            return store.search(vector, top_k)
 
-    def _lexical(self, index: BM25Index | None, query: str, top_k: int):
+    def _lexical(self, index: BM25Index | None, query: str, top_k: int, name: str = "lexical"):
         if index is None or top_k <= 0:
             return []
-        return index.search(query, top_k)
+        with self._timed(name):
+            return index.search(query, top_k)
 
     # -- main -------------------------------------------------------------
     def retrieve(
@@ -328,7 +371,8 @@ class HybridRetriever:
         final_k = limit if limit is not None else int(config.get("retrieval.final_rerank_k", 45))
 
         # One batched embedding call for every query in the section.
-        vectors = self.embedder.embed_queries(clean_queries)
+        with self._timed("embedding"):
+            vectors = self.embedder.embed_queries(clean_queries)
 
         scores: dict[tuple[str, str], float] = defaultdict(float)
         # query -> "kind:doc_id" -> score contributed by that query alone. RRF
@@ -368,13 +412,13 @@ class HybridRetriever:
 
         for query, vector in zip(clean_queries, vectors):
             before = len(scores)
-            for hit in self._dense(self.chunk_store, vector, dense_k):
+            for hit in self._dense(self.chunk_store, vector, dense_k, "chunk_dense"):
                 record("chunk", hit.doc_id, hit.rank, "chunk_dense", query, hit.payload, hit.payload.get("text"))
-            for hit in self._dense(self.fact_store, vector, fact_dense_k):
+            for hit in self._dense(self.fact_store, vector, fact_dense_k, "fact_dense"):
                 record("fact", hit.doc_id, hit.rank, "fact_dense", query, hit.payload, hit.payload.get("text"))
-            for hit in self._lexical(self.chunk_index, query, lexical_k):
+            for hit in self._lexical(self.chunk_index, query, lexical_k, "chunk_lexical"):
                 record("chunk", hit.doc_id, hit.rank, "chunk_lexical", query)
-            for hit in self._lexical(self.fact_index, query, fact_lexical_k):
+            for hit in self._lexical(self.fact_index, query, fact_lexical_k, "fact_lexical"):
                 record("fact", hit.doc_id, hit.rank, "fact_lexical", query)
             # HyPE: the query is compared against questions written *about* a
             # fact rather than against the fact's own wording, which is what
@@ -382,7 +426,7 @@ class HybridRetriever:
             # is recorded against the parent fact with no payload and no text,
             # so `_hydrate` fetches the real fact from the fact store below and
             # the question itself can never become evidence.
-            for hit in self._dense(self.hype_store, vector, hype_k):
+            for hit in self._dense(self.hype_store, vector, hype_k, "hype"):
                 parent = str(hit.payload.get("parent_fact_id") or "")
                 if parent:
                     record("fact", parent, hit.rank, "hype", query)
@@ -393,10 +437,14 @@ class HybridRetriever:
         alias_terms = [alias for alias in aliases if alias and alias.strip()]
         if alias_terms and entity_k > 0:
             if self.chunk_index is not None:
-                for rank, doc_id in enumerate(self.chunk_index.documents_containing(alias_terms, entity_k)):
+                with self._timed("entity_chunk"):
+                    found = self.chunk_index.documents_containing(alias_terms, entity_k)
+                for rank, doc_id in enumerate(found):
                     record("chunk", doc_id, rank, "entity", ENTITY_QUERY, is_real_query=False)
             if self.fact_index is not None:
-                for rank, doc_id in enumerate(self.fact_index.documents_containing(alias_terms, entity_k)):
+                with self._timed("entity_fact"):
+                    found = self.fact_index.documents_containing(alias_terms, entity_k)
+                for rank, doc_id in enumerate(found):
                     record("fact", doc_id, rank, "entity", ENTITY_QUERY, is_real_query=False)
 
         # Graph channel: facts already linked to this compound and to the risk
@@ -406,12 +454,13 @@ class HybridRetriever:
         if graph_domain and self.graph is not None and alias_terms:
             graph_k = int(self.config.get("retrieval.graph_top_k", 40))
             if graph_k > 0:
-                for rank, doc_id in enumerate(
-                    self.graph.candidates(alias_terms, graph_domain, graph_k)
-                ):
+                with self._timed("graph"):
+                    found = self.graph.candidates(alias_terms, graph_domain, graph_k)
+                for rank, doc_id in enumerate(found):
                     record("fact", doc_id, rank, "graph", GRAPH_QUERY, is_real_query=False)
 
-        self._hydrate(payloads, texts, scores.keys())
+        with self._timed("hydration"):
+            self._hydrate(payloads, texts, scores.keys())
 
         demoted = set(demote) if self.reused_penalty > 0 else set()
         alias_pattern = None

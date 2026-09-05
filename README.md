@@ -288,12 +288,21 @@ is what tuning the floor against the real corpus looks like; the triage pass
 over the full catalog takes about 33 minutes, the generation run takes tens of
 hours.
 
-On the current corpus the floor passes **138 of 411 candidate compounds**, about
-21 hours of generation. It is calibrated, not guessed: `green-tea-extract` sits
-at 11 items, and generating it produced a grounded report whose COMT mechanism
-and hepatotoxicity warning both trace to real retrieved passages. Below 10 items
-is untested. The sensitivity is shallow either way — `min_items: 8` passes 158
-and `min_items: 15` passes 110 — so this is a dial, not a cliff.
+On the current corpus the floor passes **192 of 411 candidate compounds**. It is
+calibrated, not guessed: `green-tea-extract` sits at 11 items, and generating it
+produced a grounded report whose COMT mechanism and hepatotoxicity warning both
+trace to real retrieved passages. Below 10 items is untested.
+
+That was 138 before atomic fact extraction completed, and the 54 compounds that
+newly clear it are peptides, SARMs and ordinary pharmaceuticals — `selank`,
+`mots-c`, `pt-141-bremelanotide`, `gonadorelin`, `cardarine-gw501516`,
+`propranolol` — the classes that were thin precisely because their material was
+buried inside long chunks about something else.
+
+**The sensitivity has changed shape with it.** `min_items: 8` now passes 195
+against 10's 192, so lowering the floor buys almost nothing; `15` passes 171 and
+`20` still passes 143, more than the whole catalog cleared in August. It is
+still a dial rather than a cliff, but the useful end of the dial is now the top.
 
 The ranking it produces is a decent sanity check on the corpus: `boldenone` 78,
 `halotestin` 78, `testosterone` 74, `tamoxifen` 72, `trenbolone` 66 at the top;
@@ -683,7 +692,7 @@ through, so nothing has to be regenerated before a consumer works.
 
 ```yaml
 ---
-schema_version: 5
+schema_version: 6
 name: Trenbolone
 generic_name: trenbolone
 aliases: [Tren, Parabolan]
@@ -715,7 +724,7 @@ monitoring:
 risk_domains:
   - {domain: hematologic, concerns: [erythrocytosis], evidence_refs: [E31]}
   - {domain: cardiovascular, concerns: [blood_pressure_effects], evidence_refs: [E84]}
-lab_interferences: []
+  - {domain: endocrine, concerns: [assay_interference], evidence_refs: [E44]}
 ---
 ```
 
@@ -974,19 +983,24 @@ said this is injected without saying where".
 3, 4 and 5 into the same dictionary, so a consumer never branches on the version
 and no existing report has to be regenerated before the application works: a
 schema-3 document simply reads back with every structured field empty, and a
-schema-4 one keeps the two keys schema 5 removed.
+schema-4 one keeps the two keys schema 5 removed, and a schema-5 one keeps the
+key schema 6 removed.
 
-**`lab_interferences` is on its way out, and the fact it carried is not.** Across
-the nine schema-5 reports it fired twice — trenbolone and equipoise — and both
-records read `{"marker": "estradiol", "direction": "unknown_direction"}`.
-`LAB_DIRECTIONS` has four values and the only one ever produced is the one that
-carries no information. It is not a grounding failure that tuning would recover:
+**`lab_interferences` is gone in schema 6, and the fact it carried is not.**
+Across the ten schema-5 reports it fired twice — trenbolone and equipoise — and
+both records read `{"marker": "estradiol", "direction": "unknown_direction"}`.
+Its direction vocabulary had four values and the only one ever produced is the
+one that carries no information. It is not a grounding failure that tuning would recover:
 `metadata_raw.json` shows the pass returning `[]` on masteron, omega-3,
 clomiphene and metformin, so the model proposes nothing and grounding never gets
 a chance to refuse it. The corpus does not discuss assay interference, which is a
 fair thing for lifter transcripts and a wiki not to discuss.
 
-The evidence behind those two records is real, so it moves rather than dying:
+A v5 report on disk still carries the key, and the reader still returns it — that
+removal is the one where a consumer would actually lose something, so the
+pass-through matters rather than being a nicety.
+
+The evidence behind those two records is real, so it moved rather than dying:
 `endocrine.assay_interference` is a concern under the risk domain whose pass
 already runs, which makes it free — a domain pass is one model call however many
 queries feed its window. Two assay queries were added to `endocrine` to reach the
@@ -1449,8 +1463,9 @@ command to continue from the saved audio, transcript, or summary chunks.
   retrieval**. A full report is **36m00s** per compound (`wall_seconds` 2159.7,
   77 `llm_calls`), against 26m36s before the extraction and roughly 13 minutes
   before the metadata stage existed. The metadata stage alone is **14m25s** of
-  that, against 7m45s. Across the 138 compounds that clear the evidence floor
-  that is about **83 hours** rather than 61, and 30 before that.
+  that, against 7m45s. Across the **192** compounds that now clear the evidence
+  floor that is about **115 hours** rather than 61, and 30 before that — 83 of
+  those hours were budgeted against the pre-extraction count of 138.
 
   The doubling is not more model work. Of the 14m25s, model time is 8m41s
   (`metadata` 299.6s plus `metadata_risk_domain` 221.8s, the latter in line with
@@ -1459,17 +1474,26 @@ command to continue from the saved audio, transcript, or summary chunks.
   to 168,069 points. Embedded Qdrant warns about exactly this above 20,000
   points on every run. So the lever for the bulk-run budget is the store
   deployment, not a narrower prompt — the prompt saving has already been taken
-  and is no longer where the time goes.
+  and is no longer where the time goes. Measured per channel
+  (`work/retrieval_profile.py`): **85.9% of retrieval time is dense vector
+  search and 78% is the fact collection alone**, at 454.5 ms per query against
+  the chunk collection's 45.4 ms — 10.0x the time for 11.4x the points, which is
+  a linear scan doing exactly what the warning describes. The lexical channels,
+  which a store change would not touch, are 0.7%.
   `metadata.risk_domains.enabled: false` still removes 16 retrievals and 16
   calls per compound and renders `risk_domains: []`; `TODO.md` item 7 carries
   the trade.
-- Reports on disk are stale with respect to the schema, deliberately. Every
-  report in `drafts/rag/` was written under schema 3 or 4 and keeps that
-  frontmatter until it is regenerated, because `corpus_fingerprint` covers the
-  four model names and the retrieval block and nothing else — a metadata change
-  does not invalidate a report. `dmm/report_frontmatter.py` reads all three
-  versions and carries unrecognised keys through, so a v4 document keeps its two
-  removed keys and stays readable in the meantime.
+- Reports on disk are stale with respect to the schema, deliberately. The 32
+  reports in `drafts/rag/` are 22 at schema 4 and 10 at schema 5, and each keeps
+  that frontmatter until it is regenerated, because `corpus_fingerprint` covers
+  the chunking and fact settings, the source hashes, the four model names and the
+  retrieval block and nothing else — a metadata or schema change does not
+  invalidate a report. `dmm/report_frontmatter.py` reads all four versions and
+  carries unrecognised keys through, so a v4 document keeps its two removed keys
+  and a v5 document keeps `lab_interferences`, and both stay readable in the
+  meantime. The v5 case is the one that matters: those two v4 keys were empty in
+  every document ever written, whereas two v5 reports carry a real grounded
+  entry under the key schema 6 removed.
 - `routes` and `forms` carry a compound-locality check, and it is a
   narrow one. A span that names the compound passes; a span that names a
   *different* compound from `catalog/compounds.json` in the same clause as the

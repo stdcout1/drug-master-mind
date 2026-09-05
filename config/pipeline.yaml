@@ -570,8 +570,8 @@ bulk:
   skip_variants: true
   # On, and the cost was measured rather than estimated. The comment here used to
   # say a full run writes "tens of GB" and that was wrong by an order of
-  # magnitude: `debug/trenbolone` is 19 MB across 124 files, so 138 compounds is
-  # about 2.6 GB.
+  # magnitude: `debug/trenbolone` is 19 MB across 124 files, so the 192 compounds
+  # that clear the floor are about 3.6 GB.
   #
   # What it buys is the ability to measure the run afterwards. Five of the six
   # `work/` measurement scripts -- `evidence_breadth`, `rejection_tally`,
@@ -587,10 +587,15 @@ bulk:
   probe_top_k: 80
   # Measured excluding the compound's own catalog entry, which every compound
   # trivially retrieves, and excluding passages that do not name it, which dense
-  # search returns regardless. On the current corpus this passes 138 of 411
-  # compounds. Calibrated by generating at the boundary: green-tea-extract, at
+  # search returns regardless. On the current corpus this passes 192 of 411
+  # compounds, re-probed 2026-09-05 -- it was 138 before fact extraction
+  # completed. Calibrated by generating at the boundary: green-tea-extract, at
   # 11 items, produced a grounded report whose mechanism and hepatotoxicity
   # warning both traced to real passages. Below 10 is untested.
+  #
+  # The curve is now flat below the floor and steep above it: 8 passes 195, 12
+  # passes 187, 15 passes 171, 20 passes 143. Lowering this buys nothing;
+  # raising it is the honest lever if a bulk run needs to be shorter.
   evidence_floor:
     min_items: 10
     # Twelve passages from one long video is one source's opinion, not coverage.
