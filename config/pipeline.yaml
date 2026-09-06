@@ -54,19 +54,30 @@ embedding:
 storage:
   root: storage
   # How a dense query is scored. `qdrant` asks the store one query at a time.
-  # `matrix` holds the collection as one array and scores a batch in a single
-  # matmul -- the same exhaustive comparison, arranged so the matrix is read
-  # once per batch rather than once per query.
+  # `matrix` holds the collection as one numpy array and scans it directly,
+  # which is the same exhaustive cosine comparison without qdrant-client's
+  # per-call Python overhead -- 93% of what a `store.search()` call spends.
   #
-  # Measured on the live corpus (`work/batched_dense_spike.py`): 50 queries in
-  # 0.74s against 50.9s, and the reorderings against the store were exact ties
-  # with a score gap of 0.000e+00. It is not an approximation and has no recall
-  # parameter, which is why it was preferred to an HNSW server -- see TODO.md
-  # item 6a.
+  # Measured end to end on the live corpus, 534 real queries: **311.0s against
+  # 21.9s, 14.2x**, taking a report's retrieval from 778s to 55s. `fact_dense`
+  # alone goes 242.7s to 17.4s.
+  #
+  # It is EXACT -- no index structure, no recall parameter, no approximation --
+  # which is why it was preferred to an HNSW server under a corpus whose value
+  # is that every claim traces to a source. Validated against the qdrant path on
+  # 48 risk-domain windows across three compounds: all 48 byte-identical, and
+  # zero of 1,728 shared documents carried a different fused score. Getting
+  # there needed two fixes to the *shipped* path (`order_hits` and `OVERFETCH`
+  # in `hybrid_retriever`); see TODO.md item 6a.
+  #
+  # Headroom left deliberately: `MatrixDenseIndex.search_batch` scores a whole
+  # query list in one matmul and measured 68.7x in a spike, but the retrieve
+  # loop calls it one query at a time. The remaining 55s of a 24-minute report
+  # is not worth the restructuring today.
   #
   # Not under `retrieval:`, because that block is inside `corpus_fingerprint`
   # and a knob there would stale every report on disk.
-  dense_backend: qdrant
+  dense_backend: matrix
   qdrant:
     mode: local # local (embedded, on-disk) | server
     path: storage/qdrant

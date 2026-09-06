@@ -1166,6 +1166,65 @@ regeneration" would never trigger on its own. That was the one option the
 council rejected outright: adopting later, quietly, on a corpus that could not
 report which half was which.
 
+### Resolved: 48/48, and it took two fixes to the shipped path
+
+Three rounds of measurement, and **two of the three diagnoses were wrong**. The
+sequence is worth keeping because the wrong ones looked convincing:
+
+| | windows identical | shared docs with a different fused score |
+|---|---|---|
+| no fix | 37/48 | 3.90% |
+| `order_hits` (exact tie-break) | 45/48 | 1.45% |
+| + quantise to 1e-6 | 45/48 | 1.45% — **no effect at all** |
+| + `OVERFETCH` past the cut | **48/48** | **0.00%** |
+
+1. *"Every difference is a tie."* Written from trenbolone alone; refuted by two
+   more compounds.
+2. *"The residual is float noise below exact equality."* A batched matmul does
+   disagree with a per-query scan by ~2e-7, so quantising the comparison looked
+   right. It changed **nothing** — the same 25 documents drifted, exactly.
+3. *"Truncation happens inside the backend."* Correct. Ask for `top_k` and the
+   store returns *its own* `top_k`, so documents tied at the k-th position come
+   back as different **sets** rather than a different order, and no sort applied
+   afterwards can recover a document that was never handed over. Measured at
+   top_k=10: 2 of 60 queries returned a different set; fetching 10 past the cut
+   and truncating after the deterministic sort took that to 0 of 60.
+
+**Both fixes are to the shipped path, not to the batched backend.** Channel
+order and the top-k boundary were arbitrary in the qdrant path too — stably
+arbitrary, which is why nobody noticed. The pipeline now guarantees that the
+same corpus and the same queries produce the same windows twice, which it did
+not before.
+
+The quantisation from the middle row is retained but does no measurable work; it
+was justified by diagnosis 2 and should probably be removed.
+
+### The speedup, re-measured on the live store rather than the replica
+
+**14.2x, not the 68.7x the spike suggested**, and the gap is instructive: the
+spike put 50 queries through one matmul, while `_dense_hits` calls the index one
+query at a time. So what ships removes qdrant-client's per-call overhead — 93%
+of a `store.search()` — and leaves the batching itself unclaimed.
+
+| channel | qdrant | matrix | |
+|---|---|---|---|
+| `fact_dense` | 242.69s | 17.40s | 13.9x |
+| `chunk_dense` | 24.25s | 1.54s | 15.8x |
+| lexical, entity | ~2.2s | ~2.3s | 1.0x |
+| **wall, 534 queries** | **311.0s** | **21.9s** | **14.2x** |
+
+The `embedding` row is excluded deliberately: it reads 2670x, which is the
+embedding cache being warm on the second run rather than anything the backend
+did. Excluding it the honest figure is 270s → 22s, **12.3x**.
+
+Even so the prize is **larger** than the 34.5 hours estimated, because it takes
+nearly all of retrieval rather than a share of it: **778s → 55s per report**, so
+a report goes 36 min → 24 min and the 192-compound run goes **115h → ~77h**.
+
+`MatrixDenseIndex.search_batch` exists and is tested. Wiring the retrieve loop
+to it would claim the rest, and is worth roughly 40s of a 24-minute report —
+recorded as headroom, not scheduled.
+
 ### Why there are so many ties: the corpus has duplicate facts
 
 Measured over the whole fact collection: **8,593 redundant copies in 7,940
