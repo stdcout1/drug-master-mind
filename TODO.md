@@ -1177,6 +1177,7 @@ sequence is worth keeping because the wrong ones looked convincing:
 | `order_hits` (exact tie-break) | 45/48 | 1.45% |
 | + quantise to 1e-6 | 45/48 | 1.45% — **no effect at all** |
 | + `OVERFETCH` past the cut | **48/48** | **0.00%** |
+| quantisation then removed | **48/48** | **0.00%** |
 
 1. *"Every difference is a tie."* Written from trenbolone alone; refuted by two
    more compounds.
@@ -1196,8 +1197,18 @@ arbitrary, which is why nobody noticed. The pipeline now guarantees that the
 same corpus and the same queries produce the same windows twice, which it did
 not before.
 
-The quantisation from the middle row is retained but does no measurable work; it
-was justified by diagnosis 2 and should probably be removed.
+**The quantisation was removed, and the removal was verified rather than
+assumed.** Its earlier no-op finding was taken before `OVERFETCH` existed and
+the two plausibly interact — without quantisation two documents whose true
+scores differ by ~2e-7 can order differently, because each backend computes
+slightly different values. So the A/B was re-run with it gone: still 48/48,
+still zero drift, and the windows are byte-identical to the run that had it —
+1,728 documents, 0 differences. It really did nothing.
+
+Worth keeping as a note on method rather than just deleting: the change was
+tested, committed, and shipped on the strength of a diagnosis that later proved
+wrong. It cost nothing because it was inert, but a fix that had *worked* on a
+wrong theory would have been much harder to notice.
 
 ### The speedup, re-measured on the live store rather than the replica
 
@@ -1224,6 +1235,34 @@ a report goes 36 min → 24 min and the 192-compound run goes **115h → ~77h**.
 `MatrixDenseIndex.search_batch` exists and is tested. Wiring the retrieve loop
 to it would claim the rest, and is worth roughly 40s of a 24-minute report —
 recorded as headroom, not scheduled.
+
+**Confirmed on the live pipeline, and the triage phase is the cleanest reading
+available.** Triage is pure retrieval with no model calls, so the whole speedup
+lands on it: **0.6–1.0 compounds/min on the qdrant backend against 15.0/min on
+the matrix backend**, taking the 411-compound pass from about 6h24m to roughly
+28 minutes. That is the 14.2x arriving intact on real work rather than in a
+harness.
+
+### Where the regeneration stands
+
+Started 2026-09-05 on the matrix backend, cancelled during generation at the
+user's request to be resumed later. Triage completed in ~28 minutes and one
+compound was generated before the stop: **methylene-blue, 6,266 words in 1,665s
+(27.75 min)** — close to the 24-minute projection, and the first end-to-end
+timing of a report on this backend.
+
+That report is archived at `drafts/archive/2026-09-05-partial-run2/` rather than
+left in place. `SCORE_EPSILON` was never part of `corpus_fingerprint`, so a
+resumed run would have read it as current and skipped it, leaving one report in
+the corpus produced by code the other 191 were not. Twenty-eight minutes of
+regeneration is cheaper than that inconsistency.
+
+**Its ledger row is the first real answer to item 9, and it is not the expected
+one:** `title_repairs: 0` beside `repeated_subsection_titles: 2` and
+`near_duplicate_subsection_titles: 3`. The guard either never fired or fired and
+discarded its retry, and exact repeats reached the output regardless. One report
+is not a finding, but it is the question the ledger fields were added to ask,
+and it should be understood before a 77-hour run rather than after one.
 
 ### Why there are so many ties: the corpus has duplicate facts
 

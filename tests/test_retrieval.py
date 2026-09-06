@@ -572,53 +572,6 @@ def test_ordering_is_stable_across_input_order():
     ]
 
 
-def test_scores_within_float_noise_are_treated_as_tied():
-    """Exact equality is not enough, because the two backends disagree slightly.
-
-    A batched matmul accumulates a 768-term dot product in a different order
-    than a per-query scan, so the same pair of documents can come back with
-    scores differing by about 2e-7 -- roughly two float32 ulp. Sorting on exact
-    equality leaves those free to swap, which then moves fused scores by rank
-    exactly as a true tie did.
-
-    Measured: pinning exact ties alone took the share of documents whose fused
-    score moved between backends from 3.90% to 1.45%. The remainder is this.
-
-    1e-6 is chosen to sit an order of magnitude above float32 epsilon (1.19e-7)
-    and far below any difference that carries meaning in a cosine over embedded
-    text.
-    """
-    from dmm.retrieval.hybrid_retriever import order_hits
-    from dmm.retrieval.store import StoredHit
-
-    # `zulu` scores fractionally HIGHER, so score order and id order disagree.
-    # Without quantisation `zulu` wins on score; with it the pair is tied and
-    # `alpha` wins on id. An earlier version of this test had the higher score
-    # on `alpha`, so it passed against unquantised code for the wrong reason.
-    ordered = order_hits([
-        StoredHit(doc_id="zulu", score=0.5000002, payload={}, rank=0),
-        StoredHit(doc_id="alpha", score=0.5000000, payload={}, rank=1),
-    ])
-
-    assert [h.doc_id for h in ordered] == ["alpha", "zulu"], (
-        "scores 2e-7 apart are noise, and must order by id rather than by which "
-        "backend rounded which way"
-    )
-
-
-def test_a_difference_above_the_noise_floor_still_ranks_by_score():
-    """The quantisation must not flatten differences that actually mean something."""
-    from dmm.retrieval.hybrid_retriever import order_hits
-    from dmm.retrieval.store import StoredHit
-
-    ordered = order_hits([
-        StoredHit(doc_id="zulu", score=0.5001, payload={}, rank=0),
-        StoredHit(doc_id="alpha", score=0.5000, payload={}, rank=1),
-    ])
-
-    assert [h.doc_id for h in ordered] == ["zulu", "alpha"]
-
-
 def test_the_dense_channel_over_fetches_so_a_tie_at_the_cut_cannot_decide_membership():
     """The residual that ordering alone could not reach.
 
