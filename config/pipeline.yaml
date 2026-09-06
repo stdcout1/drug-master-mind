@@ -334,6 +334,23 @@ generation:
     # sits above the writer's 0.0: a retry at the original temperature on a
     # near-identical prompt returns the titles that caused the retry.
     temperature: 0.4
+  # PED.md reaches every generation stage as audience context and is never
+  # indexed, so it cannot ground a claim -- but nothing stopped the writer
+  # copying it, and nothing could see that it had: `transcription_ratio`
+  # compares the body against the *evidence block*, which PED.md is not in. Text
+  # lifted from it is ungrounded by construction and invisible to every other
+  # check.
+  #
+  # Measured over the first 36 reports of the 2026-09-06 regeneration: `dhb`
+  # published a 45-word contiguous run -- whole PED.md paragraphs as if they
+  # were corpus-derived prose -- with berberine at 18, anavar 15 and anastrozole
+  # 12. The reports that merely brushed it shared eight to ten words, which is
+  # what a phrase like "blood pressure, lipids, glucose handling" costs any
+  # document on this subject. 12 sits clear of that and is the same window
+  # `transcription_ratio` already treats as "not a coincidence".
+  audience_overlap:
+    repair: true
+    max_words: 12
   transcription:
     repair: true
     repair_clipped: true

@@ -2305,6 +2305,148 @@ this".
 prose. The omega-3 evidence includes a brand endorsement and "it's linked down
 below in case you want to give that a try"; no report body carries any of it.
 
+## 12. What three audits of the first 36 regenerated reports found
+
+Three independent read-only audits of the 2026-09-06 run at 36 of 192 —
+grounding and provenance, prose safety, and schema conformance. The headline is
+that **the contract layer is sound and the prose layer is where the defects
+are**, which is the opposite of where this file has spent most of its effort.
+
+### What held, measured rather than assumed
+
+| | |
+|---|---|
+| `draft_sha256` matches the report bytes | 36/36 |
+| dangling `evidence_refs` | 0 |
+| `reported_dosing` shape violations | 0 of 444 |
+| closed-vocabulary violations | 0 |
+| numeric claims in prose traceable to that section's own evidence | **1,252 of 1,252** |
+| transcript `source_sha256` re-hashed from disk | 25/25 |
+| all 16 risk domains searched | 36/36 |
+
+The numbers check is the one worth trusting most: a negative control scoring the
+same figures against a *different* section's evidence rejects 7.7%, so it
+discriminates rather than passing everything.
+
+**The volume dose units shipped in schema 6 work.** 11 entries across
+cerebrolysin, omega-3 and albuterol, **none carrying `normalized`** — including
+four where a frequency was present and the weekly arithmetic was available and
+deliberately declined, which is the branch that actually matters.
+`without_container_volumes` held: no vial size and no concentration leaked
+through. One representational gap found: 13 cerebrolysin refusals are genuine
+`mL/kg` spans, and a volumetric per-body-weight dose has no representation at
+all.
+
+### Fixed here: PED.md was being copied into the prose
+
+`PED.md` reaches the planner, coverage checker, organizer and writer as audience
+context and is never chunked, embedded or indexed. `tests/test_pipeline.py`
+enforces that and `agents.md` says it "cannot ground a claim by construction".
+It cannot. **What nothing stopped was the writer reproducing it**, and nothing
+could see that it had: `transcription_ratio` measures the body against the
+*evidence block*, and PED.md is not in it. Copied text is therefore ungrounded
+by construction and invisible to every existing check.
+
+Measured over the 36 reports, as the longest run of words shared with the
+document:
+
+| report | contiguous words |
+|---|---|
+| **dhb** | **45** — whole paragraphs |
+| berberine | 18 |
+| anavar | 15 |
+| anastrozole | 12 |
+| six others | 8–10, ordinary shared phrasing |
+
+`audience_overlap` measures it and the writer retries once with the failure
+named, under role `audience_leak_repair`, keeping the retry only if the overlap
+strictly falls — the same accept-only-if-better rule the transcription repair
+uses. `generation.audience_overlap.max_words` is 12, which sits clear of the
+8–10 a phrase like "blood pressure, lipids, glucose handling" costs any document
+on this subject, and is the same window `transcription_ratio` already treats as
+not a coincidence. `max_audience_overlap_words` is in the stats block.
+
+A run length rather than a ratio, because that is the shape of the failure: a
+section does not drift towards PED.md, it lifts a passage or it does not.
+
+### Not fixed, recorded
+
+**The drug-class gate checks co-occurrence, not predication.** Three verified
+leaks in 36 reports, each from a span that names the compound and the class
+without predicating one of the other:
+
+- `clenbuterol` → `anabolic_androgenic_steroid`, from *"classified under the S1
+  anabolic agent, **similar to** anabolic androgenic steroids"* — a simile. A
+  consumer filtering that class now gets clenbuterol.
+- `melatonin` → `peptide`, `bioregulator`, from a blend *"combining melatonin
+  **with two peptide bioregulators (DSIP and Epitalon)**"* — the classes belong
+  to the other two ingredients.
+- `glutathione` → `amino_acid`, from *"one of the three amino acids **forming**
+  glutathione"* — the class of a constituent.
+
+`FORMAT.md` §4.1 promises a co-administered drug's class is refused, and the
+same guard *does* refuse `cerebrolysin → peptide` and `omega-3 → fatty_acid`.
+The fix is the shape of item 4's `attributed_substance`: require the span to
+predicate the class of the compound, not merely mention both.
+
+**A 1000x unit error reached five sections of one report.** `dhb` states *"a
+1-1.5% conversion rate would yield approximately three to nine **grams** of DHB
+per week"*; 1–1.5% of 300–600 mg is 3–9 **milligrams**. Traced to the corpus:
+the transcript says it, so the pipeline reproduced a source error exactly as the
+evidence rules require. But nothing anywhere does an arithmetic sanity check,
+and the report restates it as its own derived arithmetic, which adds authority
+the source did not have.
+
+**Conflicting sources are presented as complementary.** `albuterol` puts "8-16
+mg per day" and "20-120 mcg daily" in consecutive sentences — a 100–800x
+discrepancy, both correctly grounded with their own `reported_text`.
+`FORMAT.md` says repeated PK parameters are shown as disagreeing sources; the
+prose merges them instead.
+
+**Instructional voice.** 32 of 35 reports carry an unquoted second-person
+directive and roughly 15 carry a numeric dose directive, concentrated in
+`Practical Takeaways` — which has the *lowest* second-person density, so this is
+the writer composing prescriptive text rather than copying it. Two different
+defects with two different fixes, and no copying guard touches the second.
+
+**`masteron` lists `base` as an ester**, read off a wiki table's "Compound
+Ester" column header. Contract violation, 1 of 36; the same rows did not produce
+it on boldenone, primobolan or nandrolone.
+
+**The 85% overlap fallback admits a span that reverses its source.** `boldenone`
+carries both *"causes post-injection pain if injected into virgin muscle"* and
+*"is post-injection pain free"* from the same evidence item. **This is item 5a,
+already measured and deliberately accepted** — an atomic fact restating a
+conditional with the condition dropped. Rediscovering it independently is
+corroboration, not a new finding.
+
+**`transcription_ratio` cannot separate wiki copying from transcript copying.**
+10 of 35 reports sit in the 0.22–0.30 band where the threshold cannot
+discriminate; `superdrol` at 0.297 never triggered the guard and publishes "keep
+that in mind, guys". Second-person and filler density is the orthogonal signal.
+
+**`CLIP_MARKER` is U+2026 only.** 5 of 35 reports contain it, so the guard does
+fire — but ASCII `...` appears in 7 and is never counted. One-line fix,
+untaken.
+
+**`asr_corrections.py` has 10 entries and the run surfaced ~20 more**
+(`superdrill`, `sexual monoglone`, `rheumatoid count`, `hypatomic`,
+`isotretinone`). Applying any of them needs a re-ingest, so it cannot happen
+while the run holds the lock. Do **not** add a blanket `trend`→`trenbolone`
+rule: `methylene-blue` legitimately uses "the physiological trend".
+
+**`FORMAT.md` §8.3 omits `chunk_id`** from its always-present list, though every
+one of ~29,900 evidence records carries it. A parser written strictly from the
+contract would not read it.
+
+**`primary_formulation` is present on 0 of 36** with zero rejections — never
+proposed, not refused. Seven reports have more than one ester, which is exactly
+the condition that makes the field meaningful, and boldenone is FORMAT.md §6.3's
+own worked example. The omission path is verified; the present path is
+unexercised.
+
+---
+
 ## 10 and 11. Schema 6 — done
 
 **Status: shipped 2026-09-05.** `lab_interferences` is retired and `mL`/`tbsp`

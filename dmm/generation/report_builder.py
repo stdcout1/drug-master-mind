@@ -606,6 +606,18 @@ class ReportBuilder:
                     if result.written
                     and (result.written.transcription_repaired or result.written.clipped_spans)
                 ),
+                # Worst audience-document overlap in the report. Non-zero at the
+                # threshold means PED.md text reached the prose, which no other
+                # stat can see -- the transcription ratio measures against the
+                # evidence block, and PED.md is not in it.
+                "max_audience_overlap_words": max(
+                    (
+                        result.written.audience_overlap_words
+                        for result in results
+                        if result.written
+                    ),
+                    default=0,
+                ),
                 "max_verbatim_ratio": round(
                     max(
                         (

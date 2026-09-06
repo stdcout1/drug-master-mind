@@ -87,7 +87,7 @@ def evidence(text: str, label: str = "E1") -> Evidence:
     return item
 
 
-def write(llm: _Writer, config: _Config, source: str = SOURCE):
+def write(llm: _Writer, config: _Config, source: str = SOURCE, ped_context: str = ""):
     outline = Outline(
         section_id="interactions",
         subsections=[Subsection(title="Lipid Handling", focus="lipids", evidence_ids=["E1"])],
@@ -99,7 +99,7 @@ def write(llm: _Writer, config: _Config, source: str = SOURCE):
         evidence=[evidence(source)],
         other_sections=["Overview"],
         already_covered=[],
-        ped_context="",
+        ped_context=ped_context,
     )
 
 
@@ -224,3 +224,111 @@ def test_the_retry_prompt_names_the_failure_and_keeps_the_original_task():
     assert "in your own sentences" in retry
     assert "Interactions" in retry, "the second attempt still writes the same section"
     assert llm.prompts[0] in retry
+
+
+# -- PED.md leaking into prose ------------------------------------------------
+def test_audience_context_copied_into_prose_is_detected():
+    """The guard gap the first bulk run exposed, and it is a grounding defect.
+
+    `PED.md` is passed in full to the planner, coverage checker, organizer and
+    writer as audience context, and is never chunked, embedded or indexed --
+    `tests/test_pipeline.py` enforces that, and `agents.md` says it "cannot
+    ground a claim by construction". It cannot. What nothing stopped was the
+    writer *copying* it into the draft, where the text is simultaneously
+    ungrounded and invisible: `transcription_ratio` compares the body against the
+    evidence block, and PED.md is not in the evidence block.
+
+    Measured over the first 36 reports of the 2026-09-06 run, by 8-word shingle:
+    nine carried some overlap, and `dhb` carried a **63-word contiguous run** --
+    two whole PED.md paragraphs published as if they were corpus-derived prose.
+    """
+    from dmm.generation.section_writer import audience_overlap
+
+    ped = (
+        "Users may value adequate red cell and hemoglobin status because of the "
+        "association with oxygen delivery and work capacity. At the same time they "
+        "commonly want hematocrit and related CBC markers to remain out of an "
+        "excessive range."
+    )
+    lifted = (
+        "The compound raises red cell mass. Users may value adequate red cell and "
+        "hemoglobin status because of the association with oxygen delivery and work "
+        "capacity. Sources describe this as dose dependent."
+    )
+
+    assert audience_overlap(lifted, ped) >= 12
+
+
+def test_prose_that_merely_shares_a_technical_phrase_is_not_flagged():
+    """A short shared phrase is the vocabulary of the field, not copying.
+
+    Measured on the same run: the reports that only brushed PED.md shared runs of
+    nine and ten words, which is what "blood pressure, lipids, glucose handling"
+    costs any document about this subject. The threshold has to sit above that.
+    """
+    from dmm.generation.section_writer import audience_overlap
+
+    ped = (
+        "Users commonly want to keep blood pressure, lipids, glucose handling, "
+        "HbA1c, and insulin sensitivity favorable while pursuing performance."
+    )
+    ordinary = (
+        "Sources describe effects on blood pressure, lipids, glucose handling and "
+        "insulin sensitivity, and disagree about the size of each."
+    )
+
+    assert audience_overlap(ordinary, ped) < 12
+
+
+def test_an_empty_audience_document_flags_nothing():
+    from dmm.generation.section_writer import audience_overlap
+
+    assert audience_overlap("any prose at all, of any length whatsoever", "") == 0
+
+
+PED = (
+    "Users may value adequate red cell and hemoglobin status because of the "
+    "association with oxygen delivery and work capacity, and at the same time "
+    "want hematocrit to remain out of an excessive range."
+)
+
+
+def test_the_writer_is_asked_again_when_it_copied_the_audience_document():
+    """The retry the first bulk run showed was missing.
+
+    `dhb` published a 45-word run of PED.md as if it were corpus prose. Nothing
+    caught it: the audience document is not in the evidence block, so the
+    transcription ratio scores such a section clean.
+    """
+    llm = _Writer("### Lipid Handling" + chr(10)*2 + PED, WRITTEN)
+    written = write(llm, _Config(), ped_context=PED)
+
+    assert llm.roles == ["writer", "audience_leak_repair"]
+    assert written.audience_overlap_words < 12
+    assert PED not in written.markdown
+
+
+def test_a_section_that_never_touched_the_audience_document_is_not_retried():
+    llm = _Writer(WRITTEN, WRITTEN)
+    written = write(llm, _Config(), ped_context=PED)
+
+    assert llm.roles == ["writer"]
+    assert written.audience_overlap_words < 12
+
+
+def test_a_retry_that_copies_the_audience_document_again_is_discarded():
+    """Accept-only-if-better, the same rule the transcription repair uses."""
+    llm = _Writer("### Lipid Handling" + chr(10)*2 + PED, "### Lipid Handling" + chr(10)*2 + PED)
+    written = write(llm, _Config(), ped_context=PED)
+
+    assert llm.roles == ["writer", "audience_leak_repair"]
+    assert written.audience_overlap_words >= 12, "the collision is still recorded"
+
+
+def test_the_audience_guard_can_be_switched_off():
+    config = _Config(**{"generation.audience_overlap.repair": False})
+    llm = _Writer("### Lipid Handling" + chr(10)*2 + PED, WRITTEN)
+    written = write(llm, config, ped_context=PED)
+
+    assert llm.roles == ["writer"]
+    assert written.audience_overlap_words >= 12, "still measured, just not repaired"

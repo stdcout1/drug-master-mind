@@ -111,6 +111,53 @@ def transcription_ratio(body: str, evidence_block: str, *, window: int = 12) -> 
     return len(written & _shingles(evidence_block, window)) / len(written)
 
 
+AUDIENCE_LEAK_WARNING = """Your previous draft reproduced wording from the AUDIENCE CONTEXT document rather than from the evidence.
+
+That document describes who the reader is and what they are trying to achieve. It is NOT evidence, it is not part of the corpus, and nothing in it can support a claim. Copying its sentences produces prose that looks sourced and is not.
+
+Write the section again using only the numbered evidence. Where you want to say why something matters to this reader, say it in your own words and keep it to the point the evidence actually supports.
+"""
+
+
+def audience_overlap(body: str, ped_context: str) -> int:
+    """The longest run of words the prose shares with the audience document.
+
+    `PED.md` reaches every generation stage as context and is never indexed, so
+    it cannot ground a claim -- but nothing stopped the writer reproducing it,
+    and nothing could see that it had. `transcription_ratio` measures the body
+    against the *evidence block*, and the audience document is not in it. Text
+    copied from PED.md is therefore ungrounded by construction and invisible to
+    every existing check.
+
+    Measured over the first 36 reports of the 2026-09-06 regeneration: nine
+    carried some overlap and `dhb` carried a 63-word contiguous run -- two whole
+    PED.md paragraphs published as corpus-derived prose. The reports that merely
+    brushed it shared nine or ten words, which is what a phrase like "blood
+    pressure, lipids, glucose handling" costs any document on this subject.
+
+    A run length rather than a ratio, because that is the shape of the failure:
+    a section is not slightly PED.md-ish, it either lifts a passage or does not.
+    Returns 0 when there is no audience document.
+    """
+    words = re.sub(r"\s+", " ", body or "").lower().split()
+    ped = re.sub(r"\s+", " ", ped_context or "").lower().split()
+    if not words or not ped:
+        return 0
+    # Longest common substring over word sequences, rolling one row at a time so
+    # a long PED.md and a long section do not cost a full matrix.
+    previous = [0] * (len(ped) + 1)
+    longest = 0
+    for word in words:
+        current = [0] * (len(ped) + 1)
+        for j, other in enumerate(ped, start=1):
+            if word == other:
+                current[j] = previous[j - 1] + 1
+                if current[j] > longest:
+                    longest = current[j]
+        previous = current
+    return longest
+
+
 def _shingles(text: str, window: int) -> set[str]:
     words = re.sub(r"\s+", " ", text).split()
     if len(words) < window:
@@ -143,6 +190,10 @@ class WrittenSection:
     verbatim_ratio: float = 0.0
     clipped_spans: int = 0
     transcription_repaired: bool = False
+    # Longest run of words this section shares with the audience document. Zero
+    # is the expected value; anything at the threshold means PED.md text reached
+    # the prose, which is ungrounded by construction.
+    audience_overlap_words: int = 0
     # What the writer was actually handed, in the order it was handed. Kept so a
     # missing fact can be traced to the stage that lost it without re-running.
     evidence: list[Evidence] = field(default_factory=list, repr=False)
@@ -161,6 +212,7 @@ class WrittenSection:
             "verbatim_ratio": round(self.verbatim_ratio, 3),
             "clipped_spans": self.clipped_spans,
             "transcription_repaired": self.transcription_repaired,
+            "audience_overlap_words": self.audience_overlap_words,
         }
 
 
@@ -365,6 +417,22 @@ class SectionWriter:
             if rewritten and (new_clipped, new_ratio) < (clipped, ratio):
                 body, ratio, clipped, repaired = rewritten, new_ratio, new_clipped, True
 
+        # The audience document is a separate leak with a separate cause, so it
+        # gets its own measurement and its own retry rather than riding on the
+        # transcription ratio -- which cannot see it at all, because PED.md is
+        # not in the evidence block it compares against.
+        lifted = audience_overlap(body, ped_context)
+        if body and self._needs_audience_rewrite(lifted):
+            rewritten = self._rewrite_without_audience(
+                prompt, section.heading, strip_markers=strip_markers
+            )
+            after = audience_overlap(rewritten, ped_context) if rewritten else lifted
+            # Same accept-only-if-better rule the transcription repair uses.
+            if rewritten and after < lifted:
+                body, lifted, repaired = rewritten, after, True
+                ratio = transcription_ratio(body, evidence_block)
+                clipped = body.count(CLIP_MARKER)
+
         titles = [line.lstrip("#").strip() for line in body.split("\n") if line.strip().startswith("###")]
         return WrittenSection(
             section_id=section.id,
@@ -380,8 +448,42 @@ class SectionWriter:
             problem=None if body else "writer returned an empty section",
             verbatim_ratio=ratio,
             clipped_spans=clipped,
+            audience_overlap_words=lifted,
             transcription_repaired=repaired,
         )
+
+    def _needs_audience_rewrite(self, longest: int) -> bool:
+        """Whether this prose reproduces the audience document.
+
+        A run length rather than a ratio: a section does not drift towards
+        PED.md, it lifts a passage or it does not. Twelve words is the same
+        window `transcription_ratio` treats as "not a coincidence", and it sits
+        clear of what a shared technical phrase costs -- measured over the first
+        36 reports of the 2026-09-06 run, the sections that merely brushed the
+        document shared eight to ten words while `dhb` shared forty-five.
+        """
+        if not bool(self.config.get("generation.audience_overlap.repair", True)):
+            return False
+        limit = int(self.config.get("generation.audience_overlap.max_words", 12))
+        return limit > 0 and longest >= limit
+
+    def _rewrite_without_audience(
+        self, prompt: str, heading: str, *, strip_markers: bool
+    ) -> str:
+        """One more attempt, with the failure named. Never raises."""
+        try:
+            raw = self.llm.complete(
+                self.model,
+                f"{AUDIENCE_LEAK_WARNING}\n\n{prompt}",
+                system=WRITER_SYSTEM,
+                temperature=float(self.config.get("generation.transcription.temperature", 0.4)),
+                num_predict=int(self.config.get("generation.writer_num_predict", 2600)),
+                seed=self.seed,
+                role="audience_leak_repair",
+            )
+        except ModelError:
+            return ""
+        return clean_section_markdown(raw, heading, strip_markers=strip_markers)
 
     def _needs_rewrite(self, ratio: float, clipped: int) -> bool:
         """Whether this prose is close enough to its sources to be worth a retry.
