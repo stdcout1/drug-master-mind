@@ -1281,11 +1281,73 @@ cases. A premise measured over one corpus did not survive the next report.
 
 **And it surfaced something larger than titles.** `overview` returned **21
 subsections, fourteen of them prefixed "Reason for Use:"**, against a prompt
-that says two to six is typical and warns against inventing structure the
-evidence cannot fill. That is not a naming problem; the organizer enumerated a
-list where it was asked for a shape. Repeated titles were the symptom that made
-it visible. Worth its own look before the regeneration, and not something the
-title guard should be asked to paper over.
+that says two to six is typical. Repeated titles were only the symptom that made
+it visible. Investigated below, and it did not end where it looked like it was
+going.
+
+### The overview outline, investigated
+
+**What is established.**
+
+- **Isolated to one section.** Every other section of the same report came back
+  at 3 to 5 subsections. Only `overview` was 21.
+- **Slicing, not volume.** The same compound generated before this work carried
+  **4** overview subsections and 6,130 words; the new run carried **20** and
+  6,266. The word count barely moved, so the same material was cut five times
+  finer.
+- **Degenerate by shape, not just by count.** Eight of the 21 subsections cite a
+  single evidence item each, and five are `Reason for Use: Fat Loss via
+  <mechanism>` — one heading per leftover passage. The head of the outline is
+  healthy: the first six carry 10, 2, 9, 5, 4 and 7 items.
+- **Not historically normal.** Across the 32 reports archived before this run,
+  `Overview` averages 4.6 subsections with a maximum of 9.
+
+**What is refuted.** The obvious explanation was that a fact-dense window
+atomises into one subsection per fact. It does not hold: `overview` is **40%
+facts**, one of the *lower* shares in the report, while `adverse_effects` is 64%
+facts and produced five subsections.
+
+**What breaks the story, and is unresolved.** `work/seed_replay.py` re-runs the
+organizer over the section's **saved** evidence with no retrieval and no
+embedding, which isolates the organizer from everything else. Replayed at seed 7
+— the seed that produced the 21 — and at two others, it returns **five or six
+well-formed subsections every time**, identical across runs at a given seed:
+
+```text
+Identity, Classification, and Availability
+Medical Origins and Approved Indications
+Mechanism of Action and Physiological Effects
+Forms, Administration Routes, and Bioavailability
+Reasons for Use in Performance and Physique Contexts
+```
+
+**So the 21-subsection outline is not reproducible from its own evidence at the
+seed that produced it.** That is the finding, and it is a bigger one than the
+bloat: item 5 records that `generation.organizer_seed` makes a plan
+byte-identical across replays, and it does — three runs at one seed agree
+exactly. What it evidently does *not* do is make a live run and a replay of that
+run agree. Something outside the saved evidence and the seed differs between the
+two paths, and until that is named, "the organizer is reproducible" is true only
+of replays compared with each other.
+
+Candidates, none tested: the prompt is not byte-identical between the two paths
+(hydration budget, evidence formatting, or the `already_covered` block), or the
+live outline hit `organizer_num_predict: 2000` mid-enumeration and what landed
+in the artifact is a truncated response rather than a considered one. The second
+would explain the shape neatly — a model that starts listing and is cut off
+looks exactly like this.
+
+**A caution for whoever picks this up: `replay` overwrites
+`debug/<slug>/<section>/outline.json`.** The live 21-subsection artifact is gone,
+destroyed by the replay that investigated it. The published Markdown survives in
+`drafts/archive/2026-09-05-partial-run2/` and still shows its 20 headings, but
+the outline itself is not recoverable. Copy the artifact before replaying it.
+
+**Not fixed, and deliberately not guarded against.** A cap on subsection count
+would hide this rather than explain it, and the last two guards in this file were
+both built on premises that did not survive the next report. The next step is to
+reproduce a live overview run — not a replay — and diff its organizer prompt
+against the replayed one.
 
 ### Why there are so many ties: the corpus has duplicate facts
 
