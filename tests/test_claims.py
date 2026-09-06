@@ -916,3 +916,51 @@ def test_a_failed_retry_leaves_the_first_outline_standing(config):
     assert [s.title for s in outline.subsections] == ["Renal clearance"]
     assert outline.title_repairs == 0
     assert outline.colliding_titles == ["Renal clearance"]
+
+
+def test_a_title_repeated_inside_one_section_is_a_collision_too(config):
+    """The gap the first live run found, and the premise that was wrong.
+
+    The guard was built on a measurement over the reports then on disk: 51 exact
+    repeated titles, every one of them across sections and none within one. So
+    it only compared a section's titles against `already_covered`.
+
+    The first report generated after it shipped broke that. `overview` came back
+    with 21 subsections, two of them titled "Reason for Use: Fat Loss via Beta-2
+    Adrenergic Receptors" — a duplicate the guard could not see, because it was
+    never compared against its own section.
+    """
+    llm = TitleLLM(
+        _outline("Fat loss via beta-2 receptors", "Fat loss via beta-2 receptors"),
+        _outline("Fat loss via beta-2 receptors", "Cognitive effects"),
+    )
+    outline = _organize(config, llm, [])
+
+    assert llm.roles == ["organizer", "organizer_title_repair"], (
+        "a section repeating itself must be retried even with nothing covered before"
+    )
+    assert [s.title for s in outline.subsections] == [
+        "Fat loss via beta-2 receptors",
+        "Cognitive effects",
+    ]
+    assert outline.title_repairs == 1
+
+
+def test_the_first_use_of_a_title_is_not_itself_a_collision(config):
+    """Only the repeat is flagged, or every section would look like a collision."""
+    llm = TitleLLM(_outline("Absorption", "Excretion", "Half-life"), _outline("unused"))
+    outline = _organize(config, llm, [])
+
+    assert llm.roles == ["organizer"]
+    assert outline.colliding_titles == []
+
+
+def test_a_near_duplicate_inside_one_section_is_caught(config):
+    """Same threshold as the cross-section check; one notion of 'too similar'."""
+    llm = TitleLLM(
+        _outline("Hematologic burden and erythropoiesis", "Hematologic burden and erythropoiesis risk"),
+        _outline("Hematologic burden", "Erythropoiesis modulation"),
+    )
+    outline = _organize(config, llm, [])
+
+    assert outline.title_repairs == 1

@@ -86,9 +86,9 @@ OUTLINE_SCHEMA: dict[str, Any] = {
     "required": ["subsections"],
 }
 
-TITLE_COLLISION_WARNING = """Your previous outline reused subsection titles that earlier sections of this report have already used: {titles}.
+TITLE_COLLISION_WARNING = """Your previous outline reused subsection titles: {titles}. Each of these either repeats a heading an earlier section of this report already used, or repeats one you used twice within this same section.
 
-A reader meeting the same heading twice cannot tell what is new in the second one. Retitle each of those subsections for what is specific to THIS section, or drop the subsection and put its material in `belongs_elsewhere` if this section genuinely has nothing to add on that topic. Do not simply reword the heading while covering the same ground.
+A reader meeting the same heading twice cannot tell what is new in the second one. Retitle each of those subsections for what is specific to it, or drop the subsection and put its material in `belongs_elsewhere` if there is genuinely nothing distinct to say under it. Do not simply reword the heading while covering the same ground, and do not emit two subsections that differ only in wording — merge them.
 
 Keep everything else about the outline as it was.
 """
@@ -203,6 +203,10 @@ def _colliding_titles(
 ) -> list[str]:
     """Which of these titles repeat, or nearly repeat, an earlier one.
 
+    Two things count as a collision: repeating a title an earlier section already
+    used, and repeating one *this* section has already used. The second was
+    missed at first -- see the note in the body.
+
     ``already_covered`` arrives as ``"<section> - <title>"``, so the section
     prefix is stripped before comparing: the collision is between headings, and
     the section a heading was written under is not part of it.
@@ -237,6 +241,21 @@ def _colliding_titles(
             ):
                 collisions.append(title)
                 break
+        else:
+            # No collision, so this title now becomes something the *rest of
+            # this section* must not repeat either.
+            #
+            # The guard originally compared only against `already_covered`, on
+            # the measurement that all 51 exact repeats across the reports then
+            # on disk were cross-section and none was within a section. The
+            # first report generated after it shipped broke that: `overview`
+            # returned 21 subsections, two of them titled "Reason for Use: Fat
+            # Loss via Beta-2 Adrenergic Receptors". A section can repeat
+            # itself, and nothing was watching.
+            #
+            # Only the repeat is flagged. Adding the title after the check
+            # rather than before is what keeps its first use innocent.
+            seen.append((key, tokens))
     return collisions
 
 

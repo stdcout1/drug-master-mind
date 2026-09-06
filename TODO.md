@@ -1259,10 +1259,33 @@ regeneration is cheaper than that inconsistency.
 
 **Its ledger row is the first real answer to item 9, and it is not the expected
 one:** `title_repairs: 0` beside `repeated_subsection_titles: 2` and
-`near_duplicate_subsection_titles: 3`. The guard either never fired or fired and
-discarded its retry, and exact repeats reached the output regardless. One report
-is not a finding, but it is the question the ledger fields were added to ask,
-and it should be understood before a 77-hour run rather than after one.
+`near_duplicate_subsection_titles: 3`. Investigated from the debug artifacts
+rather than guessed at, and it separates into three things.
+
+**The guard is wired correctly.** `llm_calls_by_role` records
+`organizer_title_repair: 1`, so it fired once — on `takeaways`, where 4 of its 5
+titles collided with earlier sections — and the retry was discarded for not
+being strictly better. That is the accept-only-if-better rule behaving as
+designed. Firing there is also right rather than officious: the takeaways
+objective says in as many words *"Do not repeat detail already given in earlier
+sections"*. The model was asked twice and did not comply.
+
+**It had a real blind spot, and it is fixed.** The guard compared a section's
+titles only against `already_covered`, because the measurement it was built on
+said all 51 exact repeats then on disk were cross-section and none was within a
+section. `overview` broke that on the first report generated after it shipped:
+21 subsections, two of them titled "Reason for Use: Fat Loss via Beta-2
+Adrenergic Receptors". `_colliding_titles` now also compares each title against
+the ones the same section has already used, and the retry warning names both
+cases. A premise measured over one corpus did not survive the next report.
+
+**And it surfaced something larger than titles.** `overview` returned **21
+subsections, fourteen of them prefixed "Reason for Use:"**, against a prompt
+that says two to six is typical and warns against inventing structure the
+evidence cannot fill. That is not a naming problem; the organizer enumerated a
+list where it was asked for a shape. Repeated titles were the symptom that made
+it visible. Worth its own look before the regeneration, and not something the
+title guard should be asked to paper over.
 
 ### Why there are so many ties: the corpus has duplicate facts
 
