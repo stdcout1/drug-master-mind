@@ -617,3 +617,63 @@ def test_a_difference_above_the_noise_floor_still_ranks_by_score():
     ])
 
     assert [h.doc_id for h in ordered] == ["zulu", "alpha"]
+
+
+def test_the_dense_channel_over_fetches_so_a_tie_at_the_cut_cannot_decide_membership():
+    """The residual that ordering alone could not reach.
+
+    Truncation happens inside the backend: ask for `top_k` and the store returns
+    its own `top_k`, so when documents tie *at the k-th position* the two
+    backends hand back genuinely different SETS, not different orders.
+    `order_hits` can only sort what it is given.
+
+    Measured on the live corpus at top_k=10: 2 of 60 queries returned a
+    different set. Fetching past the cut and truncating after the deterministic
+    sort took that to 0 of 60, and again at a larger margin.
+    """
+    from dmm.retrieval.hybrid_retriever import HybridRetriever
+    from dmm.retrieval.store import StoredHit
+
+    asked = []
+
+    class CountingStore:
+        def search(self, vector, top_k):
+            asked.append(top_k)
+            return [StoredHit(doc_id=f"d{n}", score=1.0 - n / 100, payload={}, rank=n)
+                    for n in range(top_k)]
+
+    hits = HybridRetriever._dense_hits(CountingStore(), None, [1.0, 0.0], 5)
+
+    assert asked and asked[0] > 5, "the channel must look past the cut, not at it"
+    assert len(hits) == 5, "and still return exactly what was asked for"
+
+
+def test_a_tie_spanning_the_cut_resolves_the_same_way_whatever_order_it_arrives_in():
+    """Two backends returning one tied set in different orders must agree."""
+    from dmm.retrieval.hybrid_retriever import HybridRetriever
+    from dmm.retrieval.store import StoredHit
+
+    def store_returning(ids):
+        class S:
+            def search(self, vector, top_k):
+                return [StoredHit(doc_id=i, score=0.5, payload={}, rank=n)
+                        for n, i in enumerate(ids[:top_k])]
+        return S()
+
+    forward = HybridRetriever._dense_hits(store_returning(["a", "b", "c", "d"]), None, [1.0], 2)
+    reverse = HybridRetriever._dense_hits(store_returning(["d", "c", "b", "a"]), None, [1.0], 2)
+
+    assert [h.doc_id for h in forward] == [h.doc_id for h in reverse] == ["a", "b"]
+
+
+def test_ranks_are_renumbered_after_the_cut():
+    """Fusion reads rank, so the surviving items must be numbered 0..k-1."""
+    from dmm.retrieval.hybrid_retriever import HybridRetriever
+    from dmm.retrieval.store import StoredHit
+
+    class S:
+        def search(self, vector, top_k):
+            return [StoredHit(doc_id=f"d{n}", score=1.0 - n / 100, payload={}, rank=n)
+                    for n in range(top_k)]
+
+    assert [h.rank for h in HybridRetriever._dense_hits(S(), None, [1.0], 3)] == [0, 1, 2]

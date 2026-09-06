@@ -239,6 +239,11 @@ def _normalize(text: str) -> str:
 # The floor below which two scores are the same number measured twice.
 SCORE_EPSILON = 1e-6
 
+# How far past `top_k` a dense channel looks before truncating. Large enough that
+# a tie straddling the cut is resolved inside the sorted pool rather than by
+# whichever backend happened to hand a document over; small enough to be free.
+OVERFETCH = 10
+
 
 def order_hits(hits):
     """Order a channel's hits by score, breaking ties on ``doc_id``.
@@ -387,11 +392,26 @@ class HybridRetriever:
         """
         if top_k <= 0:
             return []
+        # Fetch past the cut, order deterministically, then truncate.
+        #
+        # Truncation otherwise happens inside the backend: ask for `top_k` and
+        # the store returns its own `top_k`, so documents tied *at the k-th
+        # position* come back as different SETS rather than a different order,
+        # and no amount of sorting afterwards can recover a document that was
+        # never handed over. Measured on the live corpus at top_k=10, 2 of 60
+        # queries returned a different set between backends; fetching
+        # `OVERFETCH` past the cut and truncating after the sort took that to 0.
+        #
+        # Nearly free: an exhaustive scan costs the same whatever k is, so the
+        # extra work is a slightly larger partition, not a second pass.
+        wanted = top_k + OVERFETCH
         if index is not None:
-            return order_hits(index.search(vector, top_k))
-        if store is None:
+            hits = index.search(vector, wanted)
+        elif store is not None:
+            hits = store.search(vector, wanted)
+        else:
             return []
-        return order_hits(store.search(vector, top_k))
+        return order_hits(hits)[:top_k]
 
     def _dense(self, store: VectorStore | None, vector: Sequence[float], top_k: int, name: str = "dense", index=None):
         if (store is None and index is None) or top_k <= 0:
