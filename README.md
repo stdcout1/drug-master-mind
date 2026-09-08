@@ -1404,6 +1404,21 @@ command to continue from the saved audio, transcript, or summary chunks.
   One measurement that bears on any fix: the organizer emits **8,343**
   `belongs_elsewhere` entries across the corpus, in all 192 reports, naming
   material it thinks belongs in another section. Nothing consumes the field.
+- **`primary_formulation` has never been populated.** 0 of 192 reports, and 0 of
+  the 8 that carry any `esters[]` — the only ones where it could apply, since it
+  is a pointer into that list. The plumbing is sound: the model returns the key
+  as `{}`, `validate_ester` treats an empty proposal as "not offered", and no
+  rejection is recorded, so the zero is the extractor declining rather than
+  anything failing. Where several forms are equally common — testosterone
+  enanthate and cypionate — there is no single usual form to name, which is the
+  case for most of the 8. `FORMAT.md` §6.3 now says to treat it as reserved
+  rather than available.
+- **`masteron` lists `base` as an ester**, which is wrong: a base is the
+  unesterified compound. It is grounded — a wiki table writes "**Compound
+  Ester**: **Drostanolone (Masteron) Base**" and the spans quote it verbatim —
+  so every gate passed it. The fix is a denylist in ester normalisation, and it
+  is the one case found where a structured field must contradict a source that
+  mislabels rather than preserve it.
 - Atomic fact extraction is **complete across the corpus**: all 854 sources —
   330 transcripts, 79 wiki pages, 445 catalog records and stack articles —
   carry facts, and `status` reports **168,069 facts** in both the vector

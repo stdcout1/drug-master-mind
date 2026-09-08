@@ -287,8 +287,18 @@ primary_formulation:
 
 Exactly one key, `ester`, whose value is always an `id` that also appears in
 `esters[]`. Present only when the sources distinguish the form the compound is
-*usually* sold or discussed as from the other forms that exist — which is
-uncommon. Default it to `{}` and treat `{}` as "not distinguished".
+*usually* sold or discussed as from the other forms that exist. Default it to
+`{}` and treat `{}` as "not distinguished".
+
+**Measured over the 192 reports on disk: it is populated on none of them.** Only
+8 compounds carry any `esters[]` at all — `testosterone`, `trenbolone`,
+`nandrolone`, `boldenone`, `masteron`, `primobolan`, `dhb`, `ment` — and this
+field can only ever point into that list, so those 8 are the only candidates. On
+all 8 the extractor returns `{}`: where several forms are equally common, as
+testosterone enanthate and cypionate are, there is no single usual form to name.
+
+A consumer should therefore treat this field as **reserved rather than
+available** — handle it if present, but do not build a view that depends on it.
 
 ### 6.4 `esters` — list[object]
 
