@@ -964,3 +964,80 @@ def test_a_near_duplicate_inside_one_section_is_caught(config):
     outline = _organize(config, llm, [])
 
     assert outline.title_repairs == 1
+
+
+# -- facts an earlier section already stated ---------------------------------
+def _organize_stated(config, llm, already_stated):
+    from dmm.generation.organizer import ContentOrganizer
+
+    return ContentOrganizer(llm, config).organize(
+        drug="metformin",
+        section=config.sections()[0],
+        evidence=[chunk("E1", HEADER_BLOCK)],
+        other_sections=[],
+        ped_context="",
+        already_covered=[],
+        already_stated=already_stated,
+    )
+
+
+def test_the_organizer_is_told_which_facts_earlier_sections_already_stated(config):
+    """The title guard bans a name; this bans repeating the fact under any name.
+
+    94% of cross-section fact duplication carries titles that do not collide, so
+    a guard that can only see titles cannot see it. What the organizer needs is
+    the same up-front prohibition it already gets for titles, applied to the
+    thing that is actually being repeated.
+    """
+    llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance"))
+    _organize_stated(config, llm, ["Metformin is cleared unchanged by the kidney."])
+
+    assert "cleared unchanged by the kidney" in llm.prompts[0]
+
+
+def test_nothing_is_added_when_no_earlier_section_stated_anything(config):
+    """The first section has no earlier section, and must not be told it has.
+
+    `already_covered` is built the same way: an empty list renders no block at
+    all rather than an empty heading the model has to interpret.
+    """
+    llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance"))
+    _organize_stated(config, llm, [])
+
+    assert "ALREADY STATED" not in llm.prompts[0]
+
+
+def test_compose_section_passes_stated_facts_through_to_the_organizer(config):
+    """`replay` reaches the organizer through here, so the seam has to carry it.
+
+    Without this the harness can only inject prior *titles*, which is the guard
+    already shown to miss 94% of the duplication.
+    """
+    from dmm.generation.report_builder import ReportBuilder
+
+    llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance"))
+    builder = ReportBuilder(config, retriever=None, llm=llm)
+    builder.compose_section(
+        drug="metformin",
+        section=config.sections()[0],
+        evidence=[chunk("E1", HEADER_BLOCK)],
+        other_sections=[],
+        already_stated=["Metformin is cleared unchanged by the kidney."],
+        slug="metformin",
+    )
+
+    assert "cleared unchanged by the kidney" in llm.prompts[0]
+
+
+def test_replay_accepts_repeated_stated_facts_on_the_command_line():
+    """The experiment needs to hand one section the facts its predecessors used.
+
+    `--covered` already does this for titles. Facts are longer and there are
+    more of them, so this is repeatable for the same reason.
+    """
+    import rag_pipeline
+
+    args = rag_pipeline.build_parser().parse_args(
+        ["replay", "metformin", "overview", "--stated", "one fact", "--stated", "another"]
+    )
+    assert args.stated == ["one fact", "another"]

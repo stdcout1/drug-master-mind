@@ -316,6 +316,7 @@ def command_replay(args: argparse.Namespace) -> int:
             other.heading for other in config.sections() if other.id != section.id
         ],
         already_covered=[item for item in (args.covered or [])],
+        already_stated=[item for item in (getattr(args, "stated", None) or [])],
         slug=slug,
     )
     if args.out:
@@ -751,7 +752,12 @@ def command_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """Every subcommand, wired but not run.
+
+    Split out of ``main`` so a flag can be asserted on without dispatching to a
+    handler that would want a model and the vector store.
+    """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", help="path to pipeline.yaml (default: config/pipeline.yaml)")
     parser.add_argument(
@@ -808,6 +814,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="append",
         default=[],
         help="repeatable: a subsection an earlier section already wrote",
+    )
+    replay.add_argument(
+        "--stated",
+        action="append",
+        default=[],
+        help="repeatable: a fact an earlier section already promoted",
     )
     replay.add_argument("--out", help="also write the section markdown to this path")
     replay.add_argument("--no-debug", action="store_true", help="do not write debug artifacts")
@@ -871,7 +883,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     status = sub.add_parser("status", help="show corpus and index state")
     status.set_defaults(handler=command_status)
 
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     return int(args.handler(args))
 
 

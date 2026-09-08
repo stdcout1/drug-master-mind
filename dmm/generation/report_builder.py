@@ -392,6 +392,7 @@ class ReportBuilder:
         evidence: Sequence[Evidence],
         other_sections: Sequence[str],
         already_covered: Sequence[str] = (),
+        already_stated: Sequence[str] = (),
         slug: str = "",
     ) -> tuple[Outline, WrittenSection, dict[str, Any]]:
         """Organize, write, and check one section over evidence already chosen.
@@ -411,6 +412,7 @@ class ReportBuilder:
             other_sections=other_sections,
             ped_context=self.ped_context,
             already_covered=already_covered,
+            already_stated=already_stated,
         )
         debug.write_json(key, section.id, "outline", outline.as_dict())
 

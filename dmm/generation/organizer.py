@@ -110,7 +110,7 @@ SECTION OBJECTIVE:
 OTHER SECTIONS IN THIS REPORT (material belonging to one of these should not be organized here):
 {other_sections}
 
-{already_covered}Decide:
+{already_covered}{already_stated}Decide:
 
 1. `subsections`: the natural structure of what the evidence actually contains. Order them so each \
 one builds on the last — for a mechanism, follow the causal chain from molecular interaction to \
@@ -469,6 +469,7 @@ class ContentOrganizer:
         other_sections: Sequence[str],
         ped_context: str,
         already_covered: Sequence[str] = (),
+        already_stated: Sequence[str] = (),
     ) -> Outline:
         limit = int(self.config.get("generation.organizer_evidence_limit", 45))
         window = list(evidence)[:limit]
@@ -498,6 +499,18 @@ class ContentOrganizer:
                 + "\n\n"
             )
             if already_covered
+            else "",
+            already_stated=(
+                "FACTS ALREADY STATED IN EARLIER SECTIONS. Each of these has been "
+                "written into this report already. Do not promote a key detail that "
+                "repeats one, in any wording and under any title -- a reader meets "
+                "them once. Where this section needs the same fact as background, "
+                "the section it belongs to has it; promote what is new here "
+                "instead, from the evidence you would otherwise reserve:\n"
+                + "\n".join(f"- {item}" for item in already_stated)
+                + "\n\n"
+            )
+            if already_stated
             else "",
             max_details=max_details,
             ped_guard=PED_CONTEXT_GUARD,
