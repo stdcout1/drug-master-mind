@@ -779,6 +779,61 @@ time**. The bill is a full re-extraction *and* a full regeneration, not one of
 them. Accepted and closed on those terms. What must not happen is this item sitting open as though the cheap
 option were still available.
 
+### 2026-09-08: the published-side question, and two bugs in the tool that measured this
+
+**The rate above was only ever half the question.** A contradictory fact sitting
+in the store is inert. One *promoted into a report* is a draft asserting a thing
+and its opposite, which no grounding check can catch, because a fact is evidence
+here and both halves quote and cite perfectly. That half was never measured.
+Measured now, over all 192 reports, and the answer is **zero**.
+
+`work/dropped_conditions.py` traces the pair through three narrowing states —
+both halves retrieved into one report, both promoted into a subsection plan,
+both promoted inside one section where a reader meets them together:
+
+```
+reaching one report's evidence : 33 pairs across 23 reports
+  ... both promoted            :  8 pairs across  4 reports
+  ... both within one section  :  5 pairs across  2 reports
+```
+
+All eight promoted pairs were read. **None is the defect.** `monster-pump`
+supplies four of them on "when taking X", which is temporal rather than
+conditional; `ketoconazole-shampoo` two on "without ingesting an anti-androgen";
+`curcumin` one where "caution alongside anticoagulants due to the mild
+antiplatelet effect" sits beside "curcuminoids have a mild antiplatelet effect",
+which are one claim and its premise, both true. So the defect is real in the
+store and does not reach a section of any published report.
+
+**Two bugs in `work/fact_contradictions.py`, the tool the 0.4% came from.**
+
+1. `FREE_OF` carried a literal backspace byte (0x08) where `` was meant, from a
+   heredoc that collapsed the escape. The pattern therefore required a backspace
+   after "free" and **never matched anything** — the `free of` arm had never
+   fired. Repaired. The totals did not move, 51 pairs either way, so that arm
+   contributes nothing even working. Every tracked source was scanned for the
+   same corruption and is clean; this was the only file.
+2. **It cannot detect the pair this item is named for**, which was found by
+   feeding the documented example back through it as a positive control. Two
+   independent reasons, neither about the corpus: it gates on symmetric token
+   Jaccard >= 0.55 and the pair scores 0.46, because the conditional sentence is
+   necessarily longer — the condition being dropped is itself what pushes the
+   pair under the bar — and its containment rule requires the negated fact's
+   words to be a subset of the other's, which "free" breaks.
+
+So `51 pairs / 0.33% of chunks` is a lower bound from a detector that misses its
+own headline case, and it should not be quoted as a rate. The replacement models
+the right shape — one fact conditional, the other not, scored on **asymmetric
+coverage of the shorter claim** (0.86 on the documented pair against 0.46
+symmetric) — and carries the pair as a built-in `--self-test` so it cannot
+silently stop detecting it again.
+
+Its precision is poor and its recall is unknown: one true positive is all there
+is to validate against. The zero above is "no confirmed instance after reading
+every candidate", not "proven absent". **The decision to accept is unchanged and
+better supported** — the defect does not reach a reader.
+
+
 ---
 
 ## 6. Finish atomic fact extraction for transcripts — done
