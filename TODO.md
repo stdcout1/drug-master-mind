@@ -2464,6 +2464,36 @@ directive and roughly 15 carry a numeric dose directive, concentrated in
 the writer composing prescriptive text rather than copying it. Two different
 defects with two different fixes, and no copying guard touches the second.
 
+> **Re-measured over all 192 on 2026-09-08, and the audit substantially
+> overstated it.** `work/instructional_voice.py`, quoted material excluded
+> because a source may be quoted saying "you": **29 of 192** reports carry a
+> flagged sentence, 41 sentences in total, and all 41 were read. **About 15 are
+> genuine, across roughly 13 reports — 7%, not 91%.** The rest are second person
+> as explanatory register ("the muscle you're going to train", "because your
+> hematocrit is higher"), third-person advice ("users should check"), or
+> artefacts — the best of those is `cheque-drops`, where the compound's own name
+> opens a sentence as "**Check** Drops is very liver toxic".
+>
+> **The dose-directive claim does not survive at all: 1 of 192, and
+> `Practical Takeaways` scores zero.** 237 takeaway sentences do carry a dose
+> number, which is what the audit appears to have counted, but they are
+> descriptive and hedged — "typical dosing ranges are", "protocols generally
+> suggest", "common bodybuilding protocols run" — which is what the evidence
+> rules ask for, not a breach of them.
+>
+> It is not nothing. `igf-1-lr3` writes "if you go on cycle, you need to make
+> sure that you use a testosterone base, perhaps ACG DHEA and pregnenolone", and
+> `p5p-b6` writes "take 300-1000 mg per day in divided doses" — both are exactly
+> the individualised instruction `CLAUDE.md` prohibits, and one carries a number.
+> `vitamin-k1` keeps the speaker's own voice, "guys" included.
+>
+> At 13 reports a per-section repair call is disproportionate, and the
+> stated-facts sweep is evidence that a prompt-level prohibition would not
+> reliably hold anyway. The proportionate fix is a line in the writer prompt
+> riding along with the next regeneration, plus this detector as a post-run
+> check that costs no GPU. Precision is 35% by hand count, so it is a triage
+> list to read, not a gate to fail a run on.
+
 **`masteron` lists `base` as an ester**, read off a wiki table's "Compound
 Ester" column header. Contract violation, 1 of 36; the same rows did not produce
 it on boldenone, primobolan or nandrolone.
