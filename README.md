@@ -1382,6 +1382,28 @@ command to continue from the saved audio, transcript, or summary chunks.
 
 ## Current limitations
 
+- **Sections restate each other's facts, and no shipped metric measures it.**
+  Across the 192 reports, 4,314 pairs of subsections in different sections
+  promote the same fact; **94% of those carry titles that do not collide**, so
+  `near_duplicate_subsection_titles` sees 6% of the problem. Corpus-wide,
+  **21.8% of every promoted fact restates one an earlier section already made**,
+  rising with section position — 15% in `mechanism`, 28% in `interactions`, 42%
+  in `takeaways` — and 191 of 192 reports carry at least one. It is not caused
+  by thin evidence (r = −0.18 against `distinct_documents`) and it is not
+  cosmetic: `l-citrulline`'s "Bloodwork and What to Watch" opens by re-explaining
+  renal conversion and names no marker.
+
+  Telling the organizer which facts are already stated does **not** fix it
+  (`generation.stated_facts`, off): 78% against 79% over five compounds and
+  three seeds, improving 7 of 15 paired runs. Where it looked like it worked it
+  had renamed the subsections and kept the facts. `work/restatement.py` scores
+  this properly — shared source chunk plus embedding cosine ≥ 0.88 — after a
+  first attempt using 6-gram overlap reported no duplication at all, because a
+  6-gram cannot see a paraphrase.
+
+  One measurement that bears on any fix: the organizer emits **8,343**
+  `belongs_elsewhere` entries across the corpus, in all 192 reports, naming
+  material it thinks belongs in another section. Nothing consumes the field.
 - Atomic fact extraction is **complete across the corpus**: all 854 sources —
   330 transcripts, 79 wiki pages, 445 catalog records and stack articles —
   carry facts, and `status` reports **168,069 facts** in both the vector

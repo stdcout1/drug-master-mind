@@ -173,6 +173,14 @@ DEFAULTS: dict[str, Any] = {
         # was the last stage that could not be compared against itself. Null
         # leaves Ollama to pick.
         "organizer_seed": None,
+        # Naming every fact an earlier section promoted, the way the title
+        # guard names every title. Ships, defaults off, and was measured off:
+        # five compounds over three seeds put restatement at 78% without it and
+        # 79% with it, improving 7 of 15 paired runs. Where it looked like it
+        # worked it had renamed the subsections and kept the same facts, which
+        # is the title guard's failure in mirror image. `replay --stated` feeds
+        # it for re-measurement; this flag is what actually turns it on.
+        "stated_facts": {"enabled": False},
         # The writer is the one stage whose output varies between runs of an
         # identical configuration. Zero, so a lost figure is reproducible and
         # can be attributed rather than re-rolled. Reproducibility, not the fix:

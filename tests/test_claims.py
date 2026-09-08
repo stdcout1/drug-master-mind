@@ -967,6 +967,10 @@ def test_a_near_duplicate_inside_one_section_is_caught(config):
 
 
 # -- facts an earlier section already stated ---------------------------------
+def _enable_stated_facts(config):
+    config.data["generation"].setdefault("stated_facts", {})["enabled"] = True
+
+
 def _organize_stated(config, llm, already_stated):
     from dmm.generation.organizer import ContentOrganizer
 
@@ -989,6 +993,7 @@ def test_the_organizer_is_told_which_facts_earlier_sections_already_stated(confi
     the same up-front prohibition it already gets for titles, applied to the
     thing that is actually being repeated.
     """
+    _enable_stated_facts(config)
     llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance"))
     _organize_stated(config, llm, ["Metformin is cleared unchanged by the kidney."])
 
@@ -1001,6 +1006,7 @@ def test_nothing_is_added_when_no_earlier_section_stated_anything(config):
     `already_covered` is built the same way: an empty list renders no block at
     all rather than an empty heading the model has to interpret.
     """
+    _enable_stated_facts(config)
     llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance"))
     _organize_stated(config, llm, [])
 
@@ -1015,6 +1021,7 @@ def test_compose_section_passes_stated_facts_through_to_the_organizer(config):
     """
     from dmm.generation.report_builder import ReportBuilder
 
+    _enable_stated_facts(config)
     llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance"))
     builder = ReportBuilder(config, retriever=None, llm=llm)
     builder.compose_section(
@@ -1041,3 +1048,19 @@ def test_replay_accepts_repeated_stated_facts_on_the_command_line():
         ["replay", "metformin", "overview", "--stated", "one fact", "--stated", "another"]
     )
     assert args.stated == ["one fact", "another"]
+
+
+def test_stated_facts_are_not_named_unless_the_flag_is_on(config):
+    """Measured and off, like `graph` and `hype`.
+
+    A sweep of five compounds over three seeds put restatement at 78% without
+    this and 79% with it, improving 7 of 15 paired runs -- a coin flip. Worse,
+    where it appeared to work it had renamed subsections rather than chosen
+    different facts. So it stays reachable and stays off, and the gate lives
+    here rather than at the call site: no caller can switch it on by accident.
+    """
+    llm = TitleLLM(_outline("Renal clearance"), _outline("Renal clearance"))
+    _organize_stated(config, llm, ["Metformin is cleared unchanged by the kidney."])
+
+    assert "ALREADY STATED" not in llm.prompts[0]
+    assert "cleared unchanged by the kidney" not in llm.prompts[0]

@@ -2507,3 +2507,74 @@ part of the item-7 regeneration and is the one remaining proof.
 
 **Corrected while here:** "nine schema-5 reports" appeared in four places and it
 is ten, two populated.
+
+## 13. Cross-section fact restatement — the defect found after item 7, one fix measured and rejected
+
+**Where it stands.** Measured, understood, unfixed. Nothing is wired into
+generation; `generation.stated_facts` ships off.
+
+**What it is.** Sections restate each other's facts. Across the 192 reports,
+4,314 pairs of subsections in different sections promote the same fact, and
+**21.8% of every fact promoted corpus-wide restates one an earlier section
+already made** — 15% in `mechanism`, 24% in `ped_relevance`, 28% in
+`interactions`, 42% in `takeaways`, 0% in `overview` because it is first. 191 of
+192 reports carry at least one. It is not thin evidence: r = −0.18 against
+`distinct_documents`, and the thinnest 40 reports average 21.0% against 14.9%
+for the richest 40. Range runs `primobolan` 0% to `hctz-25mg` 55%.
+
+It is not cosmetic. `l-citrulline`'s `monitoring` section — headed "Bloodwork
+and What to Watch" — opens by re-explaining renal conversion of citrulline to
+arginine, already said twice, and names no marker at all. The section is not
+doing its job.
+
+**`near_duplicate_subsection_titles` cannot see it.** 94% of those 4,314 pairs
+carry titles that do not collide. The title metric measures 6% of the problem
+and was never a proxy for it.
+
+**Two measurement mistakes worth not repeating.**
+
+- 6-gram Jaccard said there was no duplication at all — 0.022 against a 0.002
+  control, nothing above 0.30. A 6-gram needs six consecutive words, so it
+  cannot see a paraphrase, and paraphrase is what a writer produces when handed
+  the same fact twice. On the organizer's own `key_details` the same pairs score
+  0.522 against 0.129.
+- Cross-section evidence overlap looked irrelevant at **report** level (0.193
+  against 0.176). At **subsection-pair** level colliding pairs share 3.2x the
+  evidence ids. The aggregate averaged the signal away.
+
+`work/restatement.py` is the metric that survived: a detail restates an earlier
+one when they share a source `chunk_id` **and** their embeddings pass cosine
+0.88. Both are required — one chunk supports several facts, and in a report
+about one compound everything is somewhat similar to everything. The threshold
+was read off the bands, not chosen round: ~0.90 is the same claim reworded,
+~0.85 is a benefit and a risk about one topic.
+
+**The fix that was tried, and failed.** Name the already-stated facts in the
+organizer prompt, exactly as the title guard names the already-used titles.
+Rejected on measurement: five compounds x three seeds on `monitoring`, 78%
+restated without it against 79% with it, improving 7 of 15 paired runs. Where it
+looked like it worked it had **renamed the subsections and kept the facts** —
+the title guard's failure in mirror image. On `hctz-25mg` the organizer copied
+seven sentences at cosine 1.000 while holding the list naming them.
+
+The argument for it was that a fact ban is satisfiable where a title ban is not,
+because sections reserve 48% of their evidence unused. That was wrong:
+`trazodone` reserves 87% and still restates, and `l-citrulline` — the case the
+argument was built from — reserves 7%, not the 56% corpus average quoted at the
+time. Availability is not the binding constraint.
+
+**What is left, and the trap in it.** The organizer emits **8,343**
+`belongs_elsewhere` entries across the corpus, in every one of the 192 reports,
+naming material it believes belongs in a different section. Nothing reads the
+field. A cross-section reconciliation pass — one call per report seeing all nine
+plans and reassigning duplicated facts — is the obvious candidate and would
+finally consume it.
+
+The trap: that is another prompt-level constraint on the same model that just
+copied seven sentences verbatim while told not to. It needs its own eval before
+it goes near a draft, and the risk that it files a fact under a wrong home is
+unmeasured. Do not build it on the strength of being the last option standing.
+
+**Also true, and not actionable yet.** Between-seed variance dwarfs every effect
+here — `trazodone` treated runs at 29%, 100% and 50% across three seeds. The 192
+reports are a single `organizer_seed: 7` draw of a highly variable process.

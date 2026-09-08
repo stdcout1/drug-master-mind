@@ -334,6 +334,28 @@ generation:
     # sits above the writer's 0.0: a retry at the original temperature on a
     # near-identical prompt returns the titles that caused the retry.
     temperature: 0.4
+  # The same instruction as the title guard above, applied to the facts rather
+  # than the names. It ships, it defaults off, and it was measured off.
+  #
+  # The defect is real and much larger than the title metric can see: across the
+  # 192 reports, 4,314 pairs of subsections in different sections promote the
+  # same fact, 94% of them under titles that do not collide, and 21.8% of every
+  # fact promoted corpus-wide restates one an earlier section already made.
+  #
+  # It does not fix it. Five compounds over three seeds on `monitoring`, scored
+  # on shared source chunk plus embedding cosine >= 0.88, put restatement at 78%
+  # without this and 79% with it, improving 7 of 15 paired runs -- a coin flip
+  # against between-seed variance that runs 29% to 100% on one compound. Where
+  # it appeared to work, it had renamed the subsections and kept the same facts,
+  # which is the title guard's failure in mirror image. On `hctz-25mg` the
+  # organizer copied seven sentences at cosine 1.000 while holding the list that
+  # named them.
+  #
+  # Kept because the harness that measured it (`replay --stated`,
+  # `work/restatement.py`, `work/seed_sweep.py`) is what any successor has to
+  # beat. Do not switch this on without re-running that sweep.
+  stated_facts:
+    enabled: false
   # PED.md reaches every generation stage as audience context and is never
   # indexed, so it cannot ground a claim -- but nothing stopped the writer
   # copying it, and nothing could see that it had: `transcription_ratio`

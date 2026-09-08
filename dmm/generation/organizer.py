@@ -376,6 +376,15 @@ class ContentOrganizer:
     def _title_repair_enabled(self) -> bool:
         return bool(self.config.get("generation.subsection_titles.repair", True))
 
+    def _stated_facts_enabled(self) -> bool:
+        """Off, and measured off. See `generation.stated_facts` in the config.
+
+        Gated here rather than at the call site so that passing the facts in is
+        never on its own enough to change a report: `replay --stated` is a
+        harness for re-measuring this, not a way to switch it on.
+        """
+        return bool(self.config.get("generation.stated_facts.enabled", False))
+
     def _reorganize(self, prompt: str, collisions: Sequence[str]) -> Mapping[str, Any] | None:
         """One more outline, with the repeated titles named. Never raises.
 
@@ -510,7 +519,7 @@ class ContentOrganizer:
                 + "\n".join(f"- {item}" for item in already_stated)
                 + "\n\n"
             )
-            if already_stated
+            if already_stated and self._stated_facts_enabled()
             else "",
             max_details=max_details,
             ped_guard=PED_CONTEXT_GUARD,
