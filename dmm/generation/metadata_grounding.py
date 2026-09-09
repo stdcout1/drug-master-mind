@@ -316,6 +316,16 @@ def validate_ester(
     # way, and code cannot tell those apart.
     identifier = policy.ester_variants.get(identifier, identifier)
 
+    # Refused before grounding is even checked, because grounding is exactly
+    # what lets this through: a wiki table writes "Compound Ester: Drostanolone
+    # (Masteron) Base" and the span quotes it word for word, so every other gate
+    # passes a claim that is faithfully copied and still false.
+    if identifier in policy.not_esters:
+        return None, _rejection(
+            "esters", surface, _cited(raw, by_label),
+            f"not an ester: {identifier} names an unesterified or carrier form",
+        )
+
     grounding, grounding_text, rejection = base(
         raw, by_label, field="esters", value=surface
     )

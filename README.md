@@ -1413,12 +1413,20 @@ command to continue from the saved audio, transcript, or summary chunks.
   enanthate and cypionate — there is no single usual form to name, which is the
   case for most of the 8. `FORMAT.md` §6.3 now says to treat it as reserved
   rather than available.
-- **`masteron` lists `base` as an ester**, which is wrong: a base is the
-  unesterified compound. It is grounded — a wiki table writes "**Compound
-  Ester**: **Drostanolone (Masteron) Base**" and the spans quote it verbatim —
-  so every gate passed it. The fix is a denylist in ester normalisation, and it
-  is the one case found where a structured field must contradict a source that
-  mislabels rather than preserve it.
+- **Two bad ester ids are fixed in the code but still on disk.** `masteron`
+  lists `base`, which is not an ester — a base is the unesterified compound. It
+  is fully grounded: a wiki table writes "**Compound Ester**: **Drostanolone
+  (Masteron) Base**" and the supporting span quotes it verbatim, so every gate
+  passed a claim that is faithfully copied and still false. `esters.not_esters`
+  now refuses `base` and `suspension` before grounding is even checked, and
+  records a rejection so the decision is visible. This is the one place a
+  structured field contradicts a source rather than preserving it, on the
+  grounds that `esters[]` is a consumer contract and neither is a member of it.
+  Separately, `boldenone` lists both `undecylenate` and `undecylinate` — one
+  ester twice, a one-letter misspelling — now folded by the variant table.
+  **Both reports keep the bad ids until they are regenerated**; a metadata
+  change does not invalidate a report, so this needs `bulk --force --slug
+  masteron --slug boldenone`.
 - Atomic fact extraction is **complete across the corpus**: all 854 sources —
   330 transcripts, 79 wiki pages, 445 catalog records and stack articles —
   carry facts, and `status` reports **168,069 facts** in both the vector

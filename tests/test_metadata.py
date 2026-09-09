@@ -4537,3 +4537,50 @@ def test_the_graph_channel_is_off_unless_it_is_asked_for():
         drug="Trenbolone", aliases=[]
     )
     assert set(retriever.graph_domains) == {""}
+
+
+MASTERON_BASE = (
+    "**Compound Ester**: **Drostanolone** (**Masteron**) **Base**. Drostanolone "
+    "(Masteron) Base is a compound ester of Drostanolone (Masteron)."
+)
+
+
+def test_a_base_is_refused_even_though_the_source_files_it_under_ester():
+    """A base is the unesterified compound, which is the opposite of an ester.
+
+    `masteron` shipped with `base` in `esters[]` because a wiki table writes it
+    under a "Compound Ester" column and the spans quote that word for word, so
+    every grounding gate passed it: the claim is faithfully copied and still
+    false. This is the one place a structured field has to contradict a source
+    rather than preserve what it says, because `esters[]` is a consumer contract
+    and a base is not a member of it.
+    """
+    evidence = by_label(chunk("E1", MASTERON_BASE))
+    result, rejected = validate_ester(
+        ester("Base", ["E1"], ["Drostanolone** (**Masteron**) **Base"]),
+        evidence,
+        policy=POLICY,
+        parent_terms=["drostanolone", "masteron"],
+    )
+    assert result is None
+    assert rejected is not None, "refusing silently would hide the decision"
+    assert "not an ester" in rejected["reason"]
+
+
+def test_undecylinate_is_the_same_ester_as_undecylenate():
+    """`boldenone` shipped listing both, so one ester appeared twice.
+
+    A misspelling by one letter, which is exactly the case
+    `normalize_ester_id` refuses to guess at -- one letter also separates two
+    real esters. The variant table is the only sanctioned way to say two
+    spellings are one entity, and this says it.
+    """
+    evidence = by_label(chunk("E1", UNDECYLENATE))
+    result, rejected = validate_ester(
+        ester("Undecylinate", ["E1"], ["undecylenate ester"]),
+        evidence,
+        policy=POLICY,
+        parent_terms=["boldenone", "equipoise"],
+    )
+    assert rejected is None
+    assert result.id == "undecylenate", "must fold onto the canonical id, not add a second"

@@ -1021,6 +1021,12 @@ class MetadataPolicy:
     ester_vocabulary: dict[str, str] = field(default_factory=dict)
     # squashed spelling variant -> canonical ester id
     ester_variants: dict[str, str] = field(default_factory=dict)
+    # ids a source files under "ester" that are not one. A base is the
+    # unesterified compound, and a suspension is a carrier; both are written
+    # into ester tables by sources that mean "form". This is the one place a
+    # structured field contradicts a source rather than preserving it, because
+    # `esters[]` is a consumer contract and neither is a member of it.
+    not_esters: frozenset[str] = frozenset()
     # canonical id -> the ways a source might write it
     routes: dict[str, tuple[str, ...]] = field(default_factory=dict)
     forms: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -1102,6 +1108,11 @@ def load_policy(path: Any) -> MetadataPolicy:
         source = _plain(str(key))
         if source and _ESTER_ID.match(target):
             variants[source] = target
+    refused = frozenset(
+        identifier
+        for identifier in (_plain(str(item)) for item in (esters.get("not_esters") or []))
+        if identifier
+    )
 
     markers = _term_map(raw.get("monitoring_markers"))
     categories = {
@@ -1139,6 +1150,7 @@ def load_policy(path: Any) -> MetadataPolicy:
         objectives=tuple(objectives),
         ester_vocabulary=vocabulary,
         ester_variants=variants,
+        not_esters=refused,
         routes=routes,
         forms=forms,
         drug_classes=drug_classes,

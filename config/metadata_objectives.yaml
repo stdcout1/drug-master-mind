@@ -572,6 +572,15 @@ esters:
   # Only exact synonyms belong here. There is no fuzzy matching anywhere in this
   # feature, deliberately: one letter separates a transcription error from a
   # different ester, and code cannot tell those two apart.
+  # Names a source files under "ester" that are not esters. `masteron` shipped
+  # with `base` in `esters[]` because a wiki table writes "Compound Ester:
+  # Drostanolone (Masteron) Base" and the supporting span quotes it exactly, so
+  # nothing downstream could refuse it. A base is the unesterified compound and
+  # a suspension is a carrier; both are forms, not esters.
+  not_esters:
+    - base
+    - suspension
+
   variants:
     hexahydrobenzocarbonate: hexahydrobenzylcarbonate
     cyclohexylmethylcarbonate: hexahydrobenzylcarbonate
@@ -580,6 +589,7 @@ esters:
     phenpropionate: phenylpropionate
     oenanthate: enanthate
     undecyclenate: undecylenate
+    undecylinate: undecylenate
 
 # The classes a source might say a compound belongs to, and how this corpus
 # writes them. Every id here is a class the wiki, the catalog or a transcript
