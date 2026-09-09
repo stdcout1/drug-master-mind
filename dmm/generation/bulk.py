@@ -118,6 +118,11 @@ class LedgerEntry:
     title_repairs: int = 0
     transcribed_sections: int = 0
     max_verbatim_ratio: float = 0.0
+    # Added after the fact, and after it mattered: the PED.md guard shipped
+    # between the two halves of the item-7 run, and the only way to tell which
+    # reports predated it was to read 192 dossiers, because this one stat never
+    # reached the ledger with the other four.
+    max_audience_overlap_words: int = 0
     report_sha256: str | None = None
     dossier_sha256: str | None = None
     hash_format: str | None = None
@@ -644,6 +649,9 @@ class BulkRunner:
                 title_repairs=int(report.stats.get("title_repairs", 0)),
                 transcribed_sections=int(report.stats.get("transcribed_sections", 0)),
                 max_verbatim_ratio=float(report.stats.get("max_verbatim_ratio", 0.0)),
+                max_audience_overlap_words=int(
+                    report.stats.get("max_audience_overlap_words", 0) or 0
+                ),
                 report_sha256=_file_sha256(paths["report"]),
                 dossier_sha256=_file_sha256(paths["dossier"]),
                 hash_format="utf8-bytes-v1",

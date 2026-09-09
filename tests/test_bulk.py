@@ -519,6 +519,11 @@ def test_the_ledger_records_what_metadata_each_compound_produced(
             "repeated_subsection_titles",
             "near_duplicate_subsection_titles",
             "transcribed_sections",
+            # The audience-leak guard's number. It reached the dossier and not
+            # the ledger, alone among the five, so the one guard whose whole
+            # purpose is catching PED.md in the prose was the one that could not
+            # be triaged from the run's own index.
+            "max_audience_overlap_words",
         ):
             assert isinstance(entry[key], int)
         assert isinstance(entry["max_verbatim_ratio"], float)

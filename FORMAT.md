@@ -858,10 +858,15 @@ structured_metadata["evidence"]}` and look the label up there.
 Every provenance record carries these keys, always:
 
 ```
-evidence_id  kind  doc_id  text  source_id  source_type  locator
+evidence_id  kind  doc_id  chunk_id  text  source_id  source_type  locator
 source_text  context_before  context_after  context  title  url
 source_path  source_sha256  matched_queries  channels  score
 ```
+
+`chunk_id` names the passage the record came from, and a fact carries its
+*parent* chunk's. Two records sharing one `chunk_id` came from the same passage,
+which is what lets a consumer tell "two sources agree" from "one passage read
+twice" — `doc_id` cannot, because a fact has its own.
 
 `kind` is `chunk` or `fact`. `source_type` is `transcript`, `wiki`, `catalog` or
 `catalog_stack`.

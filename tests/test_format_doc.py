@@ -30,7 +30,7 @@ from dmm.generation.metadata import (
     load_policy,
 )
 from dmm.generation.report_builder import REPORT_SCHEMA_VERSION
-from dmm.retrieval.hybrid_retriever import TYPE_PROVENANCE
+from dmm.retrieval.hybrid_retriever import TYPE_PROVENANCE, Evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 FORMAT = (ROOT / "FORMAT.md").read_text(encoding="utf-8")
@@ -199,3 +199,29 @@ def test_the_source_type_specific_provenance_keys_are_documented():
 
 def test_the_documented_schema_version_is_the_one_reports_carry():
     assert f"| {REPORT_SCHEMA_VERSION} | all of the above" in FORMAT
+
+
+def test_the_always_present_provenance_keys_are_the_ones_the_code_emits():
+    """FORMAT.md promises a set of keys on every provenance record.
+
+    Nothing checked that promise: the type-specific table was tested and the
+    always-present block was not, so `chunk_id` sat on all 172,713 records in
+    the corpus while the contract omitted it. A consumer reading only the doc
+    would not know it could resolve a fact to its parent chunk.
+
+    Built from a real `Evidence`, not a constant, so the doc is compared against
+    what a consumer actually receives.
+    """
+    emitted = set(
+        Evidence(
+            doc_id="d1",
+            kind="chunk",
+            text="text",
+            payload={"source_type": "wiki", "source_id": "s1"},
+            label="E1",
+        ).provenance()
+    )
+    documented = words_in_block("Every provenance record carries these keys, always:")
+
+    assert emitted - documented == set(), "emitted but undocumented"
+    assert documented - emitted == set(), "documented but not emitted"
