@@ -11,6 +11,15 @@ report section.
 Generated Markdown is a draft for review through the normal pull-request
 process. A merged document is the reviewed invariant.
 
+**State, 2026-09-08.** The corpus is generated: **192 reports and 192 dossiers**
+in `drafts/rag/`, one `corpus_fingerprint` and `schema_version: 6` across all of
+them, every `draft_sha256` matching its report. 192 of 411 candidate compounds
+clear the evidence floor; the other 219 are below it and 23 are excluded by
+category. Nothing above is still changing what a report contains, so the open
+work is defects found by reading the finished corpus rather than features —
+**Current limitations** below is the measured list, and `TODO.md` item 13 is the
+largest of them.
+
 ## Local RAG route
 
 Everything runs on this machine. Generation and embedding go through a local
@@ -1511,6 +1520,13 @@ command to continue from the saved audio, transcript, or summary chunks.
   that, against 7m45s. Across the **192** compounds that now clear the evidence
   floor that is about **115 hours** rather than 61, and 30 before that — 83 of
   those hours were budgeted against the pre-extraction count of 138.
+
+  **The run has since happened and cost half that: roughly 50 hours**, 34h19m
+  for the last 139 compounds at 14.8m each and 18.4m each over the first 53. The
+  36m00s figure was measured on trenbolone, and most of the 192 are supplements
+  with a fraction of its evidence, so a per-compound mean taken from the richest
+  compound in the corpus overestimates the total by more than two to one. Quote
+  the measured 50 hours for planning, not the extrapolation.
 
   The doubling is not more model work. Of the 14m25s, model time is 8m41s
   (`metadata` 299.6s plus `metadata_risk_domain` 221.8s, the latter in line with

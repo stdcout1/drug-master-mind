@@ -135,9 +135,12 @@ Each of these has already cost something:
 - **Judge a retrieval change on breadth, not on length or on how it reads.** `distinct_documents`,
   `max_items_from_one_source`, and `evidence_reaching_a_writer` in the stats block are what move;
   word count does not discriminate quality.
-- **`corpus_fingerprint` covers only the four `generation.*_model` names and the `retrieval` block.**
-  A metadata or schema change does not invalidate an existing report — regenerating for it means
-  `bulk --force`.
+- **`corpus_fingerprint` covers the manifest's `settings` and `fact_settings`, every source hash,
+  the four `generation.*_model` names, the whole `retrieval` block, and `storage.dense_backend`.**
+  Nothing else — so a metadata or schema change does not invalidate an existing report, and
+  regenerating for one means `bulk --force`. `storage.dense_backend` is in and the rest of
+  `storage` is out on purpose: where the vectors live does not change a report, but how a tied
+  document is ranked does, and RRF turns a tie into a real difference.
 - **Reports go to `drafts/rag/`, never to `drafts/` directly** — that holds hand-authored drafts and
   the two routes must not be able to collide.
 - **The evidence graph and HyPE both ship, both default off, and both were measured off.** Neither

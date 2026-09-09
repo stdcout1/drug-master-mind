@@ -961,3 +961,38 @@
   `reddit_wiki_dump/`, and `raw_data.txt`, none of which are tracked.
 - Never remove or revert user-authored files. Remove only obsolete artifacts
   created by this pipeline when they have a clear successor.
+
+### Before believing a measurement
+
+Most of the numbers in `TODO.md` and `README.md` come from ad-hoc scripts in
+`work/`, and three separate ones were wrong in ways that changed a conclusion.
+The rules below each cost a wrong answer that was acted on.
+
+- **Run a known-positive case through a detector before believing its zero.**
+  `work/fact_contradictions.py` could not detect the pair item 5a is named for,
+  and reported a rate anyway. A detector that finds nothing and a detector that
+  is broken produce the same output.
+- **Read the survivors, do not just count them.** Every audit finding
+  re-measured in September came back smaller — instructional voice from 91% of
+  reports to 7%, its dose-directive claim to a single report — because the
+  original counts included false positives nobody had read. Precision on a
+  regex over prose is routinely under 50%.
+- **A strict similarity measure can say "no duplication" about a paraphrase.**
+  6-gram Jaccard put cross-section body overlap at 0.022 and a whole review
+  round was run on the conclusion that content was distinct. It was not; the
+  same facts were restated in different words, which needs an embedding or
+  content-word measure to see.
+- **Aggregate at the level the defect lives at.** Cross-section evidence
+  overlap looked irrelevant per *report* (0.193 against 0.176) and is 3.2x per
+  *subsection pair*. The report-level mean averaged the signal away.
+- **A heredoc will silently corrupt a regex.** A word-boundary escape written
+  through a bash heredoc becomes a literal backspace (0x08), and the pattern then matches
+  nothing while looking correct in the source. This bullet was itself written
+  through a heredoc and lost the escape it was describing. Write regexes with the file
+  tools, and grep for control bytes if a pattern mysteriously never fires.
+- **`generation.organizer_seed` and `generation.writer_seed` are fixed**, so
+  repeating a `replay` measures nothing at all. Vary the seed to get variance,
+  and expect it to be large: one compound's restatement rate moved 29%, 100%,
+  50% across three seeds.
+- **`replay` does not reproduce a shipped section even at its own seed.** Known,
+  unexplained, and a limit on every prompt comparison made with it.

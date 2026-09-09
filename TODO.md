@@ -10,7 +10,7 @@ contains or how reproducibly it is produced. Item 6 is compute, not
 architecture. Item 7 pays the one expensive regeneration, once, after everything
 above it has stopped changing the output. Doing 7 earlier means doing it twice.
 
-**Items 1 to 6, 8, 8a, 10 and 11 are done.** Item 6 completed on 2026-09-04 —
+**Items 1 to 8, 8a, 10 and 11 are done.** Item 6 completed on 2026-09-04 —
 168,069 facts across all 854 sources — and its validation, the **evidence
 graph**, and the cost figures item 7 plans against were all re-measured against
 the finished corpus. Items 8 and 8a measured both optional retrieval channels
@@ -28,10 +28,26 @@ is 421x faster *and exact* — so the exact-versus-approximate question the item
 was stuck on does not arise. The lock remains a real cost, and a read-only copy
 of `storage/` addresses it for 2.8 GB and no second process.
 
-What is left is item 7 itself, item 9's title guard now having a deterministic
-backstop that wants measuring over a real run, the batched dense backend
-recorded under 6a as work to do *beside* the regeneration rather than before it,
-and one recorded non-fix (5a).
+**Item 7 is done. The corpus is complete: 192 reports and 192 dossiers, one
+`corpus_fingerprint` across all of them, schema 6, every `draft_sha256`
+matching.** It ran on 2026-09-06/08 in two halves around a pause, 34h19m of
+generation for the second, 0 failures and 0 conflicts. 219 compounds sat below
+the evidence floor and 23 were excluded by category.
+
+What is left is no longer a regeneration. It is **item 13**, cross-section fact
+restatement, which the finished corpus made visible and which is open with one
+fix measured and rejected; the audit follow-ups in item 12, most of which
+shrank or vanished when re-measured; and one recorded non-fix (5a), now known
+not to reach a reader.
+
+**A method note, earned three times in one day.** Every audit finding that was
+re-measured came back smaller than reported — instructional voice 91% to 7%, the
+dose-directive claim to a single report, span reversal to none. Two of the
+detectors used to check them were themselves wrong until a *positive control*
+was run through them: one carried a literal backspace byte from a heredoc and
+had never matched anything, and one could not detect the case its own item was
+named for. **Run the known-positive case through a detector before believing its
+zero.**
 
 **Three defects in the bulk run itself were found while preparing for item 7 and
 are fixed**, because each would have wasted or blinded the 83 hours:
@@ -807,7 +823,7 @@ store and does not reach a section of any published report.
 
 **Two bugs in `work/fact_contradictions.py`, the tool the 0.4% came from.**
 
-1. `FREE_OF` carried a literal backspace byte (0x08) where `` was meant, from a
+1. `FREE_OF` carried a literal backspace byte (0x08) where a word-boundary escape was meant, from a
    heredoc that collapsed the escape. The pattern therefore required a backspace
    after "free" and **never matched anything** — the `free of` arm had never
    fired. Repaired. The totals did not move, 51 pairs either way, so that arm
@@ -1672,12 +1688,32 @@ is worth an eight-minute probe. Do not do steps 2 to 4 *during* the regeneration
 
 ---
 
-## 7. Final validation and one bulk regeneration
+## 7. Final validation and one bulk regeneration — done 2026-09-08
+
+**Status: complete.** 192 reports, 192 dossiers, every pair present, 0
+`draft_sha256` mismatches, one `corpus_fingerprint` (`12d084e29e30aa00e22b`) and
+`schema_version: 6` across all of them — the pause between the two halves did
+not split the corpus. Ledger: 411 rows, 192 `written` and 219 `skipped_thin`,
+nothing else. The log carries no traceback across 34h19m.
+
+The PED.md guard shipped *between* the halves, which turned the run into its own
+controlled experiment: `audience_leak_repair` fired on 13 of the 139 reports
+written after it and 0 of the 53 before, and the longest verbatim run from
+PED.md fell from 45 words to 13. Five pre-guard reports were regenerated
+afterwards (`dhb` 45→16, `berberine` 18→6, `anavar` 15→5, `dihexa` 15→7,
+`anastrozole` 12→4). `dhb` remains over the 12-word limit: the guard fired once
+and kept a genuine improvement, which is accept-only-if-better working, not
+failing.
+
+Two things the finished corpus revealed that no earlier run could: item 13, and
+the fact that `replay` does not reproduce a shipped section even at a fixed
+`organizer_seed` — the harness every prompt comparison is measured with.
 
 **Do not regenerate all reports while the metadata schema is still changing.**
 Existing reports stay "current" across metadata changes on purpose:
-`corpus_fingerprint` covers the four `generation.*_model` names and the whole
-`retrieval` block and nothing else, so `generation.metadata_model`, everything
+`corpus_fingerprint` covers the manifest's `settings` and `fact_settings`, every
+source hash, the four `generation.*_model` names, the whole `retrieval` block
+and `storage.dense_backend` — and nothing else, so `generation.metadata_model`, everything
 under `metadata:`, and `REPORT_SCHEMA_VERSION` all sit outside it and a bulk run
 skips a report the schema change would alter. Keep that behaviour unless there
 is a compelling reason to change it. Widening the fingerprint would invalidate
