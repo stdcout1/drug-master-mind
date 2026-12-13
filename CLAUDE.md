@@ -98,7 +98,8 @@ separately:  metadata_extractor → metadata_grounding → frontmatter
 ## Repo layout
 
 - **Tracked and reviewable**: `rag_pipeline.py`, `dmm/`, `tests/`, `config/`, `catalog/`, and the
-  five docs (`README.md`, `agents.md`, `TODO.md`, `FORMAT.md`, `PED.md`).
+  five docs (`docs/ENGINEERING.md`, `agents.md`, `TODO.md`, `FORMAT.md`, `PED.md`) plus the
+  public-facing `README.md`.
 - **Untracked but load-bearing** — captured source data, the transcription program, and output:
   `pipeline.py`, `transcripts/`, `reddit_wiki_dump/`, `raw_data.txt`, `drafts/rag/`, `work/` (ad hoc
   measurement scripts and run logs). Overwriting anything here is **not recoverable from git**.
@@ -159,9 +160,10 @@ Each of these has already cost something:
 ## Where to look
 
 - **`agents.md`** — the rules. Read before changing code.
-- **`README.md`** — how each command works and why it is built that way. Its **Current limitations**
-  section is the measured list of known defects; read it before concluding something is broken, and
-  treat any figure in this file as stale next to it.
+- **`docs/ENGINEERING.md`** — how each command works and why it is built that way. Its **Current
+  limitations** section is the measured list of known defects; read it before concluding something
+  is broken, and treat any figure in this file as stale next to it. This was the README and was
+  moved here when the README became a public overview; no numbers in it changed.
 - **`TODO.md`** — an ordered execution plan, not a bug list. Its head states what is done and what
   is open.
 - **`FORMAT.md`** — the frontmatter and dossier contract, written to be sufficient on its own for a

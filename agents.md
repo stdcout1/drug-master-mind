@@ -964,7 +964,7 @@
 
 ### Before believing a measurement
 
-Most of the numbers in `TODO.md` and `README.md` come from ad-hoc scripts in
+Most of the numbers in `TODO.md` and `docs/ENGINEERING.md` come from ad-hoc scripts in
 `work/`, and three separate ones were wrong in ways that changed a conclusion.
 The rules below each cost a wrong answer that was acted on.
 

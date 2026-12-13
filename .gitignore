@@ -23,3 +23,34 @@ drafts/catalog-context/
 # produces are the reviewable artifact, its bookkeeping is not.
 drafts/rag/bulk-ledger.jsonl
 drafts/rag/bulk-probe.json
+
+# ---------------------------------------------------------------------------
+# Captured source data. Third-party content: 330 transcribed videos (157 h),
+# the r/steroids wiki dump, and a CMS export carrying affiliate URLs and
+# prices. Kept out of the repository deliberately -- not because the code
+# cannot rebuild from them, but because republishing them is not ours to do.
+# The pipeline is designed so a missing corpus is a clear error, not a silent
+# one: `rag_pipeline.py status` reports zero sources.
+transcripts/
+reddit_wiki_dump/
+raw_data.txt
+
+# Generated report output and the dossiers beside it. 192 reports at ~40 KB
+# each, and 875 MB of per-report source dossiers. Regenerate with `bulk`.
+drafts/rag/
+
+# Ad hoc measurement harnesses' outputs, run logs and audio scratch.
+work/audio/
+work/*.log
+work/*.json
+work/eq-*/
+work/eq-final/
+work/eq-gate/
+work/eq-probe/
+work/hgh-v1-metadata/
+work/replay-lcit/
+work/seed-sweep/
+
+# Local scratch.
+notes.txt
+.pytest_cache/

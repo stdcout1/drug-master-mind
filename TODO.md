@@ -469,7 +469,7 @@ an empty list has always meant "this document records none".
 
 **Documentation and tests are current with the code.** `FORMAT.md` gained §4.1
 with the full id list, and `tests/test_format_doc.py` now checks that list
-against the configuration so it cannot drift. `README.md`'s frontmatter example
+against the configuration so it cannot drift. `docs/ENGINEERING.md`'s frontmatter example
 and its **Structured metadata** section describe the field and the strict
 locality rule. `agents.md` carries the invariant. `tests/test_metadata.py` has
 eight unit tests for the gate and one end-to-end test that builds a report from
@@ -723,7 +723,7 @@ generation:
 ```
 
 An earlier draft of this item showed all three as `null`, which was the shipped
-default when the seeds were added and has not been true since. `README.md` had
+default when the seeds were added and has not been true since. `docs/ENGINEERING.md` had
 it right.
 
 ---
@@ -1023,7 +1023,7 @@ report reads.
 
 **Do not redesign retrieval because some source chunks have no facts yet.** A
 mixture of chunk-level and fact-level evidence is the normal state and reports
-must keep working correctly in it. `README.md`'s **Current limitations** still
+must keep working correctly in it. `docs/ENGINEERING.md`'s **Current limitations** still
 describes the 22-source state; its figures need refreshing when this is done.
 *(Done — the section was rewritten against the finished corpus on 2026-09-04.)*
 
@@ -1677,7 +1677,7 @@ line, and a migration — not a code change.
 
 **What would make this not worth doing.** A server is a second process to run,
 back up and keep alive, against a pipeline whose whole design premise is that it
-runs locally with no hosted dependency — `README.md` says so in its first
+runs locally with no hosted dependency — `docs/ENGINEERING.md` says so in its first
 paragraphs. If step 1 shows a small gain, the honest outcome is to record the
 number here and keep embedded mode, and item 7 pays 83 hours once. That is a
 legitimate result and this item should not be treated as a foregone conclusion.
